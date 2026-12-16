@@ -388,3 +388,109 @@ fn requeue_consideration_needs_the_exact_committed_write_and_fresh_queued_row() 
         );
     }
 }
+
+#[test]
+fn terminal_recovery_confirmation_requires_exact_commit_and_fresh_row() {
+    use mini_horizon_v2::recovery::{
+        CommittedReceipt, CurrentDispatchRow, DispatchIdentity, IndependentClosure,
+        TerminalConfirmationError, TerminalUpdateReceipt, TerminalUpdateWrite,
+        confirm_terminal_update, guard_terminal_update,
+    };
+
+    let exact = DispatchIdentity {
+        scope: sample(1, RecordedState::Dispatched).key,
+        attempt: n(4),
+        dispatch_digest: [7; 32],
+    };
+    let mut current = CurrentDispatchRow {
+        dispatch: exact.clone(),
+        epoch: n(3),
+        row_revision: n(7),
+        state: RecordedState::Dispatched,
+    };
+    let prior = CommittedReceipt {
+        dispatch: exact.clone(),
+        row_revision: n(7),
+        epoch: n(3),
+    };
+    let closure = IndependentClosure {
+        dispatch: exact.clone(),
+    };
+    let write = TerminalUpdateWrite {
+        proposal: guard_terminal_update(&exact, &current, Some(&prior), Some(&closure)).unwrap(),
+        request_id: [11; 16],
+    };
+    let mut receipt = TerminalUpdateReceipt {
+        write: write.clone(),
+        written_revision: n(9),
+    };
+
+    assert_eq!(
+        confirm_terminal_update(&write, None, &current, [13; 16]),
+        Err(TerminalConfirmationError::MissingReceipt)
+    );
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16]),
+        Err(TerminalConfirmationError::RowChanged)
+    );
+    current.state = RecordedState::Terminal;
+    current.row_revision = n(9);
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16])
+            .unwrap()
+            .condition(),
+        (&exact, n(3), n(9))
+    );
+
+    for bad_read in [[0; 16], write.request_id] {
+        assert_eq!(
+            confirm_terminal_update(&write, Some(&receipt), &current, bad_read),
+            Err(TerminalConfirmationError::WrongRead)
+        );
+    }
+    receipt.write.request_id = [12; 16];
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16]),
+        Err(TerminalConfirmationError::WrongWrite)
+    );
+    receipt.write = write.clone();
+    receipt.written_revision = n(7);
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16]),
+        Err(TerminalConfirmationError::WrongWrite)
+    );
+    receipt.written_revision = n(9);
+    let zero_write = TerminalUpdateWrite {
+        request_id: [0; 16],
+        ..write.clone()
+    };
+    assert_eq!(
+        confirm_terminal_update(
+            &zero_write,
+            Some(&TerminalUpdateReceipt {
+                write: zero_write.clone(),
+                written_revision: n(9)
+            }),
+            &current,
+            [13; 16],
+        ),
+        Err(TerminalConfirmationError::WrongWrite)
+    );
+    current.epoch = n(4);
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16]),
+        Err(TerminalConfirmationError::EpochChanged)
+    );
+    current.epoch = n(3);
+    current.row_revision = n(10);
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16]),
+        Err(TerminalConfirmationError::RowChanged)
+    );
+    current.row_revision = n(9);
+    current.dispatch.attempt = n(5);
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&receipt), &current, [13; 16]),
+        Err(TerminalConfirmationError::RowChanged)
+    );
+}

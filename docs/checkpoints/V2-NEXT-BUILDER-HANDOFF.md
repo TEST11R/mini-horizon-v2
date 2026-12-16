@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: confirm recovered terminal task metadata
+
+[Terminal task recovery confirmation](../build-log/BUILD-006-TERMINAL-CUSTODY.md)
+passed 62 tests, strict Clippy, formatting and locked release on
+srv22075. Use
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-custody-confirmation`.
+The recovery planner requires the exact committed terminal metadata
+write receipt and an independently authenticated fresh row in the same
+enrolled epoch. A mismatch in attempt, revision, request or observation
+cannot confirm custody. This code has no access to the result payload
+and cannot authorize replay or dispatch.
+
+The next durable gate is a canonical protected write and exact fresh
+read through the pinned SSDB adapter, on approved disposable inputs.
+No database or provider was started here. Terminal V4 authenticated
+enrollment and the product's current exact Ship grant are separate.
+
 ## Latest: trusted native host reservation accounting
 
 [Native usage build](../build-log/BUILD-004-NATIVE-USAGE.md) passed

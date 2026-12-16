@@ -405,3 +405,77 @@ pub fn guard_terminal_update(
         expected_revision,
     })
 }
+
+/// Adapter-scoped request for the exact terminal metadata CAS. The request
+/// ID must come from the authenticated writer, never an app-supplied hint.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalUpdateWrite {
+    pub proposal: TerminalUpdate,
+    pub request_id: [u8; 16],
+}
+
+/// Evidence of the exact committed write or authenticated receipt replay.
+pub struct TerminalUpdateReceipt {
+    pub write: TerminalUpdateWrite,
+    pub written_revision: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalConfirmationError {
+    MissingReceipt,
+    WrongWrite,
+    WrongRead,
+    EpochChanged,
+    RowChanged,
+}
+
+/// Confirmed terminal metadata only. No payload, authority to retry, or
+/// permission to disclose results is returned by recovery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfirmedTerminalUpdate {
+    dispatch: DispatchIdentity,
+    epoch: NonZeroU64,
+    row_revision: NonZeroU64,
+}
+
+impl ConfirmedTerminalUpdate {
+    pub fn condition(&self) -> (&DispatchIdentity, NonZeroU64, NonZeroU64) {
+        (&self.dispatch, self.epoch, self.row_revision)
+    }
+}
+
+/// Require both the verified exact commit and an independent fresh
+/// authenticated read in its current enrolled epoch. A lost response is
+/// not proof of failure; resolve it through the exact receipt, never retry.
+pub fn confirm_terminal_update(
+    write: &TerminalUpdateWrite,
+    receipt: Option<&TerminalUpdateReceipt>,
+    current: &CurrentDispatchRow,
+    read_request_id: [u8; 16],
+) -> Result<ConfirmedTerminalUpdate, TerminalConfirmationError> {
+    let proposal = &write.proposal;
+    if current.epoch != proposal.epoch {
+        return Err(TerminalConfirmationError::EpochChanged);
+    }
+    let receipt = receipt.ok_or(TerminalConfirmationError::MissingReceipt)?;
+    if &receipt.write != write
+        || write.request_id == [0; 16]
+        || receipt.written_revision <= proposal.expected_revision
+    {
+        return Err(TerminalConfirmationError::WrongWrite);
+    }
+    if read_request_id == [0; 16] || read_request_id == write.request_id {
+        return Err(TerminalConfirmationError::WrongRead);
+    }
+    if current.dispatch != proposal.dispatch
+        || current.state != RecordedState::Terminal
+        || current.row_revision != receipt.written_revision
+    {
+        return Err(TerminalConfirmationError::RowChanged);
+    }
+    Ok(ConfirmedTerminalUpdate {
+        dispatch: current.dispatch.clone(),
+        epoch: current.epoch,
+        row_revision: current.row_revision,
+    })
+}
