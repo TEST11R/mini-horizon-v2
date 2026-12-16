@@ -94,3 +94,12 @@ provider bytes and exercises descriptor-only materialization in the local
 supervised Bubblewrap lab. Runtime activation still requires an explicit
 provider launch decision bound to the current exact installation and host.
 The native SSDB recovery adapter remains independent of that launch gate.
+
+## Build 6N update
+
+[Build 6N](../build-log/BUILD-006N.md) qualified the canonical pinned SSDB
+restore and reconnect path on the disposable local service. A freshly
+enrolled client read the recovered row at the higher epoch. The service
+explicitly rejected both the old enrollment on the restored socket and a
+stale row-version update. Use this path to qualify the Mini Horizon task
+recovery adapter with its own scoped rows and exact receipts.
