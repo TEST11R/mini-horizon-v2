@@ -853,6 +853,8 @@ fn resource_binding_rechecks_exact_app_target_and_current_generation() {
     else {
         panic!("the exact scoped task did not start");
     };
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert_eq!(runtime.native_usage().cpu_reserved, 1);
     assert_eq!(
         runtime.finish_native_for_resource(&one, b"app-one", &wrong, &attempt),
         Err(TaskError::Binding(BindingError::Denied))
@@ -861,6 +863,8 @@ fn resource_binding_rechecks_exact_app_target_and_current_generation() {
         runtime.finish_native_for_resource(&one, b"app-one", &next, &attempt),
         Ok(TaskState::Completed)
     );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert_eq!(runtime.native_usage().cpu_reserved, 0);
     let mut app = runtime.client(&one, b"app-one").unwrap();
     assert_eq!(
         app.snapshot_for_resource(&next, &ticket).unwrap().result,

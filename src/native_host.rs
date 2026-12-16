@@ -24,6 +24,19 @@ impl HostCapacity {
     }
 }
 
+/// Local admission accounting only, not measured process consumption.
+/// Keep this aggregate snapshot at the trusted host-embedding boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostUsage {
+    pub cpu_limit: Option<NonZeroUsize>,
+    pub cpu_reserved: usize,
+    pub memory_limit_bytes: Option<u64>,
+    pub memory_reserved_bytes: u64,
+    pub storage_limit_bytes: Option<u64>,
+    pub storage_reserved_bytes: u64,
+    pub active_reservations: usize,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReservationError {
     UnknownCapacity,
@@ -84,6 +97,18 @@ impl NativeHost {
 
     pub fn capacity(&self) -> HostCapacity {
         self.capacity
+    }
+
+    pub fn usage(&self) -> HostUsage {
+        HostUsage {
+            cpu_limit: self.ceiling,
+            cpu_reserved: self.used,
+            memory_limit_bytes: self.capacity.memory_bytes,
+            memory_reserved_bytes: self.memory_used,
+            storage_limit_bytes: self.capacity.storage_bytes,
+            storage_reserved_bytes: self.storage_used,
+            active_reservations: self.slots.len(),
+        }
     }
 
     pub fn reserve(

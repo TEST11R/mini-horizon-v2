@@ -10,7 +10,7 @@ use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan, PlanState,
 };
 use crate::contracts::{CapabilityId, OperationId};
-use crate::native_host::{HostCapacity, NativeHost};
+use crate::native_host::{HostCapacity, HostUsage, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
     Access, CheckedAdd, NativeCleanup, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent,
@@ -259,6 +259,12 @@ impl<'trust> LocalRuntime<'trust> {
     /// never receive the driver token and this method reveals no task result.
     pub fn abandon_native(&mut self, attempt: &TaskAttempt) -> Result<(), TaskError> {
         self.tasks.abandon_attempt(attempt)
+    }
+
+    /// Trusted embedding only: aggregate host accounting is not an
+    /// application endpoint and reveals no task or tenant identities.
+    pub fn native_usage(&self) -> HostUsage {
+        self.tasks.host_usage()
     }
 
     pub fn collect_expired_tasks(&mut self) -> usize {

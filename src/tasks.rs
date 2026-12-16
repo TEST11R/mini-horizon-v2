@@ -6,7 +6,7 @@ use crate::bindings::{
 };
 use crate::bootstrap::{ApplicationClients, VerifiedApp};
 use crate::contracts::{ClientId, TenantId};
-use crate::native_host::{NativeHost, Reservation, ReservationError};
+use crate::native_host::{HostUsage, NativeHost, Reservation, ReservationError};
 use crate::registry::Catalogues;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -175,6 +175,10 @@ impl NativeQueue {
             ids: BTreeMap::new(),
             tasks: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn host_usage(&self) -> HostUsage {
+        self.host.usage()
     }
 
     pub fn submit(

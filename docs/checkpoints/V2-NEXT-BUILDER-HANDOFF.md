@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: trusted native host reservation accounting
+
+[Native usage build](../build-log/BUILD-004-NATIVE-USAGE.md) passed
+61 tests, format, strict Clippy and locked offline release on srv22075.
+Continue from `/mnt/arcum-lab/mini-horizon-v2/dot-build-native-usage`.
+The trusted embedding can now distinguish configured CPU/memory/storage
+budgets from actually committed reservations. No aggregate usage or
+other tenants' data is returned to application clients.
+
+The exact pinned SSDB source still has not been found on the VPS:
+nine previously present candidates failed the lockfile pin. Do not
+substitute them or retry a transport policy denial. Next qualify the
+actual app enrollment/current Ship grant or continue a separate
+durable-recovery slice; the pinned Terminal arithmetic lab is not
+a live pilot and must not open the selector.
+
 ## Latest: pinned Terminal exact-resource lab verified
 
 [Exact-resource Terminal lab](../build-log/BUILD-008-EXACT-RESOURCE.md)

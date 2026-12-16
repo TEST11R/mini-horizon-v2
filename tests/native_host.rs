@@ -115,3 +115,66 @@ fn memory_and_storage_budgets_deny_unknown_or_saturated_without_partial_reservat
     );
     assert!(h.reserve_resources(request(8, 10), deadline, now).is_ok());
 }
+
+#[test]
+fn aggregate_usage_matches_committed_reservations_only() {
+    use mini_horizon_v2::native_host::{HostUsage, ResourceRequest};
+    let now = Instant::now();
+    let end = now + Duration::from_secs(1);
+    let mut h = NativeHost::new(
+        HostCapacity {
+            parallelism: Some(limit(8)),
+            memory_bytes: Some(16),
+            storage_bytes: Some(24),
+        },
+        limit(2),
+    );
+    let idle = HostUsage {
+        cpu_limit: Some(limit(2)),
+        cpu_reserved: 0,
+        memory_limit_bytes: Some(16),
+        memory_reserved_bytes: 0,
+        storage_limit_bytes: Some(24),
+        storage_reserved_bytes: 0,
+        active_reservations: 0,
+    };
+    assert_eq!(h.usage(), idle);
+    assert_eq!(host(None, 1).usage().cpu_limit, None);
+    assert_eq!(host(Some(1), 1).usage().memory_limit_bytes, None);
+
+    let request = ResourceRequest {
+        cpu: limit(1),
+        memory_bytes: 5,
+        storage_bytes: 10,
+    };
+    let first = h.reserve_resources(request, end, now).unwrap();
+    let foreign = host(Some(1), 1).reserve(limit(1), end, now).unwrap();
+    assert_eq!(h.cancel(&foreign), Err(ReservationError::StaleAttempt));
+    assert!(matches!(
+        h.reserve_resources(
+            ResourceRequest {
+                storage_bytes: 15,
+                ..request
+            },
+            end,
+            now,
+        ),
+        Err(ReservationError::Saturated)
+    ));
+    assert_eq!(
+        h.usage(),
+        HostUsage {
+            cpu_reserved: 1,
+            memory_reserved_bytes: 5,
+            storage_reserved_bytes: 10,
+            active_reservations: 1,
+            ..idle
+        }
+    );
+
+    let second = h.reserve_resources(request, end, now).unwrap();
+    h.cancel(&first).unwrap();
+    assert_eq!(h.usage().active_reservations, 1);
+    assert_eq!(h.complete(&second, end), Err(ReservationError::Deadline));
+    assert_eq!(h.usage(), idle);
+}
