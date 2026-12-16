@@ -14,10 +14,10 @@ not to overwrite changes or invent new permissions.
   the supervisor reclaims removed-stage capacity without affecting a
   different quarantine or evicting live candidates. `sh -x ci/check.sh`
   passed 51 tests plus lint and locked release. No provider was launched.
-- [Build 6L](../build-log/BUILD-006L.md) remains the last fresh SSDB
-  qualification slice: 22 native storage and 15 client tests, not a live
-  service test. [Workspace verification](../build-log/BUILD-000B.md) passed
-  four disposable checkout tests; no server copy was attempted.
+- [Build 6L](../build-log/BUILD-006L.md) records the pinned native storage
+  and client baseline. [Build 6W](../build-log/BUILD-006W.md) records the
+  later live enrolled SSDB and isolated launch qualification on disposable
+  Linux.
 
 ## Continue from here
 
@@ -215,3 +215,19 @@ launcher with the child health socket still open. The child's pidfd
 reported exit and a separate abnormal outcome survived SSDB restart.
 The production launch and recovery paths still need trusted process
 custody, authenticated outcome reconciliation and canonical authority.
+
+## Fleet checkout refresh
+
+Fleet verified all 130 tracked files at
+`2c29c13c921b2cb2ca3c0f71b5b954d4eda3391d` in
+`/mnt/arcum-lab/mini-horizon-v2/source` on srv22075. The unchanged
+strict preflight with Bubblewrap 0.9.0 still fails there with
+`loopback: Failed RTM_NEWADDR: Operation not permitted`. Continue
+combined provider qualification on disposable local Linux. The pinned
+Terminal V4 discovery fixture passed again locally at Build 6W.
+The local locked runtime baseline and all 22 pinned storage tests,
+including the four selected crash cases, also passed at that checkout.
+On srv22075 the Rust 1.85.0 locked baseline was started at Build 6W.
+The last Fleet observation showed Clippy in progress. Check
+`/mnt/arcum-lab/mini-horizon-v2/.build-tools/ci-2c29c13/exit` and
+the sibling `output` before restarting it or recording a result.
