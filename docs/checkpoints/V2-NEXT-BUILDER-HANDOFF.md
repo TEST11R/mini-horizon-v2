@@ -139,3 +139,12 @@ identity in the queued-fence confirmation API. The live service fixture
 passes the actual libssdb read request ID. Keep admission gated on an
 exact write receipt and authenticated fresh observation. Launch authority
 integration and the real Terminal V4 pilot remain open.
+
+## Build 8A update
+
+[Build 8A](../build-log/BUILD-008A.md) compiles the actual pinned Terminal V4
+infrastructure crate with a read-only V2 application-client lab. The
+Terminal scope checks and V2 operation-grant denial both passed. The
+production selector still rejects the Mini Horizon path. The real pilot
+needs verified Terminal enrollment, live Ship authority and a qualified
+application composition before enabling that path.
