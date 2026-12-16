@@ -166,3 +166,57 @@ fn quarantine_is_bounded_immutable_and_checks_current_trust() {
     trust.revoked = false;
     assert!(bin.stage(admit(next, &trust)).is_ok());
 }
+
+#[test]
+fn canonical_detached_manifest_is_the_only_accepted_encoding() {
+    use mini_horizon_v2::provider_package::MAX_MANIFEST_BYTES;
+    let (key, trust, mut manifest) = fixture();
+    manifest
+        .operations
+        .insert(OperationId::new("edit").unwrap());
+    let canonical = manifest.signing_bytes().unwrap();
+    let roundtrip = PackageManifest::decode(&canonical).unwrap();
+    assert_eq!(roundtrip, manifest);
+    let signature = key.sign(&canonical).to_bytes();
+    assert!(verify(roundtrip, &signature, ARTIFACT, v(0), &trust).is_ok());
+
+    for n in 0..canonical.len() {
+        assert_eq!(
+            PackageManifest::decode(&canonical[..n]),
+            Err(PackageError::InvalidManifest)
+        );
+    }
+    let mut extra = canonical.clone();
+    extra.push(0);
+    assert_eq!(
+        PackageManifest::decode(&extra),
+        Err(PackageError::InvalidManifest)
+    );
+    assert_eq!(
+        PackageManifest::decode(&vec![0; MAX_MANIFEST_BYTES + 1]),
+        Err(PackageError::InvalidManifest)
+    );
+
+    let mut duplicate = canonical.clone();
+    let pos = duplicate
+        .windows(4)
+        .position(|span| span == b"edit")
+        .unwrap();
+    duplicate[pos..pos + 4].copy_from_slice(b"read");
+    assert_eq!(
+        PackageManifest::decode(&duplicate),
+        Err(PackageError::InvalidManifest)
+    );
+
+    let mut unsorted = canonical.clone();
+    let pos_read = unsorted
+        .windows(4)
+        .position(|span| span == b"read")
+        .unwrap();
+    unsorted[pos_read..pos_read + 4].copy_from_slice(b"edit");
+    unsorted[pos..pos + 4].copy_from_slice(b"read");
+    assert_eq!(
+        PackageManifest::decode(&unsorted),
+        Err(PackageError::InvalidManifest)
+    );
+}

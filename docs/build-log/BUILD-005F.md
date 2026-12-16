@@ -24,3 +24,5 @@ on this managed host: binding its private listen socket was denied with
 `Operation not permitted (os error 1)`, before spawning the fixture child.
 The earlier Bubblewrap isolation denial remains separate. Verify both exact
 probes on a suitable authorized host; never relax the restrictions.
+
+Published: `23a48d5a52f0f44257c4662f8d19e92955cd9c2e`.

@@ -14,6 +14,7 @@ const FORMAT: u16 = 1;
 const DOMAIN: &[u8] = b"mini-horizon/isolated-provider-package\0";
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OPERATIONS: usize = 64;
+pub const MAX_MANIFEST_BYTES: usize = 10 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PackageManifest {
@@ -64,6 +65,64 @@ impl<'a> VerifiedPackage<'a> {
 }
 
 impl PackageManifest {
+    /// Parse exactly one canonical detached manifest. No path or archive is
+    /// opened and the parsed descriptor conveys no publisher trust.
+    pub fn decode(bytes: &[u8]) -> Result<Self, PackageError> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(PackageError::InvalidManifest);
+        }
+        let rest = bytes
+            .strip_prefix(DOMAIN)
+            .ok_or(PackageError::InvalidManifest)?;
+        let mut input = ManifestReader(rest);
+        let format = u16::from_be_bytes(input.fixed()?);
+        if format != FORMAT {
+            return Err(PackageError::InvalidManifest);
+        }
+        let package = PackageId::new(input.id()?).map_err(|_| PackageError::InvalidManifest)?;
+        let publisher = PublisherId::new(input.id()?).map_err(|_| PackageError::InvalidManifest)?;
+        let key = PublisherKeyId::new(input.id()?).map_err(|_| PackageError::InvalidManifest)?;
+        let provider = ProviderId::new(input.id()?).map_err(|_| PackageError::InvalidManifest)?;
+        let capability =
+            CapabilityId::new(input.id()?).map_err(|_| PackageError::InvalidManifest)?;
+        let package_version = Version {
+            major: input.major()?,
+            minor: input.u32()?,
+            patch: input.u32()?,
+        };
+        let core_compatibility = SupportedVersions::new(input.major()?, input.u32()?, input.u32()?)
+            .map_err(|_| PackageError::InvalidManifest)?;
+        let [count] = input.fixed()?;
+        if count == 0 || usize::from(count) > MAX_OPERATIONS {
+            return Err(PackageError::InvalidManifest);
+        }
+        let mut operations = BTreeSet::new();
+        for _ in 0..count {
+            let op = OperationId::new(input.id()?).map_err(|_| PackageError::InvalidManifest)?;
+            if operations.last().is_some_and(|previous| previous >= &op) {
+                return Err(PackageError::InvalidManifest);
+            }
+            operations.insert(op);
+        }
+        let manifest = Self {
+            format,
+            package,
+            publisher,
+            key,
+            package_version,
+            provider,
+            capability,
+            operations,
+            core_compatibility,
+            artifact_bytes: input.u32()?,
+            sha256: input.fixed()?,
+        };
+        if !input.0.is_empty() || manifest.signing_bytes()? != bytes {
+            return Err(PackageError::InvalidManifest);
+        }
+        Ok(manifest)
+    }
+
     /// Canonical typed v1 signing input. Strings use validated logical IDs
     /// and lengths; set order is canonical. No platform paths or host commands.
     pub fn signing_bytes(&self) -> Result<Vec<u8>, PackageError> {
@@ -105,6 +164,41 @@ impl PackageManifest {
         out.extend_from_slice(&self.artifact_bytes.to_be_bytes());
         out.extend_from_slice(&self.sha256);
         Ok(out)
+    }
+}
+
+struct ManifestReader<'a>(&'a [u8]);
+
+impl<'a> ManifestReader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], PackageError> {
+        let (head, tail) = self
+            .0
+            .split_at_checked(n)
+            .ok_or(PackageError::InvalidManifest)?;
+        self.0 = tail;
+        Ok(head)
+    }
+
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], PackageError> {
+        self.take(N)?
+            .try_into()
+            .map_err(|_| PackageError::InvalidManifest)
+    }
+
+    fn id(&mut self) -> Result<&'a str, PackageError> {
+        let [n] = self.fixed()?;
+        if n == 0 || n > 128 {
+            return Err(PackageError::InvalidManifest);
+        }
+        std::str::from_utf8(self.take(n.into())?).map_err(|_| PackageError::InvalidManifest)
+    }
+
+    fn u32(&mut self) -> Result<u32, PackageError> {
+        Ok(u32::from_be_bytes(self.fixed()?))
+    }
+
+    fn major(&mut self) -> Result<std::num::NonZeroU32, PackageError> {
+        std::num::NonZeroU32::new(self.u32()?).ok_or(PackageError::InvalidManifest)
     }
 }
 
