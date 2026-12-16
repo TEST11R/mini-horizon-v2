@@ -529,9 +529,9 @@ fn exercise_live_audit(provider_fixture: Option<&Path>) {
                     let socket = root.path().join("peer.sock");
                     let listener = UnixListener::bind(&socket).unwrap();
                     listener.set_nonblocking(true).unwrap();
-                    let (mut child, pid) = isolation::isolated_fixture(&socket, image, &marker);
+                    let mut child = isolation::isolated_fixture(&socket, image, &marker);
                     let expected = ExpectedPeer {
-                        pid,
+                        pid: child.pid(),
                         uid: NonZeroU32::new(rustix::process::geteuid().as_raw()).unwrap(),
                         gid: NonZeroU32::new(rustix::process::getegid().as_raw()).unwrap(),
                     };
@@ -544,8 +544,9 @@ fn exercise_live_audit(provider_fixture: Option<&Path>) {
                         supervisor.probe(&package, &mut channel, Duration::from_secs(2)),
                         Ok(Health::Healthy)
                     );
+                    assert!(!child.exited(), "health response does not prove exit");
                     drop(channel);
-                    assert!(child.0.wait().unwrap().success());
+                    assert!(child.wait_for_success());
                 }
                 intent
             },

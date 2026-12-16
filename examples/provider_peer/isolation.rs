@@ -1,8 +1,11 @@
 //! Shared Linux lab launcher for the checked-in inert fixture.
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use std::fs::File;
 use std::io::{self, Read};
 use std::num::NonZeroU32;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -16,7 +19,33 @@ impl Drop for ChildGuard {
     }
 }
 
-pub fn isolated_fixture(socket: &Path, image: File, marker: &Path) -> (ChildGuard, NonZeroU32) {
+pub struct IsolatedChild {
+    launcher: ChildGuard,
+    pid: NonZeroU32,
+    process: OwnedFd,
+}
+
+impl IsolatedChild {
+    pub fn pid(&self) -> NonZeroU32 {
+        self.pid
+    }
+
+    pub fn exited(&self) -> bool {
+        let mut events = [PollFd::new(&self.process, PollFlags::IN)];
+        let immediate = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        poll(&mut events, Some(&immediate)).unwrap();
+        events[0].revents().contains(PollFlags::IN)
+    }
+
+    pub fn wait_for_success(&mut self) -> bool {
+        self.launcher.0.wait().unwrap().success() && self.exited()
+    }
+}
+
+pub fn isolated_fixture(socket: &Path, image: File, marker: &Path) -> IsolatedChild {
     // Bubblewrap writes launch metadata to fd 3; stdout and stderr
     // from the confined fixture cannot contribute to that pipe.
     let child = Command::new("/bin/sh")
@@ -53,7 +82,20 @@ pub fn isolated_fixture(socket: &Path, image: File, marker: &Path) -> (ChildGuar
     });
     let pid = ids.next().expect("Bubblewrap did not identify a child");
     assert!(ids.next().is_none(), "ambiguous Bubblewrap child PID");
-    (child, pid)
+    // The lab child keeps the socket open until the supervisor closes it.
+    // Open its specific process handle while it is still alive.
+    let process = pidfd_open(
+        Pid::from_raw(i32::try_from(pid.get()).unwrap()).unwrap(),
+        PidfdFlags::empty(),
+    )
+    .unwrap();
+    let child = IsolatedChild {
+        launcher: child,
+        pid,
+        process,
+    };
+    assert!(!child.exited(), "sandbox child exited before attachment");
+    child
 }
 
 pub fn accept_fixture(listener: &UnixListener) -> UnixStream {

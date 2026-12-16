@@ -304,7 +304,7 @@ mod linux {
         ));
         assert_eq!(audit.submitted.get(), 2);
         authority.substitute_installation = false;
-        let (mut child, pid) = with_authorized_image(
+        let mut child = with_authorized_image(
             &context,
             &scope,
             Some(&authority),
@@ -351,7 +351,11 @@ mod linux {
             core: CORE,
             trust: &package,
         };
-        let expected = ExpectedPeer { pid, uid, gid };
+        let expected = ExpectedPeer {
+            pid: child.pid(),
+            uid,
+            gid,
+        };
         let wrong = supervisor
             .prepare(
                 &context,
@@ -400,7 +404,7 @@ mod linux {
             supervisor.probe(&context, &mut channel, Duration::from_secs(2)),
             Err(SupervisionError::Stale)
         );
-        assert!(child.0.wait().unwrap().success());
+        assert!(child.wait_for_success());
     }
 
     pub fn run() {

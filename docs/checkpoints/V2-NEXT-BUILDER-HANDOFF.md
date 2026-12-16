@@ -200,3 +200,10 @@ Bubblewrap health peer. Use the opt-in `--provider-live` mode on a
 qualified disposable Linux host. Production launch authority, event
 allocation, authenticated outcome reconciliation and the real Terminal
 V4 pilot remain open.
+
+## Build 6V update
+
+[Build 6V](../build-log/BUILD-006V.md) ties the recorded laboratory exit
+outcome to readiness on the supervised child's pidfd. A healthy response
+alone leaves the process running. Production process custody and
+reconciliation after a supervisor disconnect remain open.
