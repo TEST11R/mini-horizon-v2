@@ -26,3 +26,16 @@ attempt. The production selector still rejects Mini Horizon.
 
 Next: prove the real Terminal product path using authentic app enrollment
 and a current exact Ship grant. Do not enable the selector on lab evidence.
+
+## Fresh two-directory reproducibility follow-up
+
+Verified on srv22075 against the staged source for `a87c004` using
+Rust 1.85.0 and `sh ci/check-reproducible.sh`. The check rebuilt two
+fresh trees at different depths, offline and locked, and exited 0
+only after byte comparison of both artifacts. Matching SHA-256 values:
+
+- `libmini_horizon_v2.rlib`: `c7b80e6777778ca1a44390390e9540f9a829837ebc0919028464ba5827fe77e3`
+- `examples/provider_peer_lab`: `5b088811b9c0cafe71ce6072bbbf6c074b7e66bb87b9dc4c33ac921700461ce2`
+
+This is fresh reproducibility evidence for that core source and
+check, not an installer signature, provider launch or deployment.

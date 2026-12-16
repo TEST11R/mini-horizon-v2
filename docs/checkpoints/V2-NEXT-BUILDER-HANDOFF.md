@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: fresh VPS reproducibility passed
+
+Two independently rooted, locked offline builds on srv22075 of the
+`a87c004` core source produced byte-identical [artifacts with recorded
+SHA-256 values](../build-log/BUILD-008-PROGRESS.md#fresh-two-directory-reproducibility-follow-up).
+This settles the earlier comparison timeout for that source only.
+
+Next: finish testing the staged atomic resource-policy batch on
+srv22075 before publishing it. Its all-or-nothing control is for the
+trusted embedding, not a grant or real Terminal enrollment. For the
+Terminal product handoff, compare the native `ShipAccessStore` current
+member/fence checks and actual file runtime's exact tool/device gate;
+listing grants or reusing lab authority does not authorize a V2 call.
+
 ## Latest: pinned Terminal workload polling lab passed
 
 [Terminal workload lab](../build-log/BUILD-008-PROGRESS.md) passed all
