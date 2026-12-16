@@ -415,21 +415,52 @@ impl NativeQueue {
             return Ok(Start::Unchanged(task.state));
         }
         let now = Instant::now();
-        if now >= task.deadline {
+        let deadline = task.deadline;
+        if !retained(deadline, now) {
             task.finish(TaskState::Expired, None);
             return Ok(Start::Unchanged(task.state));
         }
-        task.reservation = Some(
-            self.host
-                .reserve(NonZeroUsize::MIN, task.deadline, now)
-                .map_err(TaskError::Native)?,
-        );
+        let reservation = match self.host.reserve(NonZeroUsize::MIN, deadline, now) {
+            Err(ReservationError::Saturated) => {
+                // Reclaim only native bookkeeping for expired built-in
+                // attempts. Do not delete idempotency tombstones, affect an
+                // external process, or reuse the pre-cleanup deadline check.
+                self.reclaim_expired_slots(now)?;
+                self.verify_ticket(access, ticket)?;
+                match self
+                    .host
+                    .reserve(NonZeroUsize::MIN, deadline, Instant::now())
+                {
+                    Err(ReservationError::Deadline) => {
+                        let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
+                        task.finish(TaskState::Expired, None);
+                        return Ok(Start::Unchanged(task.state));
+                    }
+                    result => result.map_err(TaskError::Native)?,
+                }
+            }
+            result => result.map_err(TaskError::Native)?,
+        };
+        let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
+        task.reservation = Some(reservation);
         task.state = TaskState::Running;
         task.events.push(TaskEvent::Started);
         Ok(Start::Started(TaskAttempt(Ticket {
             id: ticket.id,
             runtime: Arc::clone(&self.runtime),
         })))
+    }
+
+    fn reclaim_expired_slots(&mut self, now: Instant) -> Result<(), TaskError> {
+        for task in self.tasks.values_mut() {
+            if task.state == TaskState::Running
+                && release_expired_slot(&mut self.host, &mut task.reservation, task.deadline, now)
+                    .map_err(TaskError::Native)?
+            {
+                task.finish(TaskState::Expired, None);
+            }
+        }
+        Ok(())
     }
 
     /// Complete only the exact live attempt with fresh scoped authorization.
@@ -484,14 +515,69 @@ impl NativeQueue {
     }
 }
 
+fn release_expired_slot(
+    host: &mut NativeHost,
+    reservation: &mut Option<Reservation>,
+    deadline: Instant,
+    now: Instant,
+) -> Result<bool, ReservationError> {
+    if retained(deadline, now) {
+        return Ok(false);
+    }
+    let claim = reservation.as_ref().ok_or(ReservationError::StaleAttempt)?;
+    host.cancel(claim)?;
+    *reservation = None;
+    Ok(true)
+}
+
 fn retained(deadline: Instant, now: Instant) -> bool {
     now < deadline
 }
 
 #[cfg(test)]
 mod tests {
-    use super::retained;
+    use super::{NativeHost, ReservationError, release_expired_slot, retained};
+    use crate::native_host::HostCapacity;
+    use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn expired_native_slot_releases_at_the_boundary_and_not_before() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_nanos(10);
+        let next_deadline = deadline + Duration::from_nanos(10);
+        let one = NonZeroUsize::MIN;
+        let mut host = NativeHost::new(
+            HostCapacity {
+                parallelism: Some(one),
+                memory_bytes: None,
+                storage_bytes: None,
+            },
+            one,
+        );
+        let mut reservation = Some(host.reserve(one, deadline, start).unwrap());
+        assert_eq!(
+            release_expired_slot(&mut host, &mut reservation, deadline, start),
+            Ok(false)
+        );
+        assert!(matches!(
+            host.reserve(one, next_deadline, start),
+            Err(ReservationError::Saturated)
+        ));
+        assert_eq!(
+            release_expired_slot(&mut host, &mut reservation, deadline, deadline),
+            Ok(true)
+        );
+        assert!(reservation.is_none());
+
+        let current = host.reserve(one, next_deadline, deadline).unwrap();
+        assert_eq!(
+            release_expired_slot(&mut host, &mut reservation, deadline, deadline),
+            Err(ReservationError::StaleAttempt)
+        );
+        assert_eq!(host.usage().active_reservations, 1);
+        assert_eq!(host.complete(&current, deadline), Ok(()));
+    }
 
     #[test]
     fn retention_and_retry_end_at_the_same_exclusive_deadline() {

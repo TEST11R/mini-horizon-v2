@@ -5,6 +5,19 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: reclaim expired native reservations at saturation
+
+[Build 4 reservation reclamation](../build-log/BUILD-004-EXPIRED-NATIVE-CAPACITY.md)
+passed 65 Rust 1.85.0 tests, Clippy, format and locked release on
+srv22075. Source stage:
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-native-expired-reclaim`.
+The built-in queue can reclaim a reservation that outlived its
+deadline when an authorized new start would otherwise be saturated.
+It retains task and idempotency bookkeeping, and rechecks the new
+task's current grant and original deadline before trying again once.
+This does not cancel an external provider, assume replay safety, or
+activate the Terminal product.
+
 ## Latest: verified native terminal metadata receipt
 
 [Build 6 native terminal receipt](../build-log/BUILD-006-NATIVE-TERMINAL-RECEIPT.md)
