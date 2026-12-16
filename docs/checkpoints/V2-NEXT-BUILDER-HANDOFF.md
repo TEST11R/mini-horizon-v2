@@ -295,3 +295,21 @@ creation as well as Bubblewrap loopback, so do not repeat the live command
 here or infer a live pass. The next useful live run needs a suitable
 disposable Linux workspace; continue independent Terminal scope work
 without enabling its unqualified selector.
+
+## Build 0C: verified VPS development without relying on direct Git
+
+[Build 0C](../build-log/BUILD-000C.md) records the verified source at
+`0ec62352e4f244f26cde7c5c254a0643433d310e`: 134 files matched, 52 Rust tests and
+the separately resumed locked release passed on srv22075. Continue from
+the files on `/mnt/arcum-lab/mini-horizon-v2/source-0ec6235`; keep
+Builder 2's earlier `source` intact. Build, test and keep local notes even
+if GitHub is unavailable; publish checkpoints independently when possible.
+Keep temporary files, Rust homes and targets on the large volume.
+
+Run `ci/check-development-layout.sh` from a trusted copy before creating
+new outputs. Its optional `--pinned-service` checks Rust 1.89.0 separately
+from core Rust 1.85.0. At first VPS preflight, 1.89.0 was missing; verify
+its toolchain result before running those tests. The unchanged strict
+srv22075 confinement gate remains open and no provider may activate there
+without a passing approved isolation check. Continue the Terminal V4
+enrollment/Ship authority and protected SSDB witness gates separately.
