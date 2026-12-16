@@ -255,3 +255,17 @@ needs protected witness custody and a durable exact-request allocation.
 grant can rewrite the witness, even with identical bytes. The new revision
 fails confirmation against the unchanged task. Production admission
 requires protecting witness custody under the same atomic write boundary.
+
+## Provider host recheck at Build 6Z
+
+The unchanged non-root preflight still failed on srv22075 with
+Ubuntu kernel `6.8.0-149-generic`, Bubblewrap `0.9.0-1ubuntu0.3`
+and `RTM_NEWADDR: Operation not permitted`. The kernel audit for that
+run recorded the transition from `unconfined` to `unprivileged_userns`
+at namespace creation. This identifies the host policy at the failing
+run. Keep strict isolation qualification on a suitable disposable host.
+
+At `6545d386fbb98130142823c2d135ae4de097b0a0`, the local pinned
+`--provider-live` suite passed both upstream checks, both live service
+fixtures and both strict audited launch cases. The local locked baseline
+passed formatting, Clippy, 51 tests and release.
