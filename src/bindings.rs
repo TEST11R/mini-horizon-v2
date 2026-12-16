@@ -1,0 +1,304 @@
+//! In-process provider lifecycle and scoped handles, not a provider host.
+//! Controller methods are for the trusted embedding, not app-facing endpoints.
+
+use crate::bootstrap::{AppVerifier, ApplicationClients, BootstrapError, Manifest, Selection};
+use crate::contracts::{CapabilityId, ClientId, OperationId, ProviderId, TenantId, Version};
+use crate::registry::Catalogues;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderState {
+    Registered,
+    Enabled,
+    Draining,
+    Disabled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BindingError {
+    Client(BootstrapError),
+    AuthorityUnavailable,
+    Denied,
+    Unqualified,
+    Stale,
+    InvalidTransition,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Scope {
+    pub tenant: TenantId,
+    pub client: ClientId,
+    pub capability: CapabilityId,
+    pub provider: ProviderId,
+    pub contract: Version,
+    pub operation: OperationId,
+    pub provider_generation: NonZeroU64,
+}
+
+/// An embedding supplies canonical authorization for the exact scope.
+/// An absent adapter or deny decision must never turn into a binding.
+pub trait OperationAuthority {
+    fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError>;
+}
+
+pub struct AppContext<'a> {
+    pub manifest: &'a Manifest,
+    pub evidence: &'a [u8],
+    pub verifier: Option<&'a dyn AppVerifier>,
+}
+
+pub struct BindRequest<'a> {
+    pub capability: &'a CapabilityId,
+    pub operation: &'a OperationId,
+}
+
+pub struct Binding {
+    scope: Scope,
+    grant_revision: NonZeroU64,
+    client_revision: NonZeroU64,
+    manager: Arc<()>,
+}
+
+struct Provider {
+    state: ProviderState,
+    generation: NonZeroU64,
+    qualified: bool,
+    healthy: bool,
+    operations: BTreeSet<OperationId>,
+}
+
+#[derive(Default)]
+pub struct BindingManager {
+    providers: BTreeMap<(TenantId, ProviderId), Provider>,
+    identity: Arc<()>,
+}
+
+impl BindingManager {
+    pub fn register(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        operations: BTreeSet<OperationId>,
+    ) -> Result<(), BindingError> {
+        if operations.is_empty() || operations.len() > 128 {
+            return Err(BindingError::InvalidTransition);
+        }
+        match self.providers.entry((tenant.clone(), provider.clone())) {
+            Entry::Occupied(_) => Err(BindingError::InvalidTransition),
+            Entry::Vacant(slot) => {
+                slot.insert(Provider {
+                    state: ProviderState::Registered,
+                    generation: NonZeroU64::MIN,
+                    qualified: false,
+                    healthy: false,
+                    operations,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn get_mut(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected: NonZeroU64,
+    ) -> Result<&mut Provider, BindingError> {
+        let p = self
+            .providers
+            .get_mut(&(tenant.clone(), provider.clone()))
+            .ok_or(BindingError::Denied)?;
+        if p.generation == expected {
+            Ok(p)
+        } else {
+            Err(BindingError::Stale)
+        }
+    }
+
+    pub fn observe(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected: NonZeroU64,
+        healthy: bool,
+        qualified: bool,
+    ) -> Result<(), BindingError> {
+        let p = self.get_mut(tenant, provider, expected)?;
+        p.healthy = healthy;
+        p.qualified = qualified;
+        Ok(())
+    }
+
+    pub fn transition(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected: NonZeroU64,
+        next: ProviderState,
+    ) -> Result<NonZeroU64, BindingError> {
+        let p = self.get_mut(tenant, provider, expected)?;
+        let allowed = matches!(
+            (p.state, next),
+            (
+                ProviderState::Registered | ProviderState::Disabled,
+                ProviderState::Enabled
+            ) | (
+                ProviderState::Enabled,
+                ProviderState::Draining | ProviderState::Disabled
+            ) | (ProviderState::Draining, ProviderState::Disabled)
+        );
+        if !allowed {
+            return Err(BindingError::InvalidTransition);
+        }
+        if next == ProviderState::Enabled && !(p.healthy && p.qualified) {
+            return Err(BindingError::Unqualified);
+        }
+        p.generation = p
+            .generation
+            .get()
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(BindingError::Stale)?;
+        p.state = next;
+        if next == ProviderState::Disabled {
+            p.healthy = false;
+            p.qualified = false;
+        }
+        Ok(p.generation)
+    }
+
+    /// Replace the disabled installation's operation set. The replacement
+    /// starts unqualified and must receive fresh health evidence.
+    pub fn replace_disabled(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected: NonZeroU64,
+        operations: BTreeSet<OperationId>,
+    ) -> Result<NonZeroU64, BindingError> {
+        let p = self.get_mut(tenant, provider, expected)?;
+        if p.state != ProviderState::Disabled || operations.is_empty() || operations.len() > 128 {
+            return Err(BindingError::InvalidTransition);
+        }
+        let generation = expected
+            .get()
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(BindingError::Stale)?;
+        *p = Provider {
+            state: ProviderState::Registered,
+            generation,
+            qualified: false,
+            healthy: false,
+            operations,
+        };
+        Ok(generation)
+    }
+
+    fn enabled(&self, scope: &Scope) -> Result<(), BindingError> {
+        let p = self
+            .providers
+            .get(&(scope.tenant.clone(), scope.provider.clone()))
+            .ok_or(BindingError::Denied)?;
+        if p.generation != scope.provider_generation {
+            return Err(BindingError::Stale);
+        }
+        if p.state != ProviderState::Enabled || !p.operations.contains(&scope.operation) {
+            return Err(BindingError::Denied);
+        }
+        if !(p.qualified && p.healthy) {
+            return Err(BindingError::Unqualified);
+        }
+        Ok(())
+    }
+
+    pub fn bind(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        request: BindRequest<'_>,
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<Binding, BindingError> {
+        let authority = authority.ok_or(BindingError::AuthorityUnavailable)?;
+        let actor = apps
+            .current_app(catalogues, app.verifier, app.evidence, app.manifest)
+            .map_err(BindingError::Client)?;
+        if !app.manifest.requirements.iter().any(|r| {
+            &r.capability == request.capability && r.operations.contains(request.operation)
+        }) {
+            return Err(BindingError::Denied);
+        }
+        let plan = ApplicationClients::plan_verified(catalogues, &actor, app.manifest);
+        let (crate::bootstrap::PlanState::NeedsBindings | crate::bootstrap::PlanState::Degraded) =
+            plan.state
+        else {
+            return Err(BindingError::Denied);
+        };
+        let Some(Selection::Candidate { provider, contract }) =
+            plan.selections.get(request.capability)
+        else {
+            return Err(BindingError::Denied);
+        };
+        let record = catalogues
+            .client(&actor.tenant, &actor.client)
+            .ok_or(BindingError::Denied)?;
+        let generation = self
+            .providers
+            .get(&(actor.tenant.clone(), provider.clone()))
+            .ok_or(BindingError::Denied)?
+            .generation;
+        let scope = Scope {
+            tenant: actor.tenant,
+            client: actor.client,
+            capability: request.capability.clone(),
+            provider: provider.clone(),
+            contract: *contract,
+            operation: request.operation.clone(),
+            provider_generation: generation,
+        };
+        self.enabled(&scope)?;
+        let grant_revision = authority.grant_revision(&scope)?;
+        Ok(Binding {
+            scope,
+            grant_revision,
+            client_revision: record.revision,
+            manager: Arc::clone(&self.identity),
+        })
+    }
+
+    pub fn revalidate(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        binding: &Binding,
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<(), BindingError> {
+        let authority = authority.ok_or(BindingError::AuthorityUnavailable)?;
+        let actor = apps
+            .current_app(catalogues, app.verifier, app.evidence, app.manifest)
+            .map_err(BindingError::Client)?;
+        if !Arc::ptr_eq(&binding.manager, &self.identity) {
+            return Err(BindingError::Stale);
+        }
+        let scope = &binding.scope;
+        if actor.tenant != scope.tenant || actor.client != scope.client {
+            return Err(BindingError::Denied);
+        }
+        let record = catalogues
+            .client(&actor.tenant, &actor.client)
+            .ok_or(BindingError::Denied)?;
+        if record.revision != binding.client_revision {
+            return Err(BindingError::Stale);
+        }
+        self.enabled(scope)?;
+        if authority.grant_revision(scope)? == binding.grant_revision {
+            Ok(())
+        } else {
+            Err(BindingError::Stale)
+        }
+    }
+}

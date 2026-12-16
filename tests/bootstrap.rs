@@ -3,8 +3,8 @@ use mini_horizon_v2::bootstrap::{
     Selection, VerifiedApp,
 };
 use mini_horizon_v2::contracts::{
-    CapabilityDescriptor, CapabilityId, ClientDescriptor, ClientId, ProviderDescriptor, ProviderId,
-    PublisherId, SupportedVersions, TenantId, Version,
+    CapabilityDescriptor, CapabilityId, ClientDescriptor, ClientId, OperationId,
+    ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
 };
 use mini_horizon_v2::registry::Catalogues;
 use std::num::NonZeroU32;
@@ -34,6 +34,7 @@ fn requirement(value: &str, required: bool) -> Requirement {
         capability: CapabilityId::new(value).unwrap(),
         versions: SupportedVersions::new(NonZeroU32::MIN, 0, 1).unwrap(),
         required,
+        operations: [OperationId::new("read").unwrap()].into(),
     }
 }
 
@@ -169,4 +170,181 @@ fn missing_optional_capability_reports_degradation_without_a_ready_binding() {
             .state,
         PlanState::Degraded
     );
+}
+
+mod binding_cases {
+    use super::*;
+    use mini_horizon_v2::bindings::{
+        AppContext, BindRequest, BindingError, BindingManager, OperationAuthority, ProviderState,
+        Scope,
+    };
+    use std::cell::Cell;
+    use std::num::NonZeroU64;
+
+    struct Grant(Cell<Option<NonZeroU64>>);
+    impl OperationAuthority for Grant {
+        fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            if scope.operation.as_str() != "read" {
+                return Err(BindingError::Denied);
+            }
+            self.0.get().ok_or(BindingError::Denied)
+        }
+    }
+
+    fn context<'a>(v: &'a TestVerifier, m: &'a Manifest) -> AppContext<'a> {
+        AppContext {
+            manifest: m,
+            evidence: b"fixture",
+            verifier: Some(v),
+        }
+    }
+
+    fn request<'a>(m: &'a Manifest, op: &'a OperationId) -> BindRequest<'a> {
+        BindRequest {
+            capability: &m.requirements[0].capability,
+            operation: op,
+        }
+    }
+
+    #[test]
+    fn discovery_and_health_do_not_grant_access() {
+        let (v, m) = fixture();
+        let mut c = Catalogues::default();
+        let mut a = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let provider = ProviderId::new("sample.a").unwrap();
+        let op = OperationId::new("read").unwrap();
+        let grant = Grant(Cell::new(Some(NonZeroU64::MIN)));
+        install(&mut c, &v.0.tenant, &m.requirements[0]);
+        a.register(&mut c, Some(&v), b"fixture", m.clone()).unwrap();
+        manager
+            .register(&v.0.tenant, &provider, [op.clone()].into())
+            .unwrap();
+        assert_eq!(
+            manager.transition(
+                &v.0.tenant,
+                &provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled
+            ),
+            Err(BindingError::Unqualified)
+        );
+        manager
+            .observe(&v.0.tenant, &provider, NonZeroU64::MIN, true, true)
+            .unwrap();
+        assert!(matches!(
+            manager.bind(&a, &c, context(&v, &m), request(&m, &op), Some(&grant)),
+            Err(BindingError::Denied)
+        ));
+        manager
+            .transition(
+                &v.0.tenant,
+                &provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled,
+            )
+            .unwrap();
+        assert!(matches!(
+            manager.bind(&a, &c, context(&v, &m), request(&m, &op), None),
+            Err(BindingError::AuthorityUnavailable)
+        ));
+        let write = OperationId::new("write").unwrap();
+        assert!(matches!(
+            manager.bind(&a, &c, context(&v, &m), request(&m, &write), Some(&grant)),
+            Err(BindingError::Denied)
+        ));
+    }
+
+    #[test]
+    fn shared_provider_does_not_share_handles_and_old_generations_fail() {
+        let (v, m) = fixture();
+        let mut m2 = m.clone();
+        m2.client.id = ClientId::new("example.second").unwrap();
+        let mut v2 = TestVerifier(v.0.clone());
+        v2.0.client = m2.client.id.clone();
+        let mut c = Catalogues::default();
+        let mut a = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let provider = ProviderId::new("sample.a").unwrap();
+        let op = OperationId::new("read").unwrap();
+        let grant = Grant(Cell::new(Some(NonZeroU64::MIN)));
+        install(&mut c, &v.0.tenant, &m.requirements[0]);
+        a.register(&mut c, Some(&v), b"fixture", m.clone()).unwrap();
+        a.register(&mut c, Some(&v2), b"fixture", m2.clone())
+            .unwrap();
+        manager
+            .register(&v.0.tenant, &provider, [op.clone()].into())
+            .unwrap();
+        manager
+            .observe(&v.0.tenant, &provider, NonZeroU64::MIN, true, true)
+            .unwrap();
+        let enabled = manager
+            .transition(
+                &v.0.tenant,
+                &provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled,
+            )
+            .unwrap();
+        let handle = manager
+            .bind(&a, &c, context(&v, &m), request(&m, &op), Some(&grant))
+            .unwrap();
+        let handle2 = manager
+            .bind(&a, &c, context(&v2, &m2), request(&m2, &op), Some(&grant))
+            .unwrap();
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v2, &m2), &handle2, Some(&grant)),
+            Ok(())
+        );
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v2, &m2), &handle, Some(&grant)),
+            Err(BindingError::Denied)
+        );
+        grant.0.set(None);
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v, &m), &handle, Some(&grant)),
+            Err(BindingError::Denied)
+        );
+        grant.0.set(NonZeroU64::new(2));
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v, &m), &handle, Some(&grant)),
+            Err(BindingError::Stale)
+        );
+        assert_eq!(
+            BindingManager::default().revalidate(&a, &c, context(&v, &m), &handle, Some(&grant)),
+            Err(BindingError::Stale)
+        );
+        let draining = manager
+            .transition(&v.0.tenant, &provider, enabled, ProviderState::Draining)
+            .unwrap();
+        assert!(matches!(
+            manager.bind(&a, &c, context(&v, &m), request(&m, &op), Some(&grant)),
+            Err(BindingError::Denied)
+        ));
+        let disabled = manager
+            .transition(&v.0.tenant, &provider, draining, ProviderState::Disabled)
+            .unwrap();
+        assert_eq!(
+            manager.observe(&v.0.tenant, &provider, enabled, true, true),
+            Err(BindingError::Stale)
+        );
+        let replacement = manager
+            .replace_disabled(&v.0.tenant, &provider, disabled, [op].into())
+            .unwrap();
+        assert_eq!(
+            manager.transition(&v.0.tenant, &provider, replacement, ProviderState::Enabled),
+            Err(BindingError::Unqualified)
+        );
+        manager
+            .observe(&v.0.tenant, &provider, replacement, true, true)
+            .unwrap();
+        manager
+            .transition(&v.0.tenant, &provider, replacement, ProviderState::Enabled)
+            .unwrap();
+        grant.0.set(Some(NonZeroU64::MIN));
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v, &m), &handle, Some(&grant)),
+            Err(BindingError::Stale)
+        );
+    }
 }

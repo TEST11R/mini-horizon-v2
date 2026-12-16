@@ -40,7 +40,14 @@ macro_rules! logical_ids {
     )+};
 }
 
-logical_ids!(TenantId, ClientId, PublisherId, CapabilityId, ProviderId);
+logical_ids!(
+    TenantId,
+    ClientId,
+    PublisherId,
+    CapabilityId,
+    ProviderId,
+    OperationId
+);
 
 /// This initial contract supports an exact major and inclusive minor range.
 /// Patch versions do not change compatibility in the in-memory slice.

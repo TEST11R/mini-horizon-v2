@@ -2,8 +2,8 @@
 //! an authorization result, or evidence that a provider is ready.
 
 use crate::contracts::{
-    CapabilityId, ClientDescriptor, ClientId, ProviderId, PublisherId, SupportedVersions, TenantId,
-    Version,
+    CapabilityId, ClientDescriptor, ClientId, OperationId, ProviderId, PublisherId,
+    SupportedVersions, TenantId, Version,
 };
 use crate::registry::{Catalogues, RegistryError};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,7 @@ pub struct Requirement {
     pub capability: CapabilityId,
     pub versions: SupportedVersions,
     pub required: bool,
+    pub operations: BTreeSet<OperationId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,10 +104,11 @@ impl ApplicationClients {
         let app = authenticate(verifier, evidence, &manifest)?;
         let mut capabilities = BTreeSet::new();
         if manifest.requirements.len() > MAX_REQUIREMENTS
-            || !manifest
-                .requirements
-                .iter()
-                .all(|requirement| capabilities.insert(&requirement.capability))
+            || !manifest.requirements.iter().all(|requirement| {
+                !requirement.operations.is_empty()
+                    && requirement.operations.len() <= 32
+                    && capabilities.insert(&requirement.capability)
+            })
         {
             return Err(BootstrapError::InvalidManifest);
         }
@@ -117,13 +119,13 @@ impl ApplicationClients {
         Ok(ClientState::Registered)
     }
 
-    pub fn plan(
+    pub(crate) fn current_app(
         &self,
         catalogues: &Catalogues,
         verifier: Option<&dyn AppVerifier>,
         evidence: &[u8],
         manifest: &Manifest,
-    ) -> Result<Plan, BootstrapError> {
+    ) -> Result<VerifiedApp, BootstrapError> {
         let app = authenticate(verifier, evidence, manifest)?;
         if self
             .manifests
@@ -136,6 +138,25 @@ impl ApplicationClients {
             return Err(BootstrapError::Denied);
         }
 
+        Ok(app)
+    }
+
+    pub fn plan(
+        &self,
+        catalogues: &Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        manifest: &Manifest,
+    ) -> Result<Plan, BootstrapError> {
+        let app = self.current_app(catalogues, verifier, evidence, manifest)?;
+        Ok(Self::plan_verified(catalogues, &app, manifest))
+    }
+
+    pub(crate) fn plan_verified(
+        catalogues: &Catalogues,
+        app: &VerifiedApp,
+        manifest: &Manifest,
+    ) -> Plan {
         let mut state = PlanState::NeedsBindings;
         let mut selections = BTreeMap::new();
         for requirement in &manifest.requirements {
@@ -170,6 +191,6 @@ impl ApplicationClients {
             }
             selections.insert(requirement.capability.clone(), selection);
         }
-        Ok(Plan { state, selections })
+        Plan { state, selections }
     }
 }

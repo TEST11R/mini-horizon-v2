@@ -14,3 +14,7 @@ Rust 1.85.0, `sh -x ci/check.sh`: formatting, Clippy with warnings denied,
 locked offline tests (10 passed, 0 failed/ignored), and locked offline release
 build all passed. Await exact published push result before advancing. Next:
 provider lifecycle and scoped authorization without treating discovery as access.
+
+Published: `0358243b5ac1d01f664a59bb85ee2aefc7ac51ab`. The user subsequently
+directed that local checks remain the advancement gate. Hosted CI is
+supplementary; do not block on it.

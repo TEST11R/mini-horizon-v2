@@ -1,6 +1,6 @@
 # Mini Horizon V2
 
-**Status: Build 0 Rust foundation. No application registration, provider activation, task execution, or federation yet.**
+**Status: Build 3 local foundation. Application registration, bootstrap planning, provider lifecycle metadata and scoped bindings are in memory. No task executor or federation yet.**
 
 Mini Horizon V2 is the capability-oriented successor to [Mini Horizon](https://github.com/TEST11R/mini-horizon). V2 is designed as a shared runtime in which applications declare the abilities they need, the runtime resolves and binds qualified capability providers, and applications consume those abilities through versioned asynchronous contracts.
 
@@ -43,7 +43,7 @@ Mini Horizon maintains an application-client catalogue for apps such as Terminal
 
 ## Repository status
 
-The foundation contains a Rust library with native-host placement vocabulary and a smoke test. It does not implement an executor, authentication or a provider loader. See [Build 0 evidence](docs/build-log/BUILD-000.md) and [the foundation ADR](docs/adr/0001-foundation.md).
+See [Build 3 evidence](docs/build-log/BUILD-003.md) and [the foundation ADR](docs/adr/0001-foundation.md). Authorization is an embedding interface; no canonical Auth/AMF adapter or provider process launcher is included.
 
 Run `sh ci/check.sh` with the repository-pinned Rust toolchain. The baseline has no registry dependencies.
 
