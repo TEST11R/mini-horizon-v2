@@ -339,3 +339,16 @@ the combined gate. Next, qualify the updated pinned SSDB integration
 fixture offline and run a live combined check only on suitable isolated lab
 infrastructure. Terminal V4's canonical enrollment and Ship grant
 composition remains separate. Do not require Git networking for either.
+
+## Build 6AA: Git-free pinned SSDB source checks
+
+[Build 6AA](../build-log/BUILD-006AA.md) verifies and copies pinned
+SSDB inputs without invoking Git. The shared copy check and all refusal
+cases passed on srv22075. Continue in
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-006aa`. Verify all 190 files
+from the separate pinned export before the checked Rust 1.89.0 service
+fixture. A finite on-VPS worker waits for all exact transfer parts and
+starts validation when they arrive; consult the existing job logs before
+attempting another build. Duplicate/wrong pins and link traversal must
+fail before the affected file is copied. A socket-only SSDB run does not
+qualify strict provider isolation or a real Terminal pilot.

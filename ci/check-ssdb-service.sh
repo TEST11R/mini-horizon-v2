@@ -9,16 +9,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 source_dir=$(CDPATH= cd -- "$1" && pwd -P)
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
-while read -r expected name; do
-    source_file="$source_dir/$name"
-    test -f "$source_file" && test ! -L "$source_file" || exit 3
-    if [ "$(git hash-object -- "$source_file")" != "$expected" ]; then
-        printf 'Wrong SSDB source blob: %s\n' "$name" >&2
-        exit 3
-    fi
-    mkdir -p -- "$lab/$(dirname -- "$name")"
-    cp -- "$source_file" "$lab/$name"
-done < "$here/fixtures/ssdb-service-8cf908c.blobs"
+python3 "$here/copy-pinned-fixture.py" "$here/fixtures/ssdb-service-8cf908c.blobs" "$source_dir" "$lab"
 cp -- "$here/fixtures/ssdb_service_smoke.rs" "$lab/crates/ssdb-reception/tests/v2_service_smoke.rs"
 support="$lab/crates/ssdb-reception/tests/v2_support"
 mkdir -p "$support"
