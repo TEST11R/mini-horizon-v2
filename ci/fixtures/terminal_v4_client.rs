@@ -122,7 +122,10 @@ impl OperationAuthority for TerminalLabAuthority {
         if self.verifier.enabled.get()
             && scope.client.as_str() == "fixture.one"
             && scope.resource.as_ref() == Some(&fixture_resource(self.current.get()))
-            && matches!(scope.operation.as_str(), "checked-add" | "read-slice")
+            && matches!(
+                scope.operation.as_str(),
+                "checked-add" | "read-slice" | "read-preview"
+            )
         {
             Ok(NonZeroU64::MIN)
         } else {
@@ -463,6 +466,14 @@ fn terminal_contract_enrollment_receipt_is_exact_and_not_an_operation_grant() {
         .is_err());
 }
 
+struct LabSnapshotClaim {
+    device: DeviceScope,
+    offset: usize,
+    length: NonZeroUsize,
+    preview: bool,
+    idempotency: NonZeroU64,
+}
+
 struct LabSnapshotWorkloads<'run, 'trust, 'app> {
     runtime: std::cell::RefCell<&'run mut LocalRuntime<'trust>>,
     manifest: &'app Manifest,
@@ -488,44 +499,51 @@ impl LabSnapshotWorkloads<'_, '_, '_> {
 }
 
 impl v1::Workloads for LabSnapshotWorkloads<'_, '_, '_> {
-    type AuthorizedWorkload = LabWorkloadRequest;
+    type AuthorizedWorkload = LabSnapshotClaim;
     type Handle = LabWorkloadHandle;
     type Error = TaskError;
 
-    fn start(&self, authorization: &LabWorkloadRequest) -> Result<LabWorkloadHandle, TaskError> {
+    fn start(&self, authorization: &LabSnapshotClaim) -> Result<LabWorkloadHandle, TaskError> {
         use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
         use mini_horizon_v2::tasks::SnapshotRead;
 
         let resource = self.exact_resource(authorization.device)?;
         let mut runtime = self.runtime.borrow_mut();
         let requirement = &self.manifest.requirements[0];
+        let operation = OperationId::new(if authorization.preview {
+            "read-preview"
+        } else {
+            "read-slice"
+        })
+        .unwrap();
         let binding = runtime
             .client(self.manifest, b"app-one")
             .map_err(|e| TaskError::Binding(BindingError::Client(e)))?
             .bind_resource(
                 BindRequest {
                     capability: &requirement.capability,
-                    operation: requirement.operations.first().unwrap(),
+                    operation: &operation,
                 },
                 resource.clone(),
             )
             .map_err(TaskError::Binding)?;
-        let ticket = runtime.submit_native_snapshot(
-            self.manifest,
-            b"app-one",
-            NativeSnapshotSubmission {
-                resource: &resource,
-                binding,
-                idempotency: NonZeroU64::MIN,
-                read: SnapshotRead {
-                    offset: 7,
-                    length: NonZeroUsize::new(5).unwrap(),
-                },
-                // Trusted test data. The adapter does not resolve any path.
-                snapshot: b"scope: HELLO!",
-                deadline: Instant::now() + Duration::from_secs(30),
+        let input = NativeSnapshotSubmission {
+            resource: &resource,
+            binding,
+            idempotency: authorization.idempotency,
+            read: SnapshotRead {
+                offset: authorization.offset,
+                length: authorization.length,
             },
-        )?;
+            // Trusted complete fixture capture; no path is resolved.
+            snapshot: b"scope: HELLO!",
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        let ticket = if authorization.preview {
+            runtime.submit_native_snapshot_preview(self.manifest, b"app-one", input)
+        } else {
+            runtime.submit_native_snapshot(self.manifest, b"app-one", input)
+        }?;
         Ok(LabWorkloadHandle {
             device: authorization.device,
             ticket,
@@ -564,19 +582,21 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         },
         NonZeroUsize::MIN,
     );
+    // Keep each terminal result available for its separately authorized readback.
     let mut runtime =
-        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::MIN);
+        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(3).unwrap());
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
     let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
     let operation = OperationId::new("read-slice").unwrap();
+    let preview = OperationId::new("read-preview").unwrap();
     let supports = SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap();
     let mut manifest = manifest("fixture.one");
     manifest.requirements = vec![Requirement {
         capability: capability.clone(),
         versions: supports,
         required: true,
-        operations: [operation.clone()].into(),
+        operations: [operation.clone(), preview.clone()].into(),
     }];
     let (catalogue, bindings) = runtime.configure();
     catalogue
@@ -601,7 +621,11 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         )
         .unwrap();
     bindings
-        .register(&tenant, &provider, [operation.clone()].into())
+        .register(
+            &tenant,
+            &provider,
+            [operation.clone(), preview.clone()].into(),
+        )
         .unwrap();
     bindings
         .observe(&tenant, &provider, NonZeroU64::MIN, true, true)
@@ -610,10 +634,29 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         .transition(&tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
         .unwrap();
     bindings
-        .require_resource(&tenant, &capability, &operation)
+        .require_resources(
+            &tenant,
+            &[
+                BindRequest {
+                    capability: &capability,
+                    operation: &operation,
+                },
+                BindRequest {
+                    capability: &capability,
+                    operation: &preview,
+                },
+            ],
+        )
         .unwrap();
     runtime.enroll_client(b"app-one", manifest.clone()).unwrap();
 
+    let exact_claim = LabSnapshotClaim {
+        device: current,
+        offset: 7,
+        length: NonZeroUsize::new(5).unwrap(),
+        preview: false,
+        idempotency: NonZeroU64::MIN,
+    };
     let handle = {
         let adapter = LabSnapshotWorkloads {
             runtime: std::cell::RefCell::new(&mut runtime),
@@ -625,12 +668,13 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             ..current
         };
         assert!(matches!(
-            adapter.start(&LabWorkloadRequest { device: wrong }),
+            adapter.start(&LabSnapshotClaim {
+                device: wrong,
+                ..exact_claim
+            }),
             Err(TaskError::Binding(BindingError::Denied))
         ));
-        let exact = adapter
-            .start(&LabWorkloadRequest { device: current })
-            .unwrap();
+        let exact = adapter.start(&exact_claim).unwrap();
         assert_eq!(adapter.read(&exact), Ok(None));
         exact
     };
@@ -651,6 +695,49 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         selected: current,
     };
     assert_eq!(adapter.read(&handle).unwrap().unwrap().as_ref(), b"HELLO");
+    drop(adapter);
+    for (offset, request_id, expected) in [(7, 2, b"HELLO!".as_slice()), (13, 3, b"".as_slice())] {
+        let preview = {
+            let adapter = LabSnapshotWorkloads {
+                runtime: std::cell::RefCell::new(&mut runtime),
+                manifest: &manifest,
+                selected: current,
+            };
+            adapter
+                .start(&LabSnapshotClaim {
+                    device: current,
+                    offset,
+                    length: NonZeroUsize::new(32_768).unwrap(),
+                    preview: true,
+                    idempotency: NonZeroU64::new(request_id).unwrap(),
+                })
+                .unwrap()
+        };
+        let Start::Started(attempt) = runtime
+            .start_native_for_resource(&manifest, b"app-one", &resource, &preview.ticket)
+            .unwrap()
+        else {
+            panic!("the preview did not start");
+        };
+        assert_eq!(
+            runtime.finish_native_for_resource(&manifest, b"app-one", &resource, &attempt),
+            Ok(TaskState::Completed)
+        );
+        let output = runtime
+            .client(&manifest, b"app-one")
+            .unwrap()
+            .read_snapshot_output(&resource, &preview.ticket)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.bytes.as_ref(), expected);
+        assert_eq!(output.receipt.requested_length, 32_768);
+        assert!(output.receipt.end_of_snapshot);
+    }
+    let adapter = LabSnapshotWorkloads {
+        runtime: std::cell::RefCell::new(&mut runtime),
+        manifest: &manifest,
+        selected: current,
+    };
     authority.verifier.enabled.set(false);
     assert_eq!(
         adapter.read(&handle),

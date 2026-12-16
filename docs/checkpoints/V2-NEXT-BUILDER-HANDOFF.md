@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal contract accepts short and empty previews
+
+[Build 8 preview fixture](../build-log/BUILD-008-SNAPSHOT-PREVIEW.md)
+passed all five selected pinned Terminal contract tests on srv22075.
+The local lab submits the same 32 KiB preview window shape as
+Terminal's browser and gets six bytes or an empty result at exact
+snapshot EOF. Exact reads still use a distinct grant; neighboring
+device denial and readback revocation remain verified. The production
+selector stays closed. Continue from
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-preview-eof-fix`.
+
+The adapter and capture are lab fixtures. Nothing connects to the
+real File Manager, opens a host path, or issues an authentic grant.
+The next product gate is an exact app/publisher/manifest enrollment
+and current Ship grant supplying a trusted capture; do not qualify
+production from this fixture. Latest reproducibility needs rerun
+for the preceding native snapshot changes.
+
 ## Latest: native snapshot previews preserve short and empty EOF
 
 [Build 4 preview behavior](../build-log/BUILD-004-SNAPSHOT-PREVIEW.md)
