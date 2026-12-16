@@ -105,6 +105,98 @@ fn authentication_is_mandatory_and_must_match_exact_client_and_publisher() {
 }
 
 #[test]
+fn malformed_bootstrap_never_reaches_the_external_verifier() {
+    use mini_horizon_v2::bootstrap::MAX_APP_EVIDENCE_BYTES;
+    use std::cell::Cell;
+    use std::num::NonZeroU64;
+
+    struct CountedVerifier(TestVerifier, Cell<usize>);
+    impl AppVerifier for CountedVerifier {
+        fn verify(&self, proof: &[u8], manifest: &Manifest) -> Result<VerifiedApp, BootstrapError> {
+            self.1.set(self.1.get() + 1);
+            self.0.verify(proof, manifest)
+        }
+    }
+
+    let (fixture_verifier, manifest) = fixture();
+    let verifier = CountedVerifier(fixture_verifier, Cell::new(0));
+    let mut catalogue = Catalogues::default();
+    let mut apps = ApplicationClients::default();
+    let mut duplicates = manifest.clone();
+    duplicates
+        .requirements
+        .push(duplicates.requirements[0].clone());
+    let mut no_operations = manifest.clone();
+    no_operations.requirements[0].operations.clear();
+    let mut many_requirements = manifest.clone();
+    many_requirements.requirements = (0..65)
+        .map(|i| requirement(&format!("fixture.cap-{i}"), true))
+        .collect();
+
+    for invalid in [duplicates.clone(), no_operations, many_requirements] {
+        assert_eq!(
+            apps.register(&mut catalogue, Some(&verifier), b"fixture", invalid),
+            Err(BootstrapError::InvalidManifest)
+        );
+    }
+    let oversize = vec![0; MAX_APP_EVIDENCE_BYTES + 1];
+    for proof in [oversize.as_slice(), &[]] {
+        assert_eq!(
+            apps.register(&mut catalogue, Some(&verifier), proof, manifest.clone()),
+            Err(BootstrapError::Denied)
+        );
+    }
+    assert_eq!(verifier.1.get(), 0);
+    assert!(
+        catalogue
+            .client(&verifier.0.0.tenant, &manifest.client.id)
+            .is_none()
+    );
+
+    // Equality with the limit still reaches the verifier, which does
+    // not authorize this invalid proof. A valid proof then registers.
+    assert_eq!(
+        apps.register(
+            &mut catalogue,
+            Some(&verifier),
+            &oversize[..MAX_APP_EVIDENCE_BYTES],
+            manifest.clone(),
+        ),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        apps.register(
+            &mut catalogue,
+            Some(&verifier),
+            b"fixture",
+            manifest.clone()
+        ),
+        Ok(ClientState::Registered)
+    );
+    assert_eq!(verifier.1.get(), 2);
+    assert_eq!(
+        apps.replace(
+            &mut catalogue,
+            Some(&verifier),
+            b"fixture",
+            duplicates.clone(),
+            NonZeroU64::MIN
+        ),
+        Err(BootstrapError::InvalidManifest)
+    );
+    assert_eq!(
+        apps.plan(&catalogue, Some(&verifier), b"fixture", &duplicates),
+        Err(BootstrapError::InvalidManifest)
+    );
+    assert_eq!(verifier.1.get(), 2);
+    assert!(
+        apps.plan(&catalogue, Some(&verifier), b"fixture", &manifest)
+            .is_ok()
+    );
+    assert_eq!(verifier.1.get(), 3);
+}
+
+#[test]
 fn duplicate_manifest_requests_are_rejected() {
     let (v, mut manifest) = fixture();
     manifest.requirements.push(manifest.requirements[0].clone());

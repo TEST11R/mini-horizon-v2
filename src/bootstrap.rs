@@ -9,6 +9,9 @@ use crate::registry::{Catalogues, RegistryError, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
+/// Maximum opaque app proof size accepted before calling the configured verifier.
+/// Embeddings must also enforce a request-size bound before buffering a proof.
+pub const MAX_APP_EVIDENCE_BYTES: usize = 64 * 1024;
 const MAX_REQUIREMENTS: usize = 64;
 const MAX_DEPENDENCY_DEPTH: usize = 32;
 const MAX_DEPENDENCY_NODES: usize = 128;
@@ -92,9 +95,14 @@ fn authenticate(
     evidence: &[u8],
     manifest: &Manifest,
 ) -> Result<VerifiedApp, BootstrapError> {
-    let app = verifier
-        .ok_or(BootstrapError::AuthorityUnavailable)?
-        .verify(evidence, manifest)?;
+    let verifier = verifier.ok_or(BootstrapError::AuthorityUnavailable)?;
+    if evidence.is_empty() || evidence.len() > MAX_APP_EVIDENCE_BYTES {
+        return Err(BootstrapError::Denied);
+    }
+    // Reject malformed bootstrap requests before invoking the authority
+    // adapter. This only checks structure and never confers identity.
+    validate_manifest(manifest)?;
+    let app = verifier.verify(evidence, manifest)?;
     if app.client != manifest.client.id || app.publisher != manifest.client.publisher {
         return Err(BootstrapError::Denied);
     }
@@ -124,7 +132,6 @@ impl ApplicationClients {
         manifest: Manifest,
     ) -> Result<ClientState, BootstrapError> {
         let app = authenticate(verifier, evidence, &manifest)?;
-        validate_manifest(&manifest)?;
         catalogues
             .register_client(&app.tenant, manifest.client.clone())
             .map_err(BootstrapError::Registry)?;
@@ -194,7 +201,6 @@ impl ApplicationClients {
         expected_revision: NonZeroU64,
     ) -> Result<(VerifiedApp, NonZeroU64), BootstrapError> {
         let app = authenticate(verifier, evidence, &replacement)?;
-        validate_manifest(&replacement)?;
         let current = catalogues
             .client(&app.tenant, &app.client)
             .ok_or(BootstrapError::Denied)?;

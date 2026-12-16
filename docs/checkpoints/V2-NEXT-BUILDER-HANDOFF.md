@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: app bootstrap input gate
+
+[Bootstrap input build](../build-log/BUILD-002-BOOTSTRAP-INPUT.md)
+passed 60 offline tests, strict Clippy, formatting and release on
+srv22075. Source staging:
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-bootstrap-input`.
+The core refuses malformed manifest structure and empty or oversized
+proof data before calling the external verifier. Valid-shaped proof
+is still untrusted until the configured adapter verifies it.
+
+For the real Terminal pilot, Arcum Auth's native authentication checks
+sender evidence and resource audience; introspection does not prove
+the presenting request. JWT-SVID returns a current workload identifier,
+not a Terminal manifest publisher. Bind the canonical publisher/app
+enrollment separately and require the exact current Terminal Ship
+decision in the product path. Do not authorize via discovery or use a
+live Auth call as a build probe. The selector remains closed.
+
 ## Latest: atomic resource policy installation
 
 The trusted embedding can apply one bounded policy group all at
