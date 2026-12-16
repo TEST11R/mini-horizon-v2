@@ -20,3 +20,5 @@ Next: stage-to-health lifecycle with fresh trust and authenticated process
 custody, then qualify real confinement on a suitable lab host. No process
 host, external provider execution, production Auth, or deployment is
 qualified. Do not replace denied namespace isolation with a weaker launch.
+
+Published: `ddda7ec679ccbca2e4a1d0bb599b5e70c460505d`.
