@@ -18,12 +18,18 @@ not to overwrite changes or invent new permissions.
   prior source checkpoint. The native app preparation and provider health
   deadline changes remain in the branch.
 
+- [Workspace cutover check](../build-log/BUILD-000B.md) now verifies
+  the actual source bytes against the exact published Git tree. Four
+  disposable Git fixture tests passed locally; no server copy was attempted.
+
 ## Continue from here
 
 1. If the registered Fleet connection is exposed, select **srv22075** and
    verify the host and large data volume before creating `horiozn-v2`.
-   Migrate the latest verified source there through Fleet and run the
-   locked build before switching; keep the cloud copy intact. The gateway is only a routing hop. Do not build or
+   Migrate the latest verified source through Fleet. Verify it with
+   `ci/verify-source-checkout.py` from a trusted copy of the tool, then
+   run the locked build with a separate target directory. Keep the cloud
+   copy intact until the new workspace passes. The gateway is only a routing hop. Do not build or
    copy files on it; do not use the deployment server for development.
 2. On that authorized, disposable development workspace, run the locked
    local checks. Advance provider isolation only with the unchanged
