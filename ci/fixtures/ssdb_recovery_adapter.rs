@@ -5,6 +5,7 @@ use libssdb::client::{
     Endpoint, Error, Operation, Outcome, Profile, ScalarRef, Session, encode_request,
 };
 use std::num::NonZeroU64;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ResultClass {
@@ -26,7 +27,10 @@ fn classify(outcome: Result<Outcome, Error>) -> ResultClass {
 // This pin must come from the approved recovery assignment, not from
 // an endpoint or from application-supplied request metadata.
 #[derive(Clone, Copy, Eq, PartialEq)]
-struct ExpectedScope {
+struct ExpectedScope<'a> {
+    socket: &'a Path,
+    peer_uid: u32,
+    peer_gid: u32,
     building: [u8; 16],
     floor: [u8; 16],
     flat: [u8; 16],
@@ -39,9 +43,12 @@ struct ExpectedScope {
     profile: Profile,
 }
 
-impl ExpectedScope {
-    fn presented(endpoint: &Endpoint) -> Self {
+impl<'a> ExpectedScope<'a> {
+    fn presented(endpoint: &'a Endpoint) -> Self {
         Self {
+            socket: &endpoint.socket,
+            peer_uid: endpoint.uid,
+            peer_gid: endpoint.gid,
             building: endpoint.building,
             floor: endpoint.floor,
             flat: endpoint.flat,
@@ -60,7 +67,7 @@ impl ExpectedScope {
 struct UpdateIntent<'a> {
     id: [u8; 16],
     expected_epoch: NonZeroU64,
-    expected_scope: ExpectedScope,
+    expected_scope: ExpectedScope<'a>,
     row: NonZeroU64,
     expected_row_version: NonZeroU64,
     values: &'a [ScalarRef<'a>],
@@ -274,9 +281,25 @@ fn fresh_row_read_is_pinned_to_the_same_enrollment_profile_and_distinct_request(
 
     let mut wrong_reader = expected.clone();
     wrong_reader.read_delegation[0] ^= 1;
-    let mut wrong_profile = expected;
+    let mut alternate_socket = expected.clone();
+    alternate_socket.socket = "/tmp/ssdb-fixture-other.sock".into();
+    let mut wrong_uid = expected.clone();
+    wrong_uid.uid += 1;
+    let mut wrong_gid = expected.clone();
+    wrong_gid.gid += 1;
+    let mut wrong_profile = expected.clone();
     wrong_profile.profile = Profile::Public;
-    for endpoint in [&wrong_reader, &wrong_profile] {
+    for endpoint in [
+        &wrong_reader,
+        &wrong_profile,
+        &alternate_socket,
+        &wrong_uid,
+        &wrong_gid,
+    ] {
+        assert!(matches!(
+            write.operation(endpoint),
+            Err(Rejected::WrongScope)
+        ));
         assert!(matches!(
             read.operation(endpoint),
             Err(Rejected::WrongScope)

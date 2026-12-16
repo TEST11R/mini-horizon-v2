@@ -22,7 +22,9 @@ not to overwrite changes or invent new permissions.
 ## Continue from here
 
 1. If the registered Fleet connection is exposed, select **srv22075** and
-   verify the host and large data volume before creating `horiozn-v2`.
+   verify the host and use `/mnt/arcum-lab/mini-horizon-v2/source` as the
+   source checkout with build tooling and artifacts kept in sibling
+   `.build-tools`.
    Migrate the latest verified source through Fleet. Verify it with
    `ci/verify-source-checkout.py` from a trusted copy of the tool, then
    run the locked build with a separate target directory. Keep the cloud
@@ -46,3 +48,15 @@ Make a coherent implementation batch, run `sh ci/check.sh` locally, verify
 the published commit on the implementation branch, and update this handoff
 with what passed, what remains, and the next concrete action. GitHub Actions
 is supplementary. The ten-minute wake is fallback, not the pace of the work.
+
+## Build 6M update
+
+[Build 6M](../build-log/BUILD-006M.md) records the refreshed local baseline,
+separate strict Linux probes and live pinned SSDB smoke test on the disposable
+cloud workspace. The recovery fixture now pins the Unix socket and peer UID
+and GID in addition to the enrollment scope. Continue from the current branch
+head. The next qualification is to bind an actual isolated provider child to
+the supervised peer channel while preserving the existing strict policy.
+Also carry the pinned SSDB service evidence into the native recovery adapter,
+including a fresh scoped observation after restore. The real Terminal V4
+pilot still requires its application-client interface and authority.
