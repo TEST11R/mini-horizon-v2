@@ -23,3 +23,5 @@ format, Clippy, 34 local tests (zero failed/ignored), and locked release.
 No reliance on hosted CI. Next: integrate the confirmed storage boundary
 without bypassing the canonical enrolled client and independently verify
 a real SSDB service transaction on an authorized disposable setup.
+
+Published: `316ad5cf571282c864965c27e1f5f7e25797e36f`.
