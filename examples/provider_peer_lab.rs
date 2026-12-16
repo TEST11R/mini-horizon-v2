@@ -16,8 +16,11 @@ mod linux {
 
     use ed25519_dalek::{Signer, SigningKey};
     use mini_horizon_v2::contracts::{
-        CapabilityId, OperationId, PackageId, ProviderId, PublisherId, PublisherKeyId,
-        SupportedVersions, Version,
+        CapabilityId, NativeHostId, OperationId, PackageId, ProviderId, PublisherId,
+        PublisherKeyId, SupportedVersions, TenantId, Version,
+    };
+    use mini_horizon_v2::provider_package::launch::{
+        LaunchAuthority, LaunchError, LaunchRefusal, LaunchScope, with_authorized_image,
     };
     use mini_horizon_v2::provider_package::supervised_health::{
         PackageContext, ProbeSupervisor, SupervisionError,
@@ -34,7 +37,7 @@ mod linux {
     use sha2::{Digest, Sha256};
     use std::fs::File;
     use std::io::{self, Read, Write};
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
     use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -136,6 +139,32 @@ mod linux {
         }
     }
 
+    struct LabLaunchAuthority<'a> {
+        scope: &'a LaunchScope<'a>,
+        manifest: &'a PackageManifest,
+        checks: std::cell::Cell<u64>,
+        stable: bool,
+    }
+
+    impl LaunchAuthority for LabLaunchAuthority<'_> {
+        fn launch_revision(
+            &self,
+            scope: &LaunchScope<'_>,
+            manifest: &PackageManifest,
+        ) -> Result<NonZeroU64, LaunchRefusal> {
+            if scope != self.scope || manifest != self.manifest {
+                return Err(LaunchRefusal::Denied);
+            }
+            let checks = self.checks.get() + 1;
+            self.checks.set(checks);
+            Ok(if self.stable {
+                NonZeroU64::MIN
+            } else {
+                NonZeroU64::new(checks).unwrap()
+            })
+        }
+    }
+
     fn supervised_fixture(
         listener: &UnixListener,
         socket: &Path,
@@ -150,36 +179,82 @@ mod linux {
             NonZeroUsize::MIN,
         );
         let stage = package.stage(&mut quarantine);
-        let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
-        let image = verified.seal_artifact().unwrap();
-        assert_eq!(image.metadata().unwrap().permissions().mode() & 0o111, 0);
-        assert_eq!(
-            image
-                .set_permissions(std::fs::Permissions::from_mode(0o700))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(
-            image.write_at(b"x", 0).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(
-            image.set_len(0).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(
-            image
-                .set_len(verified.artifact().len() as u64 + 1)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        let mut original = vec![0; verified.artifact().len()];
-        image.read_exact_at(&mut original, 0).unwrap();
-        assert_eq!(original, verified.artifact());
+        let tenant = TenantId::new("lab.tenant").unwrap();
+        let host = NativeHostId::new("lab.native").unwrap();
+        let scope = LaunchScope {
+            tenant: &tenant,
+            host: &host,
+            installation: &stage,
+        };
+        let context = PackageContext {
+            quarantine: &quarantine,
+            core: CORE,
+            trust: &package,
+        };
+        let mut authority = LabLaunchAuthority {
+            scope: &scope,
+            manifest: &package.manifest,
+            checks: std::cell::Cell::new(0),
+            stable: false,
+        };
+        assert!(matches!(
+            with_authorized_image(&context, &scope, None, |_, _| panic!(
+                "missing authority handed off"
+            )),
+            Err(LaunchError::Authority(LaunchRefusal::Unavailable))
+        ));
+        let wrong_host = NativeHostId::new("lab.other-host").unwrap();
+        let wrong_scope = LaunchScope {
+            host: &wrong_host,
+            ..scope
+        };
+        assert!(matches!(
+            with_authorized_image(&context, &wrong_scope, Some(&authority), |_, _| panic!(
+                "wrong host handed off"
+            )),
+            Err(LaunchError::Authority(LaunchRefusal::Denied))
+        ));
+        assert!(matches!(
+            with_authorized_image(&context, &scope, Some(&authority), |_, _| panic!(
+                "changed approval handed off"
+            )),
+            Err(LaunchError::AuthorityChanged)
+        ));
+        authority.stable = true;
+        let (mut child, pid) =
+            with_authorized_image(&context, &scope, Some(&authority), |image, revision| {
+                assert_eq!(revision, NonZeroU64::MIN);
+                let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
+                assert_eq!(image.metadata().unwrap().permissions().mode() & 0o111, 0);
+                assert_eq!(
+                    image
+                        .set_permissions(std::fs::Permissions::from_mode(0o700))
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+                assert_eq!(
+                    image.write_at(b"x", 0).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+                assert_eq!(
+                    image.set_len(0).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+                assert_eq!(
+                    image
+                        .set_len(verified.artifact().len() as u64 + 1)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+                let mut original = vec![0; verified.artifact().len()];
+                image.read_exact_at(&mut original, 0).unwrap();
+                assert_eq!(original, verified.artifact());
 
-        let (mut child, pid) = isolated_fixture(socket, image, Path::new(&args[1]));
+                isolated_fixture(socket, image, Path::new(&args[1]))
+            })
+            .unwrap();
         let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
         let context = PackageContext {
             quarantine: &quarantine,
@@ -217,6 +292,19 @@ mod linux {
             core: CORE,
             trust: &package,
         };
+        let replacement_scope = LaunchScope {
+            installation: &replacement,
+            ..scope
+        };
+        assert!(matches!(
+            with_authorized_image(
+                &context,
+                &replacement_scope,
+                Some(&authority),
+                |_, _| panic!("restaged image handed off")
+            ),
+            Err(LaunchError::Authority(LaunchRefusal::Denied))
+        ));
         assert_eq!(
             supervisor.probe(&context, &mut channel, Duration::from_secs(2)),
             Err(SupervisionError::Stale)

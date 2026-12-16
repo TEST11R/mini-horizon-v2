@@ -49,6 +49,7 @@ logical_ids!(
     ProviderId,
     OperationId,
     PackageId,
+    NativeHostId,
     PublisherKeyId
 );
 

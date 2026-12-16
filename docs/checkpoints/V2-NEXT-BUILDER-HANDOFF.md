@@ -122,3 +122,12 @@ a newer revision. The pinned ordinary client lacks a separate authenticated
 mutation receipt with the written row revision. Keep confirmation gated
 until that evidence is available. Provider launch authority and the real
 Terminal V4 composition remain separate qualification gates.
+
+## Build 5O update
+
+[Build 5O](../build-log/BUILD-005O.md) exercises an explicit trusted local
+launch check at the sealed-image handoff. The lab authorizes the exact
+tenant, native host, staged installation and verified manifest. It
+rejects missing, mismatched and changed decisions before invoking the
+backend. Runtime activation still needs canonical authority and a
+configured isolation backend with verified host identity.

@@ -408,3 +408,7 @@ impl Quarantine {
 /// Health observation for quarantine candidates, with no activation path.
 #[cfg(target_os = "linux")]
 pub mod supervised_health;
+
+/// Pre-spawn checks for the trusted local isolation backend.
+#[cfg(target_os = "linux")]
+pub mod launch;
