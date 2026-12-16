@@ -17,3 +17,12 @@ delayed audit and delayed final authority. No provider was spawned.
 The unchanged local strict isolation probe could not create its loopback
 network configuration (`Operation not permitted`); no host policy was
 changed and no live combined pass is claimed.
+
+Rust 1.89.0 separately checked all 190 pinned SSDB source blobs, built
+the canonical desk and guardian, passed both upstream wire/parity
+checks, and compiled the V2 combined integration fixture against
+`fcd2b69f2f1e1efea1827e585cdf6a4def1f7f76` using
+`sh ci/check-ssdb-service.sh PATH` (without live flags). In this sandbox,
+even creating an AF_UNIX listener is denied, in addition to the strict
+Bubblewrap failure. The enrolled service and combined cases were not run
+here.

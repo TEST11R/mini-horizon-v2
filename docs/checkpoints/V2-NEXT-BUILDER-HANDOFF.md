@@ -287,3 +287,11 @@ Continue Terminal V4's real enrollment/Ship binding separately from the
 production SSDB witness write-policy gap. Use any authorized Fleet
 connection only for srv22075 and verify the server checkout first; do not
 write or build on the gateway.
+
+Rust 1.89.0 follow-up: all 190 SSDB source blobs matched the pin, the
+canonical binaries built, both parity checks passed, and the updated
+combined fixture compiled offline. This sandbox denied AF_UNIX listener
+creation as well as Bubblewrap loopback, so do not repeat the live command
+here or infer a live pass. The next useful live run needs a suitable
+disposable Linux workspace; continue independent Terminal scope work
+without enabling its unqualified selector.
