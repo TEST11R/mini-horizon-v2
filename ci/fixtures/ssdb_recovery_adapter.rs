@@ -23,10 +23,40 @@ fn classify(outcome: Result<Outcome, Error>) -> ResultClass {
     }
 }
 
+// This pin must come from the approved recovery assignment, not from
+// an endpoint or from application-supplied request metadata.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ExpectedScope {
+    building: [u8; 16],
+    floor: [u8; 16],
+    flat: [u8; 16],
+    reception: [u8; 16],
+    principal: [u8; 16],
+    write_delegation: [u8; 16],
+    policy_epoch: u64,
+    table: u64,
+}
+
+impl ExpectedScope {
+    fn presented(endpoint: &Endpoint) -> Self {
+        Self {
+            building: endpoint.building,
+            floor: endpoint.floor,
+            flat: endpoint.flat,
+            reception: endpoint.reception,
+            principal: endpoint.principal,
+            write_delegation: endpoint.write_delegation,
+            policy_epoch: endpoint.policy_epoch,
+            table: endpoint.table,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct UpdateIntent<'a> {
     id: [u8; 16],
     expected_epoch: NonZeroU64,
+    expected_scope: ExpectedScope,
     row: NonZeroU64,
     expected_row_version: NonZeroU64,
     values: &'a [ScalarRef<'a>],
@@ -34,6 +64,7 @@ struct UpdateIntent<'a> {
 
 enum Rejected {
     WrongEpoch,
+    WrongScope,
     EmptyId,
 }
 
@@ -41,6 +72,9 @@ impl<'a> UpdateIntent<'a> {
     fn operation(self, endpoint: &Endpoint) -> Result<Operation<'a>, Rejected> {
         if endpoint.epoch != self.expected_epoch.get() {
             return Err(Rejected::WrongEpoch);
+        }
+        if self.expected_scope != ExpectedScope::presented(endpoint) {
+            return Err(Rejected::WrongScope);
         }
         if self.id == [0; 16] {
             return Err(Rejected::EmptyId);
@@ -92,6 +126,7 @@ fn stale_restore_epoch_is_refused_before_request_encoding() {
     let mut intent = UpdateIntent {
         id: [1; 16],
         expected_epoch: NonZeroU64::MIN,
+        expected_scope: ExpectedScope::presented(&endpoint),
         row: NonZeroU64::new(4).unwrap(),
         expected_row_version: NonZeroU64::new(5).unwrap(),
         values: &values,
@@ -128,4 +163,41 @@ fn real_client_outcomes_do_not_turn_ambiguity_into_a_retry_or_row_version() {
         classify(Ok(Outcome::Committed(17))),
         ResultClass::CommitGeneration(NonZeroU64::new(17).unwrap())
     );
+}
+
+#[test]
+fn matching_restore_epoch_cannot_use_another_enrollment_or_policy() {
+    let expected = endpoint();
+    let values = [ScalarRef::Integer(1)];
+    let intent = UpdateIntent {
+        id: [1; 16],
+        expected_epoch: NonZeroU64::new(expected.epoch).unwrap(),
+        expected_scope: ExpectedScope::presented(&expected),
+        row: NonZeroU64::MIN,
+        expected_row_version: NonZeroU64::MIN,
+        values: &values,
+    };
+    assert!(intent.operation(&expected).is_ok());
+    let mut wrong_flat = expected.clone();
+    wrong_flat.flat = [99; 16];
+    let mut wrong_principal = expected.clone();
+    wrong_principal.principal = [98; 16];
+    let mut old_policy = expected.clone();
+    old_policy.policy_epoch += 1;
+    let mut wrong_delegation = expected.clone();
+    wrong_delegation.write_delegation = [67; 16];
+    let mut wrong_table = expected.clone();
+    wrong_table.table += 1;
+    for other in [
+        wrong_flat,
+        wrong_principal,
+        old_policy,
+        wrong_delegation,
+        wrong_table,
+    ] {
+        assert!(matches!(
+            intent.operation(&other),
+            Err(Rejected::WrongScope)
+        ));
+    }
 }

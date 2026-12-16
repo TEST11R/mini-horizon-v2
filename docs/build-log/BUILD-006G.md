@@ -23,3 +23,5 @@ SentinelX `path_not_allowed` (no writable file-operation paths). No sample
 binary was transferred, no service on the gateway was started, and there was
 no alternate transfer around that policy. On an authorized disposable host
 that permits private Unix listeners, run the same script with `--live`.
+
+Published: `807414c8a83f5b4913407600fbdc3e673b322b30`.
