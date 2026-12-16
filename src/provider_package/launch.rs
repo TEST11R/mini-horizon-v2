@@ -84,14 +84,15 @@ fn check_deadline(scope: &LaunchScope<'_>, intent: Option<NonZeroU128>) -> Resul
 /// Verify current stage custody and authority, commit a launch intent, and
 /// recheck before passing the image to the trusted local backend. The backend
 /// must enforce the host and isolation policy and initiate any launch
-/// synchronously. This function has no default backend or authority. Delayed
+/// synchronously. It receives the original deadline, which it must recheck
+/// at spawn and honor during custody acquisition. No backend is supplied here. Delayed
 /// callbacks cannot extend the deadline; they are not preempted here.
 pub fn with_authorized_image<T>(
     package: &PackageContext<'_>,
     scope: &LaunchScope<'_>,
     authority: Option<&dyn LaunchAuthority>,
     audit: Option<&dyn LaunchAudit>,
-    use_image: impl FnOnce(File, LaunchApproval, NonZeroU128) -> T,
+    use_image: impl FnOnce(File, LaunchApproval, NonZeroU128, Instant) -> T,
 ) -> Result<T, LaunchError> {
     check_deadline(scope, None)?;
     let authority = authority.ok_or(LaunchError::Authority(LaunchRefusal::Unavailable))?;
@@ -123,5 +124,5 @@ pub fn with_authorized_image<T>(
         return Err(LaunchError::AuthorityChanged);
     }
     check_deadline(scope, Some(intent))?;
-    Ok(use_image(image, current, intent))
+    Ok(use_image(image, current, intent, scope.deadline))
 }

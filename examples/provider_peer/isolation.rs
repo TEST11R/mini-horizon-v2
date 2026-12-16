@@ -59,10 +59,81 @@ impl IsolatedChild {
     }
 }
 
-pub fn isolated_fixture(socket: &Path, image: File, marker: &Path) -> IsolatedChild {
+const MAX_LAUNCH_STATUS: usize = 4096;
+
+fn launch_time_left(deadline: Instant) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "provider launch deadline",
+        ))
+    } else {
+        Ok(remaining)
+    }
+}
+
+fn read_status_before(
+    source: &mut (impl std::os::fd::AsFd + Read),
+    deadline: Instant,
+) -> io::Result<String> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    fcntl_setfl(&*source, fcntl_getfl(&*source)? | OFlags::NONBLOCK)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 1024];
+    loop {
+        let left = launch_time_left(deadline)?;
+        let timeout = Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
+        let mut fds = [PollFd::new(&*source, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "provider launch deadline",
+                ));
+            }
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+        launch_time_left(deadline)?;
+        match source.read(&mut chunk) {
+            Ok(0) => {
+                return String::from_utf8(bytes)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+            }
+            Ok(n) if bytes.len() + n <= MAX_LAUNCH_STATUS => bytes.extend_from_slice(&chunk[..n]),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "oversized launcher status",
+                ));
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub fn isolated_fixture(
+    socket: &Path,
+    image: File,
+    marker: &Path,
+    deadline: Instant,
+) -> io::Result<IsolatedChild> {
+    launch_time_left(deadline)?;
     // Bubblewrap writes launch metadata to fd 3; stdout and stderr
     // from the confined fixture cannot contribute to that pipe.
-    let child = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
         .arg("-c")
         .arg(
             r#"exec /usr/bin/prlimit --as=134217728 --cpu=2 --fsize=1048576 --nofile=32 --core=0 -- \
@@ -76,40 +147,55 @@ pub fn isolated_fixture(socket: &Path, image: File, marker: &Path) -> IsolatedCh
         .arg(marker)
         .env_clear()
         .stdin(Stdio::from(image))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut child = ChildGuard(child);
-    let mut status = String::new();
-    child
-        .0
-        .stdout
-        .take()
-        .unwrap()
-        .take(4096)
-        .read_to_string(&mut status)
-        .unwrap();
+        .stdout(Stdio::piped());
+    launch_time_left(deadline)?;
+    let mut child = ChildGuard(command.spawn()?);
+    let mut output = child.0.stdout.take().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "launcher status pipe unavailable",
+        )
+    })?;
+    let status = read_status_before(&mut output, deadline)?;
     let mut ids = status.lines().filter_map(|line| {
         line.trim()
             .strip_prefix("\"child-pid\": ")
             .and_then(|field| field.trim_end_matches(',').parse::<NonZeroU32>().ok())
     });
-    let pid = ids.next().expect("Bubblewrap did not identify a child");
-    assert!(ids.next().is_none(), "ambiguous Bubblewrap child PID");
-    // The lab child keeps the socket open until the supervisor closes it.
-    // Open its specific process handle while it is still alive.
+    let pid = ids.next().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Bubblewrap did not identify a child",
+        )
+    })?;
+    if ids.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ambiguous Bubblewrap child PID",
+        ));
+    }
+    // Pin the still-living lab child; a missed deadline never returns custody.
+    launch_time_left(deadline)?;
+    let raw =
+        i32::try_from(pid.get()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let process = pidfd_open(
-        Pid::from_raw(i32::try_from(pid.get()).unwrap()).unwrap(),
+        Pid::from_raw(raw)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid child PID"))?,
         PidfdFlags::empty(),
-    )
-    .unwrap();
+    )?;
+    launch_time_left(deadline)?;
     let child = IsolatedChild {
         launcher: child,
         pid,
         process,
     };
-    assert!(!child.exited(), "sandbox child exited before attachment");
-    child
+    if child.exited() {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "sandbox child exited before attachment",
+        ));
+    }
+    Ok(child)
 }
 
 pub fn accept_fixture(listener: &UnixListener) -> UnixStream {
@@ -124,5 +210,54 @@ pub fn accept_fixture(listener: &UnixListener) -> UnixStream {
             }
             Err(error) => panic!("fixture did not connect: {error}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn launch_metadata_requires_eof_and_is_bounded() {
+        let (mut pipe, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"partial").unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            read_status_before(&mut pipe, now + Duration::from_millis(30))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+
+        let (mut pipe, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(&[b'x'; MAX_LAUNCH_STATUS + 1]).unwrap();
+        drop(writer);
+        assert_eq!(
+            read_status_before(&mut pipe, Instant::now() + Duration::from_secs(2))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let (mut pipe, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"complete").unwrap();
+        drop(writer);
+        assert_eq!(
+            read_status_before(&mut pipe, Instant::now() + Duration::from_secs(2)).unwrap(),
+            "complete"
+        );
+    }
+
+    #[test]
+    fn expired_backend_does_not_spawn_a_child() {
+        let image = File::open("/dev/null").unwrap();
+        let result = isolated_fixture(
+            Path::new("/nonexistent-lab-socket"),
+            image,
+            Path::new("/nonexistent-lab-marker"),
+            Instant::now(),
+        );
+        assert!(matches!(result, Err(ref e) if e.kind() == io::ErrorKind::TimedOut));
     }
 }

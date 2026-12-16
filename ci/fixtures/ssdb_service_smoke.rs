@@ -655,7 +655,7 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
             &scope,
             Some(&authority),
             Some(&adapter),
-            |image, approval, intent| {
+            |image, approval, intent, deadline| {
                 assert_eq!(approval, authority.approval);
                 if provider_fixture.is_some() {
                     let marker = root.path().join("host-marker");
@@ -663,7 +663,8 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
                     let socket = root.path().join("peer.sock");
                     let listener = UnixListener::bind(&socket).unwrap();
                     listener.set_nonblocking(true).unwrap();
-                    let mut child = isolation::isolated_fixture(&socket, image, &marker);
+                    let mut child =
+                        isolation::isolated_fixture(&socket, image, &marker, deadline).unwrap();
                     let expected = ExpectedPeer {
                         pid: child.pid(),
                         uid: NonZeroU32::new(rustix::process::geteuid().as_raw()).unwrap(),
@@ -700,7 +701,7 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
                 &scope,
                 Some(&authority),
                 Some(&adapter),
-                |_, _, _| panic!("reused audit attempt handed off")
+                |_, _, _, _| panic!("reused audit attempt handed off")
             ),
             Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
         ));
@@ -716,7 +717,7 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
                 &scope,
                 Some(&authority),
                 Some(&LoseAuditAcknowledgement(&uncertain)),
-                |_, _, _| panic!("uncertain audit intent reached backend")
+                |_, _, _, _| panic!("uncertain audit intent reached backend")
             ),
             Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
         ));
@@ -737,7 +738,7 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
                 &scope,
                 Some(&authority),
                 Some(&retry),
-                |_, _, _| panic!("previously committed audit intent handed off again")
+                |_, _, _, _| panic!("previously committed audit intent handed off again")
             ),
             Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
         ));

@@ -678,7 +678,7 @@ fn expired_launch_keeps_acknowledged_intent_without_handing_off_image() {
             &scope,
             Some(&authority),
             Some(&audit),
-            |_, _, _| {
+            |_, _, _, _| {
                 panic!("an expired launch handed off the staged image");
             },
         );

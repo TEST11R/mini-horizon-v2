@@ -240,7 +240,7 @@ mod linux {
             substitute_installation: false,
         };
         assert!(matches!(
-            with_authorized_image(&context, &scope, None, Some(&audit), |_, _, _| panic!(
+            with_authorized_image(&context, &scope, None, Some(&audit), |_, _, _, _| panic!(
                 "missing authority handed off"
             )),
             Err(LaunchError::Authority(LaunchRefusal::Unavailable))
@@ -256,7 +256,7 @@ mod linux {
                 &wrong_scope,
                 Some(&authority),
                 Some(&audit),
-                |_, _, _| panic!("wrong host handed off")
+                |_, _, _, _| panic!("wrong host handed off")
             ),
             Err(LaunchError::Authority(LaunchRefusal::Denied))
         ));
@@ -266,15 +266,19 @@ mod linux {
                 &scope,
                 Some(&authority),
                 Some(&audit),
-                |_, _, _| panic!("changed approval handed off")
+                |_, _, _, _| panic!("changed approval handed off")
             ),
             Err(LaunchError::AuthorityChanged)
         ));
         assert_eq!(audit.submitted.get(), 1);
         assert!(matches!(
-            with_authorized_image(&context, &scope, Some(&authority), None, |_, _, _| panic!(
-                "missing audit handed off"
-            )),
+            with_authorized_image(
+                &context,
+                &scope,
+                Some(&authority),
+                None,
+                |_, _, _, _| panic!("missing audit handed off")
+            ),
             Err(LaunchError::Audit(LaunchAuditFailure::Unavailable))
         ));
         audit.fail = true;
@@ -284,7 +288,7 @@ mod linux {
                 &scope,
                 Some(&authority),
                 Some(&audit),
-                |_, _, _| panic!("unconfirmed audit handed off")
+                |_, _, _, _| panic!("unconfirmed audit handed off")
             ),
             Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
         ));
@@ -299,7 +303,7 @@ mod linux {
                 &scope,
                 Some(&authority),
                 Some(&audit),
-                |_, _, _| { panic!("substituted installation handed off") },
+                |_, _, _, _| { panic!("substituted installation handed off") },
             ),
             Err(LaunchError::AuthorityChanged)
         ));
@@ -310,7 +314,7 @@ mod linux {
             &scope,
             Some(&authority),
             Some(&audit),
-            |image, approval, intent| {
+            |image, approval, intent, deadline| {
                 assert_eq!(intent.get(), 3);
                 assert_eq!(approval.revision, NonZeroU64::MIN);
                 assert_eq!(approval.installation.as_str(), "lab.installation");
@@ -342,7 +346,7 @@ mod linux {
                 image.read_exact_at(&mut original, 0).unwrap();
                 assert_eq!(original, verified.artifact());
 
-                isolated_fixture(socket, image, Path::new(&args[1]))
+                isolated_fixture(socket, image, Path::new(&args[1]), deadline).unwrap()
             },
         )
         .unwrap();
@@ -397,7 +401,7 @@ mod linux {
                 &replacement_scope,
                 Some(&authority),
                 Some(&audit),
-                |_, _, _| panic!("restaged image handed off")
+                |_, _, _, _| panic!("restaged image handed off")
             ),
             Err(LaunchError::Authority(LaunchRefusal::Denied))
         ));

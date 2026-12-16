@@ -325,3 +325,17 @@ Run only on the data volume with explicit Rust homes and TMPDIR; use
 rejected modified input before compilation. This still is not the
 real Terminal pilot, which needs authentic enrollment and live Ship
 authority tied to the exact V2 app and operation.
+
+## Build 5S: carry the launch deadline into the backend
+
+[Build 5S](../build-log/BUILD-005S.md) verified 54 Rust 1.85.0 tests,
+formatting, lint and the separately finished locked release on srv22075.
+Use the checked VPS sources in `/mnt/arcum-lab/mini-horizon-v2/dot-build-005s`.
+The backend uses the original authorization deadline at spawn and for
+bounded startup metadata. Missing or late metadata cannot return custody.
+Do not infer a live launch from these tests. Keep test and release commands
+separate on slower targets so the Fleet command ceiling does not interrupt
+the combined gate. Next, qualify the updated pinned SSDB integration
+fixture offline and run a live combined check only on suitable isolated lab
+infrastructure. Terminal V4's canonical enrollment and Ship grant
+composition remains separate. Do not require Git networking for either.
