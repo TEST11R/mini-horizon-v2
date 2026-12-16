@@ -74,7 +74,10 @@ Adapters to independent Arcum systems: Auth, AMF, ANP, SSDB GRID, ZERO and trans
 | Lifecycle manager | Install/register, enable, drain, disable, upgrade, revoke | Destroy in-flight state without policy |
 | Binding manager | Bind app + tenant + capability + provider + grant | Share credentials or app state |
 | Policy/authority | Validate grants and effects at use time | Trust caller-supplied tenant IDs |
-| Worker catalogue / workforce adapter | Reconcile local workers and Horizon-assigned remote workers | Become a second global workforce authority or issue remote workforce leases |
+| Application-client catalogue | Register and resolve app identities, manifests, requested capabilities and app-scoped bindings | Treat an app client as a worker or let catalogue membership grant permission |
+| Capability/provider catalogue | Resolve available capability contracts to compatible built-in, installed or remote providers | Treat registration, health or discoverability as authorization |
+| Remote workforce adapter | Reconcile only Arcum Horizon-assigned remote workers and their workforce leases | Treat Mini Horizon's own host as a workforce entry or issue remote workforce leases |
+| Native host execution provider | Execute eligible tasks on the Mini Horizon host under local reservations and policy | Require a Horizon workforce lease for native host execution |
 | Scheduler | Async task lifecycle and task-specific execution leases | Confuse a Horizon workforce lease with a task lease or execute without destination authorization |
 | Event fabric | Progress, completion, failure and subscription | Leak cross-tenant event payloads |
 | Resource manager | CPU, memory, concurrency, storage and rate quotas | Permit unbounded provider allocation |
@@ -123,21 +126,18 @@ Application binding lifecycle:
 11. Provider emits progress and terminal result; events are tenant-scoped.
 12. Result reference and audit record are persisted; resources and leases are released.
 
-## 7. Workforce catalogue and worker sources
+## 7. Native host execution and remote workforce
 
-Mini Horizon maintains one zone-local, execution-facing worker catalogue with two distinct sources:
+Mini Horizon's own host is the built-in, default execution target. It is not a worker instance in its own worker catalogue, is not registered as a remote workforce candidate, and does not need an Arcum Horizon workforce lease. The runtime accounts for its CPU, memory, storage, concurrency and installed capabilities through its native resource manager. A task may execute natively when its capability requirements, host capacity, health, app binding, grant, quota, effect policy and destination authorization all pass. Mini Horizon creates a local task reservation with generation/fencing for the attempt; this is not a workforce lease.
 
-- **Local/system workers:** owned and managed inside the zone. They use local system capacity; lease-out/export is disabled by default. They can receive Mini Horizon task-execution leases without an Arcum Horizon workforce lease.
-- **Remote/leased workers:** owned outside the zone and made available only through an exact Arcum Horizon assignment and valid, time-bounded workforce lease for this tenant and zone.
+Remote workers are optional federated capacity. They are separate worker instances owned outside the Mini Horizon host and are eligible only when Arcum Horizon assigns the exact worker to the tenant and zone under a valid workforce lease. Mini Horizon's remote workforce catalogue is only a verified projection of those assignments; it does not include the native host or application clients.
 
-Arcum Horizon owns global worker definitions, remote workforce inventory, assignment and workforce lease issue/renewal/revocation. Mini Horizon owns local worker registration, local capacity, the zone-local catalogue projection, scheduling and task execution leases. The catalogue must keep worker type, worker instance, source, assignment, workforce lease, task execution lease, health evidence and execution receipt as separate records.
+**The two lease layers apply only to remote-worker scheduling:**
 
-**Two lease layers are mandatory:**
+1. Horizon workforce lease: authorizes a remote worker's availability to a zone.
+2. Mini Horizon task execution lease: reserves that remote worker for one task attempt.
 
-1. Horizon workforce lease: authorizes/reserves a remote worker for a zone until expiry or revocation.
-2. Mini Horizon execution lease: reserves a worker for one task attempt with a fenced generation and deadline.
-
-A task lease cannot outlive the usable workforce lease. Horizon connectivity loss cannot extend a remote lease. A healthy or connected worker is not thereby authorized. Local/remote fallback is permitted only when explicit placement and effect policy allows it. See [Workforce Integration](WORKFORCE-INTEGRATION.md) for the proposed contract and acceptance tests.
+Native host execution requires no Horizon workforce lease. It still requires all local identity, app-binding, capability, authorization, quota and resource checks. Remote fallback is allowed only where the app's placement policy, grant, data-residency, effect, cost and destination policies permit it. See [Workforce Integration](WORKFORCE-INTEGRATION.md) for the remote-workforce contract.
 
 ## 8. Deployment topologies
 
