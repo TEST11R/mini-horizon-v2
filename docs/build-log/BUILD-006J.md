@@ -16,3 +16,5 @@ passed 21 tests (including four named upstream SIGKILL tests), zero failed
 or ignored. Rust 1.85.0 `sh ci/check.sh`: format, Clippy, 37 tests and
 release build passed. Enrolled client/service and isolation remain separate
 live qualifications on srv22075 when approved Fleet access is available.
+
+Published: `96ab357470de33631938cd1d3f4d9db70ed1e887`.

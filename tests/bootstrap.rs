@@ -677,6 +677,101 @@ mod binding_cases {
         ));
         assert_eq!(&*authority.calls.borrow(), &[high]);
     }
+
+    #[test]
+    fn retiring_and_replacing_a_manifest_fences_old_bindings() {
+        let (v, m) = fixture();
+        let mut c = Catalogues::default();
+        let mut a = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let provider = ProviderId::new("sample.a").unwrap();
+        let operation = OperationId::new("read").unwrap();
+        let grant = Grant(Cell::new(Some(NonZeroU64::MIN)));
+        install(&mut c, &v.0.tenant, &m.requirements[0]);
+        a.register(&mut c, Some(&v), b"fixture", m.clone()).unwrap();
+        manager
+            .register(&v.0.tenant, &provider, [operation.clone()].into())
+            .unwrap();
+        manager
+            .observe(&v.0.tenant, &provider, NonZeroU64::MIN, true, true)
+            .unwrap();
+        manager
+            .transition(
+                &v.0.tenant,
+                &provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled,
+            )
+            .unwrap();
+        let binding = manager
+            .bind(
+                &a,
+                &c,
+                context(&v, &m),
+                request(&m, &operation),
+                Some(&grant),
+            )
+            .unwrap();
+        let wrong_revision = NonZeroU64::new(2).unwrap();
+        assert!(
+            a.retire(&mut c, Some(&v), b"fixture", &m, wrong_revision)
+                .is_err()
+        );
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v, &m), &binding, Some(&grant)),
+            Ok(())
+        );
+        let retired = a
+            .retire(&mut c, Some(&v), b"fixture", &m, NonZeroU64::MIN)
+            .unwrap();
+        assert_eq!(retired, wrong_revision);
+        assert_eq!(
+            a.plan(&c, Some(&v), b"fixture", &m),
+            Err(BootstrapError::Denied)
+        );
+        assert!(matches!(
+            manager.revalidate(&a, &c, context(&v, &m), &binding, Some(&grant)),
+            Err(BindingError::Client(BootstrapError::Denied))
+        ));
+        assert!(a.register(&mut c, Some(&v), b"fixture", m.clone()).is_err());
+
+        let mut forged_manifest = m.clone();
+        forged_manifest.client.publisher = PublisherId::new("not-arcum").unwrap();
+        let mut forged_identity = TestVerifier(v.0.clone());
+        forged_identity.0.publisher = forged_manifest.client.publisher.clone();
+        assert_eq!(
+            a.replace(
+                &mut c,
+                Some(&forged_identity),
+                b"fixture",
+                forged_manifest,
+                retired
+            ),
+            Err(BootstrapError::Denied)
+        );
+
+        let current = a
+            .replace(&mut c, Some(&v), b"fixture", m.clone(), retired)
+            .unwrap();
+        assert!(current > retired);
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v, &m), &binding, Some(&grant)),
+            Err(BindingError::Stale)
+        );
+        let new = manager
+            .bind(
+                &a,
+                &c,
+                context(&v, &m),
+                request(&m, &operation),
+                Some(&grant),
+            )
+            .unwrap();
+        assert_eq!(
+            manager.revalidate(&a, &c, context(&v, &m), &new, Some(&grant)),
+            Ok(())
+        );
+    }
 }
 
 #[test]

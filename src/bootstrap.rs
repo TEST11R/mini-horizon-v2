@@ -7,6 +7,7 @@ use crate::contracts::{
 };
 use crate::registry::{Catalogues, RegistryError, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 const MAX_REQUIREMENTS: usize = 64;
 const MAX_DEPENDENCY_DEPTH: usize = 32;
@@ -100,6 +101,20 @@ fn authenticate(
     Ok(app)
 }
 
+fn validate_manifest(manifest: &Manifest) -> Result<(), BootstrapError> {
+    let mut capabilities = BTreeSet::new();
+    if manifest.requirements.len() > MAX_REQUIREMENTS
+        || !manifest.requirements.iter().all(|requirement| {
+            !requirement.operations.is_empty()
+                && requirement.operations.len() <= 32
+                && capabilities.insert(&requirement.capability)
+        })
+    {
+        return Err(BootstrapError::InvalidManifest);
+    }
+    Ok(())
+}
+
 impl ApplicationClients {
     pub fn register(
         &mut self,
@@ -109,21 +124,59 @@ impl ApplicationClients {
         manifest: Manifest,
     ) -> Result<ClientState, BootstrapError> {
         let app = authenticate(verifier, evidence, &manifest)?;
-        let mut capabilities = BTreeSet::new();
-        if manifest.requirements.len() > MAX_REQUIREMENTS
-            || !manifest.requirements.iter().all(|requirement| {
-                !requirement.operations.is_empty()
-                    && requirement.operations.len() <= 32
-                    && capabilities.insert(&requirement.capability)
-            })
-        {
-            return Err(BootstrapError::InvalidManifest);
-        }
+        validate_manifest(&manifest)?;
         catalogues
             .register_client(&app.tenant, manifest.client.clone())
             .map_err(BootstrapError::Registry)?;
         self.manifests.insert((app.tenant, app.client), manifest);
         Ok(ClientState::Registered)
+    }
+
+    /// Immediately revoke this exact app's in-memory deployment generation.
+    /// Catalogue identity is retained. This does not stop a provider process
+    /// or assert any external operation has closed.
+    pub fn retire(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        manifest: &Manifest,
+        expected_revision: NonZeroU64,
+    ) -> Result<NonZeroU64, BootstrapError> {
+        let app = self.current_app(catalogues, verifier, evidence, manifest)?;
+        let revision = catalogues
+            .update_client(&app.tenant, expected_revision, manifest.client.clone())
+            .map_err(BootstrapError::Registry)?;
+        self.manifests.remove(&(app.tenant, app.client));
+        Ok(revision)
+    }
+
+    /// Install a newly verified manifest for the same scoped publisher/client.
+    /// An equal manifest version is allowed for an explicit new deployment
+    /// generation; an older version or a different publisher is denied.
+    pub fn replace(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        replacement: Manifest,
+        expected_revision: NonZeroU64,
+    ) -> Result<NonZeroU64, BootstrapError> {
+        let app = authenticate(verifier, evidence, &replacement)?;
+        validate_manifest(&replacement)?;
+        let current = catalogues
+            .client(&app.tenant, &app.client)
+            .ok_or(BootstrapError::Denied)?;
+        if current.descriptor.publisher != app.publisher
+            || replacement.client.manifest_version < current.descriptor.manifest_version
+        {
+            return Err(BootstrapError::Denied);
+        }
+        let revision = catalogues
+            .update_client(&app.tenant, expected_revision, replacement.client.clone())
+            .map_err(BootstrapError::Registry)?;
+        self.manifests.insert((app.tenant, app.client), replacement);
+        Ok(revision)
     }
 
     pub(crate) fn current_app(
