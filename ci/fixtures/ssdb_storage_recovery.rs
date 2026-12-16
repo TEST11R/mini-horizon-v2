@@ -734,3 +734,199 @@ fn competing_guarded_native_writes_commit_only_one_exact_receipt() {
         Err(TerminalConfirmationError::WrongWrite)
     );
 }
+
+#[test]
+fn ordered_native_witness_binds_dispatch_before_terminal_publication() {
+    use ssdb_storage::{
+        AppendReceiptScope, Column, ColumnType, TableError, TableTransaction, Value,
+    };
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("witness");
+    let identity = Identity {
+        building: [81; 16],
+        flat: [83; 16],
+    };
+    let scope = Scope::initial(identity);
+    let key = FlatKey::generate().unwrap();
+    let table = number(1);
+    let sequence = number(1);
+    let row_key = b"synthetic-dispatch-under-witness";
+    provision(&path, identity, &key).unwrap();
+    let open_witness = || TableTransaction::open(&path, scope, &key).unwrap();
+    let mut schema = open_witness();
+    schema
+        .create_table(
+            table,
+            &[Column {
+                kind: ColumnType::Bytes,
+                nullable: false,
+                unique: false,
+            }],
+        )
+        .unwrap();
+    assert_eq!(schema.commit().unwrap(), 1);
+    assert_eq!(
+        commit_once(
+            &path,
+            scope,
+            &key,
+            RequestId([85; 16]),
+            &[Mutation::Put {
+                key: row_key,
+                value: b"dispatched",
+            }],
+        )
+        .unwrap(),
+        2
+    );
+    let owner_read = Flat::open_scoped(&path, scope, &key).unwrap();
+    let row = owner_read.get(row_key).unwrap().unwrap();
+    assert_eq!(row.value(), b"dispatched");
+    let dispatch_version = number(row.version());
+    owner_read.abort();
+
+    let dispatch = DispatchIdentity {
+        scope: TaskKey {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: ClientId::new("fixture.app").unwrap(),
+            task: number(11),
+        },
+        attempt: number(2),
+        dispatch_digest: [86; 32],
+    };
+    // Lab representation only. No new product format is defined by this test.
+    let mut mark = [0u8; 64];
+    mark[..32].copy_from_slice(&dispatch.dispatch_digest);
+    mark[32..40].copy_from_slice(&dispatch.scope.task.get().to_be_bytes());
+    mark[40..48].copy_from_slice(&dispatch.attempt.get().to_be_bytes());
+    mark[48..56].copy_from_slice(&dispatch_version.get().to_be_bytes());
+    mark[56..].copy_from_slice(&scope.epoch.get().to_be_bytes());
+
+    let writer = AppendReceiptScope {
+        principal: [87; 16],
+        delegation: [88; 16],
+    };
+    let append = |caller, payload: &[u8], allowed| {
+        open_witness().commit_scoped_append_once(
+            RequestId([89; 16]),
+            caller,
+            table,
+            sequence,
+            &[Value::Bytes(payload)],
+            || allowed,
+        )
+    };
+    assert!(matches!(
+        append(writer, &mark, false),
+        Err(TableError::Storage(Error::PublicationDenied))
+    ));
+    assert!(open_witness().get(table, sequence).unwrap().is_none());
+    let admitted = append(writer, &mark, true).unwrap();
+    assert_eq!(admitted, 3);
+    assert_eq!(append(writer, &mark, true).unwrap(), admitted);
+    assert!(matches!(
+        append(writer, &mark, false),
+        Err(TableError::Storage(Error::PublicationDenied))
+    ));
+    assert!(matches!(
+        append(
+            AppendReceiptScope {
+                delegation: [90; 16],
+                ..writer
+            },
+            &mark,
+            true
+        ),
+        Err(TableError::Storage(Error::RequestConflict))
+    ));
+    let mut other_dispatch = mark;
+    other_dispatch[0] ^= 1;
+    assert!(matches!(
+        append(writer, &other_dispatch, true),
+        Err(TableError::Storage(Error::RequestConflict))
+    ));
+
+    let mut witness = open_witness();
+    assert!(witness.ordered_stream(table).unwrap());
+    assert!(matches!(
+        witness.put(
+            table,
+            sequence,
+            Some(admitted),
+            &[Value::Bytes(&other_dispatch)],
+        ),
+        Err(TableError::Storage(Error::Conflict))
+    ));
+    assert!(matches!(
+        witness.remove(table, sequence, admitted),
+        Err(TableError::Storage(Error::Conflict))
+    ));
+    let saved = witness.get(table, sequence).unwrap().unwrap();
+    assert_eq!(saved.values, [Value::Bytes(&mark)]);
+    assert_eq!(saved.version, admitted);
+    drop(witness);
+
+    let current = CurrentDispatchRow {
+        dispatch: dispatch.clone(),
+        epoch: scope.epoch,
+        row_revision: dispatch_version,
+        state: RecordedState::Dispatched,
+    };
+    let witness_evidence = CommittedReceipt {
+        dispatch: dispatch.clone(),
+        row_revision: dispatch_version,
+        epoch: scope.epoch,
+    };
+    // Independent closure is supplied by the fixture. The ordered append is
+    // not itself evidence that an outside effect completed.
+    let closure = IndependentClosure {
+        dispatch: dispatch.clone(),
+    };
+    let proposal =
+        guard_terminal_update(&dispatch, &current, Some(&witness_evidence), Some(&closure))
+            .unwrap();
+    let (_, _, guarded_revision) = proposal.condition();
+    let end = commit_once(
+        &path,
+        scope,
+        &key,
+        RequestId([91; 16]),
+        &[Mutation::CompareAndSet {
+            key: row_key,
+            expected_version: Some(guarded_revision.get()),
+            value: b"terminal",
+        }],
+    )
+    .unwrap();
+    assert_eq!(end, 4);
+    let terminal = Flat::open_scoped(&path, scope, &key).unwrap();
+    let saved = terminal.get(row_key).unwrap().unwrap();
+    assert_eq!(saved.value(), b"terminal");
+    let observed = CurrentDispatchRow {
+        dispatch: dispatch.clone(),
+        epoch: scope.epoch,
+        row_revision: number(saved.version()),
+        state: RecordedState::Terminal,
+    };
+    terminal.abort();
+    let write = TerminalUpdateWrite {
+        proposal,
+        request_id: [91; 16],
+    };
+    let written = TerminalUpdateReceipt {
+        write: write.clone(),
+        written_revision: number(end),
+    };
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&written), &observed, [92; 16])
+            .unwrap()
+            .condition(),
+        (&dispatch, scope.epoch, number(end))
+    );
+    assert_eq!(append(writer, &mark, true).unwrap(), admitted);
+    assert_eq!(
+        ssdb_storage::recover_scoped(&path, scope, &key).unwrap(),
+        end
+    );
+}

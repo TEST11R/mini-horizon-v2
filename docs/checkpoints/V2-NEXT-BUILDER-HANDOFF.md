@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: protect a V2 dispatch witness with native ordered append
+
+[Build 6 ordered witness fixture](../build-log/BUILD-006-ORDERED-NATIVE-WITNESS.md)
+passed 25 selected native and crash tests on disposable Cloud.
+A real scoped SSDB ordered row prevents ordinary typed update and
+delete. The fixture verifies exact dispatch bytes on fresh read,
+requires the same principal/delegation for receipt replay, and
+allows only a separately guarded terminal row update. It does not
+use actual product effect closure or an enrolled write listener.
+
+The pinned Reception source has a signed, locally fenced
+`ReadOffice::append_ordered_local` route requiring stream
+membership. No equivalent operation was found on the pinned
+enrolled client/TLS route. The next separate authentication gate
+is qualifying that actual signed local route, not treating a
+generic write or response generation as a protected witness.
+
 ## Latest: one native SSDB receipt for two competing writers
 
 [Build 6 concurrent write fixture](../build-log/BUILD-006-COMPETING-NATIVE-WRITERS.md)
