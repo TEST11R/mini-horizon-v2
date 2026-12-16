@@ -53,13 +53,14 @@ Control-plane outage policy must be explicit per operation. Cached metadata may 
 
 ## 7. Workforce trust boundary
 
-Treat local/system workers and remote/Horizon-leased workers differently:
+Distinguish native host execution from remote workforce use:
 
-- Local worker identity and capacity are established by the zone. Local lease-out/export is disabled by default; local scheduling still requires app binding, canonical grant, quota and destination checks.
-- Remote worker eligibility requires an authenticated Arcum Horizon assignment and current workforce lease bound to exact worker, tenant and zone. Verify revision, generation, expiry, revocation and worker identity. Do not trust caller-supplied lease fields.
-- A Horizon workforce lease is not a Mini Horizon task execution lease. Task leases have separate IDs, generations and deadlines; stale generations are fenced.
+- Mini Horizon's own host is the native execution target, not a worker instance or workforce-catalogue member. Its CPU, memory, storage and capabilities are measured by local resource management. Native tasks require authenticated app identity, app-scoped binding, canonical grant, quota, capability eligibility and destination checks.
+- Native task reservations and fencing are local scheduler state. They do not require or masquerade as Arcum Horizon workforce leases.
+- Remote worker eligibility requires an authenticated Arcum Horizon assignment and current workforce lease bound to the exact worker, tenant and zone. Verify revision, generation, expiry, revocation and worker identity. Do not trust caller-supplied lease fields.
+- A Horizon workforce lease is distinct from the Mini Horizon task execution lease. For remote attempts, task leases have separate IDs, generations and deadlines and cannot outlive workforce validity; stale generations are fenced.
 - Health, heartbeat, connectivity and Sentinel evidence do not create authority. Control-plane outage cannot extend remote lease validity.
-- Revoke/expire remote workforce authority before accepting new task dispatch; in-flight task treatment must follow explicit policy and be audited.
+- Revoke/expire remote workforce authority before accepting new remote dispatch; in-flight task treatment follows explicit policy and is audited.
 
 ## 8. Audit
 
