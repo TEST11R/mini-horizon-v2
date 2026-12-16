@@ -800,24 +800,77 @@ fn resource_binding_rechecks_exact_app_target_and_current_generation() {
         app.verify_resource_binding(&fresh, &target),
         Err(BindingError::Denied)
     );
-    let replacement = app
-        .bind_resource(
-            request(),
-            ResourceScope {
-                generation: auth.generation.get(),
-                ..target
-            },
-        )
-        .unwrap();
+    let next = ResourceScope {
+        generation: auth.generation.get(),
+        ..target.clone()
+    };
+    let binding = || BindRequest {
+        capability: &req.capability,
+        operation: op,
+    };
+    let input = CheckedAdd { left: 1, right: 2 };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let replacement = app.bind_resource(binding(), next.clone()).unwrap();
     assert!(matches!(
-        app.submit(
-            replacement,
-            NonZeroU64::MIN,
-            CheckedAdd { left: 1, right: 2 },
-            Instant::now() + Duration::from_secs(5)
-        ),
+        app.submit(replacement, NonZeroU64::MIN, input, deadline),
         Err(TaskError::Binding(BindingError::Denied))
     ));
+    let replacement = app.bind_resource(binding(), next.clone()).unwrap();
+    assert!(matches!(
+        app.submit_for_resource(&wrong, replacement, NonZeroU64::MIN, input, deadline),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+    let replacement = app.bind_resource(binding(), next.clone()).unwrap();
+    let ticket = app
+        .submit_for_resource(&next, replacement, NonZeroU64::MIN, input, deadline)
+        .unwrap();
+    assert_eq!(
+        app.snapshot(&ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(
+        app.cancel_for_resource(&target, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(
+        app.progress_since_for_resource(&next, &ticket, 0)
+            .unwrap()
+            .events,
+        vec![TaskEvent::Queued]
+    );
+
+    assert!(matches!(
+        runtime.start_native(&one, b"app-one", &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+    assert!(matches!(
+        runtime.start_native_for_resource(&one, b"app-one", &target, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&one, b"app-one", &next, &ticket)
+        .unwrap()
+    else {
+        panic!("the exact scoped task did not start");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&one, b"app-one", &wrong, &attempt),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(
+        runtime.finish_native_for_resource(&one, b"app-one", &next, &attempt),
+        Ok(TaskState::Completed)
+    );
+    let mut app = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(
+        app.snapshot_for_resource(&next, &ticket).unwrap().result,
+        Some(3)
+    );
+    auth.generation.set(NonZeroU64::new(3).unwrap());
+    assert_eq!(
+        app.snapshot_for_resource(&next, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
 }
 
 #[test]

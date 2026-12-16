@@ -523,6 +523,7 @@ mod binding_cases {
             catalogues: &c,
             app: context(&v, &m),
             authority: Some(&grant),
+            resource: None,
         };
         let other = Access {
             bindings: &manager,
@@ -530,6 +531,7 @@ mod binding_cases {
             catalogues: &c,
             app: context(&v2, &m2),
             authority: Some(&grant),
+            resource: None,
         };
         let host = || {
             NativeHost::new(

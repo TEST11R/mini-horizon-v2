@@ -1,7 +1,9 @@
 //! A bounded, single-driver, in-memory native queue. No shell, dynamic code,
 //! durable claims, or remote fallback. A host must drive queued handles.
 
-use crate::bindings::{AppContext, Binding, BindingError, BindingManager, OperationAuthority};
+use crate::bindings::{
+    AppContext, Binding, BindingError, BindingManager, OperationAuthority, ResourceScope,
+};
 use crate::bootstrap::{ApplicationClients, VerifiedApp};
 use crate::contracts::{ClientId, TenantId};
 use crate::native_host::{NativeHost, Reservation, ReservationError};
@@ -21,23 +23,36 @@ pub struct Access<'a> {
     pub catalogues: &'a Catalogues,
     pub app: AppContext<'a>,
     pub authority: Option<&'a dyn OperationAuthority>,
+    /// The actual operation target, if the driver or app adapter supplied
+    /// one. Never infer it from an incoming binding or task ticket.
+    pub resource: Option<&'a ResourceScope>,
 }
 
 impl Access<'_> {
     fn check(&self, binding: &Binding) -> Result<(), TaskError> {
-        self.bindings
-            .revalidate(
+        let app = AppContext {
+            manifest: self.app.manifest,
+            evidence: self.app.evidence,
+            verifier: self.app.verifier,
+        };
+        let decision = match self.resource {
+            Some(resource) => self.bindings.revalidate_resource(
                 self.clients,
                 self.catalogues,
-                AppContext {
-                    manifest: self.app.manifest,
-                    evidence: self.app.evidence,
-                    verifier: self.app.verifier,
-                },
+                app,
+                binding,
+                resource,
+                self.authority,
+            ),
+            None => self.bindings.revalidate(
+                self.clients,
+                self.catalogues,
+                app,
                 binding,
                 self.authority,
-            )
-            .map_err(TaskError::Binding)
+            ),
+        };
+        decision.map_err(TaskError::Binding)
     }
 }
 

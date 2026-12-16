@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: exact-resource native execution
+
+[Exact-resource native build](../build-log/BUILD-004-EXACT-RESOURCE.md)
+adds explicitly targeted submission, driver start and finish, and
+application progress, snapshot and cancellation for the existing
+built-in arithmetic operation. The supplied resource and generation
+must match the binding on every authorized step. The non-resource
+entry points still deny resource-only tasks; no worker, external
+process or File Manager provider was activated.
+
+On srv22075 use `/mnt/arcum-lab/mini-horizon-v2/dot-build-native-exact-resource`.
+Next adapt the existing pinned Terminal lab to supply its exact typed
+DeviceScope to this path and prove grant withdrawal/target rotation
+through it. This remains lab-only until the Terminal product provides
+authenticated app enrollment and a current exact Ship grant. Do not
+treat an arithmetic result as a native Terminal file operation.
+
 ## Latest: app bootstrap input gate
 
 [Bootstrap input build](../build-log/BUILD-002-BOOTSTRAP-INPUT.md)

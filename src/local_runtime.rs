@@ -4,7 +4,7 @@
 
 use crate::bindings::{
     AppContext, BindRequest, Binding, BindingCoverage, BindingError, BindingManager,
-    OperationAuthority,
+    OperationAuthority, ResourceScope,
 };
 use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan, PlanState,
@@ -210,7 +210,7 @@ impl<'trust> LocalRuntime<'trust> {
         evidence: &[u8],
         ticket: &Ticket,
     ) -> Result<Start, TaskError> {
-        self.with_task_access(manifest, evidence, |queue, access| {
+        self.with_task_access(manifest, evidence, None, |queue, access| {
             queue.start(access, ticket)
         })
     }
@@ -223,7 +223,34 @@ impl<'trust> LocalRuntime<'trust> {
         evidence: &[u8],
         attempt: &TaskAttempt,
     ) -> Result<TaskState, TaskError> {
-        self.with_task_access(manifest, evidence, |queue, access| {
+        self.with_task_access(manifest, evidence, None, |queue, access| {
+            queue.finish_attempt(access, attempt)
+        })
+    }
+
+    /// Start only if the trusted driver supplies the exact resource.
+    /// No endpoint, external operation or remote worker is contacted.
+    pub fn start_native_for_resource(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        resource: &ResourceScope,
+        ticket: &Ticket,
+    ) -> Result<Start, TaskError> {
+        self.with_task_access(manifest, evidence, Some(resource), |queue, access| {
+            queue.start(access, ticket)
+        })
+    }
+
+    /// Recheck current identity and grant against the driver's exact target.
+    pub fn finish_native_for_resource(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        resource: &ResourceScope,
+        attempt: &TaskAttempt,
+    ) -> Result<TaskState, TaskError> {
+        self.with_task_access(manifest, evidence, Some(resource), |queue, access| {
             queue.finish_attempt(access, attempt)
         })
     }
@@ -242,6 +269,7 @@ impl<'trust> LocalRuntime<'trust> {
         &mut self,
         manifest: &Manifest,
         evidence: &[u8],
+        resource: Option<&ResourceScope>,
         call: impl FnOnce(&mut NativeQueue, &Access<'_>) -> R,
     ) -> R {
         let access = Access {
@@ -254,6 +282,7 @@ impl<'trust> LocalRuntime<'trust> {
                 verifier: Some(self.verifier),
             },
             authority: Some(self.authority),
+            resource,
         };
         call(&mut self.tasks, &access)
     }
@@ -415,7 +444,7 @@ impl LocalClient<'_, '_, '_> {
 
     fn with_queue<R>(&mut self, call: impl FnOnce(&mut NativeQueue, &Access<'_>) -> R) -> R {
         self.runtime
-            .with_task_access(self.manifest, self.evidence, call)
+            .with_task_access(self.manifest, self.evidence, None, call)
     }
 
     pub fn submit(
@@ -448,6 +477,64 @@ impl LocalClient<'_, '_, '_> {
         after_revision: u64,
     ) -> Result<TaskProgress, TaskError> {
         self.with_queue(|queue, access| queue.progress_since(access, ticket, after_revision))
+    }
+
+    /// Submit the built-in native operation for the explicitly resolved
+    /// resource. An app-wide binding cannot be used here.
+    pub fn submit_for_resource(
+        &mut self,
+        resource: &ResourceScope,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        input: CheckedAdd,
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
+        self.runtime.with_task_access(
+            self.manifest,
+            self.evidence,
+            Some(resource),
+            |queue, access| queue.submit(access, binding, idempotency, input, deadline),
+        )
+    }
+
+    pub fn snapshot_for_resource(
+        &mut self,
+        resource: &ResourceScope,
+        ticket: &Ticket,
+    ) -> Result<TaskSnapshot, TaskError> {
+        self.runtime.with_task_access(
+            self.manifest,
+            self.evidence,
+            Some(resource),
+            |queue, access| queue.snapshot(access, ticket),
+        )
+    }
+
+    pub fn progress_since_for_resource(
+        &mut self,
+        resource: &ResourceScope,
+        ticket: &Ticket,
+        after_revision: u64,
+    ) -> Result<TaskProgress, TaskError> {
+        self.runtime.with_task_access(
+            self.manifest,
+            self.evidence,
+            Some(resource),
+            |queue, access| queue.progress_since(access, ticket, after_revision),
+        )
+    }
+
+    pub fn cancel_for_resource(
+        &mut self,
+        resource: &ResourceScope,
+        ticket: &Ticket,
+    ) -> Result<(), TaskError> {
+        self.runtime.with_task_access(
+            self.manifest,
+            self.evidence,
+            Some(resource),
+            |queue, access| queue.cancel(access, ticket),
+        )
     }
 
     pub fn cancel(&mut self, ticket: &Ticket) -> Result<(), TaskError> {
