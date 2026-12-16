@@ -5,6 +5,17 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: preflight live SSDB socket path length
+
+The Linux live-service harness now rejects an overlong Unix socket
+path before reading source or compiling. On srv22075, both `--live`
+and `--provider-live` rejected the 121-byte per-job path, and the
+short `.build-tools/tmp` data-volume path passed preflight. Use a
+pre-existing suitable short absolute TMPDIR when live source/capability
+becomes available. The check never opened a socket and is not an
+isolation qualification or service pass. The frozen core and
+compile-only fixture evidence below still applies.
+
 ## Latest: fresh core reproduction passed
 
 On srv22075, two fresh Rust 1.85.0 locked offline builds of the

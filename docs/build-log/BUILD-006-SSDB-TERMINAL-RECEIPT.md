@@ -35,3 +35,14 @@ path depths were compared byte for byte. Both build paths matched:
 
 This is core reproducibility for 072120d, not execution of the SSDB
 fixture or qualification of an installer or provider.
+
+## Live fixture pathname preflight
+
+The new preflight runs only for explicit live modes. It measures the
+longest planned Linux socket path in filesystem bytes against 107.
+The three Python cases passed on srv22075 (at/over boundary,
+multibyte input and absolute temp path), as did shell syntax.
+Both actual live entry points refused a hypothetical 121-byte path
+before touching the missing input; no socket, service or provider
+was started. A short data-volume path passed the check. No new Rust
+source changed in this harness-only batch.

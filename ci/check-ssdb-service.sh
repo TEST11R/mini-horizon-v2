@@ -6,6 +6,9 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--live" ] 
     exit 2
 fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ -n "${2:-}" ]; then
+    python3 "$here/check-ssdb-live-tmp.py"
+fi
 source_dir=$(CDPATH= cd -- "$1" && pwd -P)
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
