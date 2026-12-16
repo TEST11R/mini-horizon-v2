@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/arcum-domain"]
+resolver = "2"
+
+[workspace.package]
+version = "4.2.3"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+rust-version = "1.89"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }

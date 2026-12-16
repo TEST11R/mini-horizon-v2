@@ -5,6 +5,25 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: actual Terminal signed reply passes the portable V2 check
+
+[Build 8 signed-reply evidence](../build-log/BUILD-008-TERMINAL-SIGNED-REPLY-CORE.md)
+records 50 pinned Terminal domain tests and one portable cross-crate test
+passing on srv22075, with Rust 1.89.0, a locked offline build and Git disabled.
+The test covers the actual signed dispatch and reply verifier, then admits the
+verified exact four-byte window to native custody only for the authorized
+request. It uses lab keys, an in-memory reply and a lab-supplied file pin.
+It does not authenticate or enroll a real Terminal client, connect to a device,
+or establish File Manager readiness.
+
+Next: cover the separate unpinned preview reply with actual signed short and
+empty windows and no EOF assertion. For pilot qualification, establish genuine
+publisher/app enrollment and current Ship/device grant, then prove a permitted
+FileStat, signed exact reply and independently observed closure. Keep the native
+host default and any remote capacity optional. Do not enable the production
+selector, weaken VPS isolation, or treat the native SSDB file tests as live
+enrolled service evidence.
+
 ## Latest: pinned Terminal lab refuses a different exact file version
 
 [Build 8 exact captured window](../build-log/BUILD-008-PINNED-EXACT-TERMINAL-WINDOW.md)
