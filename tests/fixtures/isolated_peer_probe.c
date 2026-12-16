@@ -20,6 +20,7 @@ static int transfer(int fd, unsigned char *buf, size_t size, int send_reply) {
 int main(int argc, char **argv) {
     if (check_isolation(argc, argv) != 0 || getpid() != 1) return 10;
     if (fcntl(3, F_GETFD) != -1 || errno != EBADF) return 11;
+    if (fcntl(STDIN_FILENO, F_GETFD) != -1 || errno != EBADF) return 16;
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/health"};
     if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) return 12;

@@ -63,6 +63,28 @@ impl<'a> VerifiedPackage<'a> {
     pub fn artifact(&self) -> &'a [u8] {
         self.artifact
     }
+
+    /// Copy the verified bytes to an anonymous, immutable non-executable
+    /// descriptor for a trusted isolation backend. This conveys custody only.
+    /// A backend still needs current trust, stage and launch authority.
+    #[cfg(target_os = "linux")]
+    pub fn seal_artifact(&self) -> std::io::Result<std::fs::File> {
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+        use std::io::{Seek, Write};
+
+        let fd = memfd_create(
+            "mini-horizon-provider",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::NOEXEC_SEAL,
+        )?;
+        let mut file = std::fs::File::from(fd);
+        file.write_all(self.artifact)?;
+        fcntl_add_seals(
+            &file,
+            SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+        )?;
+        file.rewind()?;
+        Ok(file)
+    }
 }
 
 impl PackageManifest {

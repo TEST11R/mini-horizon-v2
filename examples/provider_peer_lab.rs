@@ -32,9 +32,10 @@ mod linux {
     use mini_horizon_v2::provider_wire::{HEADER_BYTES, Header, Kind, encode};
     use rustix::process::{getegid, geteuid};
     use sha2::{Digest, Sha256};
+    use std::fs::File;
     use std::io::{self, Read, Write};
     use std::num::{NonZeroU32, NonZeroUsize};
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -149,20 +150,36 @@ mod linux {
             NonZeroUsize::MIN,
         );
         let stage = package.stage(&mut quarantine);
-        let image = socket.with_file_name("provider");
-        {
-            let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o500)
-                .open(&image)
-                .unwrap()
-                .write_all(verified.artifact())
-                .unwrap();
-        }
+        let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
+        let image = verified.seal_artifact().unwrap();
+        assert_eq!(image.metadata().unwrap().permissions().mode() & 0o111, 0);
+        assert_eq!(
+            image
+                .set_permissions(std::fs::Permissions::from_mode(0o700))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            image.write_at(b"x", 0).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            image.set_len(0).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            image
+                .set_len(verified.artifact().len() as u64 + 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let mut original = vec![0; verified.artifact().len()];
+        image.read_exact_at(&mut original, 0).unwrap();
+        assert_eq!(original, verified.artifact());
 
-        let (mut child, pid) = isolated_fixture(socket, &image, Path::new(&args[1]));
+        let (mut child, pid) = isolated_fixture(socket, image, Path::new(&args[1]));
         let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
         let context = PackageContext {
             quarantine: &quarantine,
@@ -207,7 +224,7 @@ mod linux {
         assert!(child.0.wait().unwrap().success());
     }
 
-    fn isolated_fixture(socket: &Path, image: &Path, marker: &Path) -> (ChildGuard, NonZeroU32) {
+    fn isolated_fixture(socket: &Path, image: File, marker: &Path) -> (ChildGuard, NonZeroU32) {
         // Bubblewrap writes launch metadata to fd 3; stdout and stderr
         // from the confined fixture cannot contribute to that pipe.
         let child = Command::new("/bin/sh")
@@ -216,15 +233,14 @@ mod linux {
                 r#"exec /usr/bin/prlimit --as=134217728 --cpu=2 --fsize=1048576 --nofile=32 --core=0 -- \
                 /usr/bin/bwrap --unshare-all --unshare-user --disable-userns \
                 --die-with-parent --new-session --clearenv --cap-drop ALL --as-pid-1 \
-                --size 1048576 --tmpfs / --ro-bind "$1" /provider --ro-bind "$2" /health \
-                --chdir / --info-fd 3 -- /provider "$3" 3>&1 1>&2"#,
+                --size 1048576 --tmpfs / --perms 0500 --ro-bind-data 0 /provider --ro-bind "$1" /health \
+                --chdir / --info-fd 3 -- /provider "$2" 3>&1 1>&2"#,
             )
             .arg("provider-peer-lab")
-            .arg(image)
             .arg(socket)
             .arg(marker)
             .env_clear()
-            .stdin(Stdio::null())
+            .stdin(Stdio::from(image))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

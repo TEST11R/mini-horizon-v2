@@ -86,3 +86,11 @@ the package supervisor. The exact quarantined bytes ran under Bubblewrap,
 and restaging identical bytes closed the original child's health channel.
 The next provider gate is a runtime launch path that preserves verified
 executable custody and checks explicit authority before spawn.
+
+## Build 5N update
+
+[Build 5N](../build-log/BUILD-005N.md) delivers sealed custody for verified
+provider bytes and exercises descriptor-only materialization in the local
+supervised Bubblewrap lab. Runtime activation still requires an explicit
+provider launch decision bound to the current exact installation and host.
+The native SSDB recovery adapter remains independent of that launch gate.
