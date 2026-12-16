@@ -269,3 +269,21 @@ At `6545d386fbb98130142823c2d135ae4de097b0a0`, the local pinned
 `--provider-live` suite passed both upstream checks, both live service
 fixtures and both strict audited launch cases. The local locked baseline
 passed formatting, Clippy, 51 tests and release.
+
+## Build 5R update
+
+[Build 5R](../build-log/BUILD-005R.md) at `fcd2b69f2f1e1efea1827e585cdf6a4def1f7f76` carries one
+deadline across trust, authority, sealed image and durable audit before
+handoff. Rust 1.85.0 locked format, Clippy, 52 tests and release passed in
+the rehydrated Dot sandbox. The deadline regression does not launch a
+provider. The strict local isolation probe was denied during loopback;
+keep the earlier passing disposable Linux evidence separate from this
+sandbox. Do not relax that check.
+
+Next: on an independently qualified disposable Linux host, run the pinned
+Rust 1.89.0 `ci/check-ssdb-service.sh PATH --provider-live` using the exact
+new source and preserve the acknowledged-intent/no-spawn distinction.
+Continue Terminal V4's real enrollment/Ship binding separately from the
+production SSDB witness write-policy gap. Use any authorized Fleet
+connection only for srv22075 and verify the server checkout first; do not
+write or build on the gateway.
