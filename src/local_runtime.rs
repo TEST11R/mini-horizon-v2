@@ -16,7 +16,7 @@ use crate::tasks::{
     Access, CheckedAdd, NativeCleanup, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent,
     TaskSnapshot, TaskState, Ticket,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Instant;
 
@@ -39,6 +39,7 @@ pub struct ClientTransition {
 pub enum PrepareError {
     App(BootstrapError),
     BlockedPlan,
+    InvalidResourceBatch,
     Required {
         capability: CapabilityId,
         operation: OperationId,
@@ -63,6 +64,24 @@ impl PreparedBindings {
 
     /// Consume one exact prepared handle. A different operation, capability
     /// or app cannot use it, and removing a handle cannot mint another.
+    pub fn take(&mut self, capability: &CapabilityId, operation: &OperationId) -> Option<Binding> {
+        self.handles
+            .remove(&(capability.clone(), operation.clone()))
+    }
+}
+
+/// A checked set for one explicit resource only. It cannot be used as
+/// app-wide manifest coverage; extraction does not remove the use-time check.
+pub struct PreparedResourceBindings {
+    resource: crate::bindings::ResourceScope,
+    handles: BTreeMap<(CapabilityId, OperationId), Binding>,
+}
+
+impl PreparedResourceBindings {
+    pub fn resource(&self) -> &crate::bindings::ResourceScope {
+        &self.resource
+    }
+
     pub fn take(&mut self, capability: &CapabilityId, operation: &OperationId) -> Option<Binding> {
         self.handles
             .remove(&(capability.clone(), operation.clone()))
@@ -297,6 +316,49 @@ impl LocalClient<'_, '_, '_> {
             resource,
             Some(self.runtime.authority),
         )
+    }
+
+    /// Resolve exactly the explicitly requested operations on one resource.
+    /// A denial or stale grant returns no handles, even if other operations
+    /// in the same batch passed. Each operation still revalidates on use.
+    pub fn prepare_resource_bindings(
+        &self,
+        resource: crate::bindings::ResourceScope,
+        requests: &[BindRequest<'_>],
+    ) -> Result<PreparedResourceBindings, PrepareError> {
+        const MAX_RESOURCE_OPERATIONS: usize = 32;
+        if requests.is_empty() || requests.len() > MAX_RESOURCE_OPERATIONS {
+            return Err(PrepareError::InvalidResourceBatch);
+        }
+        let mut ops = BTreeSet::new();
+        for request in requests {
+            if !ops.insert((request.capability, request.operation)) {
+                return Err(PrepareError::InvalidResourceBatch);
+            }
+        }
+
+        let mut handles = BTreeMap::new();
+        for (capability, operation) in ops {
+            let handle = self
+                .bind_resource(
+                    BindRequest {
+                        capability,
+                        operation,
+                    },
+                    resource.clone(),
+                )
+                .map_err(|reason| PrepareError::Required {
+                    capability: capability.clone(),
+                    operation: operation.clone(),
+                    reason,
+                })?;
+            handles.insert((capability.clone(), operation.clone()), handle);
+        }
+        for handle in handles.values() {
+            self.verify_resource_binding(handle, &resource)
+                .map_err(PrepareError::Revalidation)?;
+        }
+        Ok(PreparedResourceBindings { resource, handles })
     }
 
     /// Resolve only the operations in the verified client manifest, with

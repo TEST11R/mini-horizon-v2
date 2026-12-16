@@ -160,7 +160,11 @@ fn terminal_contract_requires_current_resource_grant() {
         operation,
     };
     let target = fixture_resource(current);
-    let binding = app.bind_resource(request(), target.clone()).unwrap();
+    let mut prepared = app
+        .prepare_resource_bindings(target.clone(), &[request()])
+        .unwrap();
+    assert_eq!(prepared.resource(), &target);
+    let binding = prepared.take(&requirement.capability, operation).unwrap();
     assert_eq!(app.verify_resource_binding(&binding, &target), Ok(()));
     assert!(matches!(app.bind(request()), Err(BindingError::Denied)));
 

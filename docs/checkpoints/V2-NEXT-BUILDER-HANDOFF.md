@@ -385,3 +385,14 @@ compile timed out. The two fixture file hashes match the VPS authored
 source. Do not open Terminal's unqualified production selector: the
 remaining gate is an authentic enrollment and live Ship decision bound
 to this exact application and operation, not another synthetic grant.
+
+## Build 3F: prepare scoped operation groups without partial grants
+
+[Build 3F](../build-log/BUILD-003F.md) passed 57 core tests, release and
+both pinned Terminal fixture tests in offline fallback. The exact
+resource batch is bounded and all-or-nothing, with a final current
+grant check and no manifest-wide coverage claim. A separate verified
+copy is being staged for VPS development; do not rely on a Git fetch.
+Live Terminal still needs canonical enrollment and Ship authority tied
+to this exact resource and operation. Production provider isolation
+and protected SSDB witness custody are independently open.

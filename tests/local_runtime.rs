@@ -760,3 +760,152 @@ fn resource_binding_rechecks_exact_app_target_and_current_generation() {
         Err(TaskError::Binding(BindingError::Denied))
     ));
 }
+
+#[test]
+fn resource_bootstrap_is_all_or_nothing_and_freshly_revalidated() {
+    use mini_horizon_v2::bindings::ResourceScope;
+    use mini_horizon_v2::contracts::AppResourceId;
+
+    struct BatchAuthority {
+        fixture: FixtureAuthority,
+        deny_read: Cell<bool>,
+        calls: Cell<u32>,
+        rotate_on: Cell<Option<u32>>,
+        revision: Cell<NonZeroU64>,
+    }
+    impl AppVerifier for BatchAuthority {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            self.fixture.verify(evidence, manifest)
+        }
+    }
+    impl OperationAuthority for BatchAuthority {
+        fn grant_revision(&self, _: &Scope) -> Result<NonZeroU64, BindingError> {
+            Err(BindingError::Denied)
+        }
+
+        fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            let n = self.calls.get() + 1;
+            self.calls.set(n);
+            if self.rotate_on.get() == Some(n) {
+                self.revision.set(NonZeroU64::new(2).unwrap());
+            }
+            if !scope.resource.as_ref().is_some_and(|r| {
+                r.id.as_str() == "fixture.inventory-one" && r.generation == NonZeroU64::MIN
+            }) || (scope.operation.as_str() == "read" && self.deny_read.get())
+            {
+                return Err(BindingError::Denied);
+            }
+            Ok(self.revision.get())
+        }
+    }
+    let authority = BatchAuthority {
+        fixture: FixtureAuthority::enabled(),
+        deny_read: Cell::new(true),
+        calls: Cell::new(0),
+        rotate_on: Cell::new(None),
+        revision: Cell::new(NonZeroU64::MIN),
+    };
+    let (mut runtime, mut app_manifest, _) = setup(&authority);
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let capability = CapabilityId::new("fixture.files").unwrap();
+    let provider = ProviderId::new("fixture.files-provider").unwrap();
+    let list = OperationId::new("list").unwrap();
+    let read = OperationId::new("read").unwrap();
+    let supported = app_manifest.requirements[0].versions;
+    let operations = [list.clone(), read.clone()].into();
+    app_manifest.requirements = vec![Requirement {
+        capability: capability.clone(),
+        versions: supported,
+        required: true,
+        operations,
+    }];
+    let (catalogue, manager) = runtime.configure();
+    catalogue
+        .register_capability(
+            &tenant,
+            CapabilityDescriptor {
+                id: capability.clone(),
+                contract_version: version(),
+                dependencies: Default::default(),
+            },
+        )
+        .unwrap();
+    catalogue
+        .register_provider(
+            &tenant,
+            ProviderDescriptor {
+                id: provider.clone(),
+                implementation_version: version(),
+                capability: capability.clone(),
+                supports: supported,
+            },
+        )
+        .unwrap();
+    manager
+        .register(&tenant, &provider, [list.clone(), read.clone()].into())
+        .unwrap();
+    manager
+        .observe(&tenant, &provider, NonZeroU64::MIN, true, true)
+        .unwrap();
+    manager
+        .transition(&tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
+        .unwrap();
+    manager
+        .require_resource(&tenant, &capability, &list)
+        .unwrap();
+    manager
+        .require_resource(&tenant, &capability, &read)
+        .unwrap();
+    runtime
+        .replace_client(app_manifest.clone(), b"app-one", NonZeroU64::MIN)
+        .unwrap();
+
+    let target = ResourceScope {
+        id: AppResourceId::new("fixture.inventory-one").unwrap(),
+        generation: NonZeroU64::MIN,
+    };
+    let app = runtime.client(&app_manifest, b"app-one").unwrap();
+    let list_request = || BindRequest {
+        capability: &capability,
+        operation: &list,
+    };
+    let requests = || {
+        [
+            list_request(),
+            BindRequest {
+                capability: &capability,
+                operation: &read,
+            },
+        ]
+    };
+    assert!(matches!(
+        app.prepare_resource_bindings(target.clone(), &[list_request(), list_request()]),
+        Err(PrepareError::InvalidResourceBatch)
+    ));
+    assert_eq!(authority.calls.get(), 0);
+    assert!(matches!(
+        app.prepare_resource_bindings(target.clone(), &requests()),
+        Err(PrepareError::Required { operation, reason: BindingError::Denied, .. }) if operation == read
+    ));
+    assert_eq!(authority.calls.get(), 2);
+
+    authority.deny_read.set(false);
+    authority.rotate_on.set(Some(4));
+    assert!(matches!(
+        app.prepare_resource_bindings(target.clone(), &requests()),
+        Err(PrepareError::Revalidation(BindingError::Stale))
+    ));
+    let mut prepared = app
+        .prepare_resource_bindings(target.clone(), &requests())
+        .unwrap();
+    assert_eq!(prepared.resource(), &target);
+    for operation in [&list, &read] {
+        let handle = prepared.take(&capability, operation).unwrap();
+        assert_eq!(app.verify_resource_binding(&handle, &target), Ok(()));
+    }
+    assert!(prepared.take(&capability, &read).is_none());
+}
