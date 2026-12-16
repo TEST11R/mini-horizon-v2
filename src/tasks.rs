@@ -1,0 +1,230 @@
+//! A bounded, single-driver, in-memory native queue. No shell, dynamic code,
+//! durable claims, or remote fallback. A host must drive queued handles.
+
+use crate::bindings::{AppContext, Binding, BindingError, BindingManager, OperationAuthority};
+use crate::bootstrap::ApplicationClients;
+use crate::contracts::{ClientId, TenantId};
+use crate::native_host::{NativeHost, ReservationError};
+use crate::registry::Catalogues;
+use std::collections::BTreeMap;
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const PER_CLIENT_LIMIT: usize = 32;
+const MAX_LIFETIME: Duration = Duration::from_secs(60);
+
+pub struct Access<'a> {
+    pub bindings: &'a BindingManager,
+    pub clients: &'a ApplicationClients,
+    pub catalogues: &'a Catalogues,
+    pub app: AppContext<'a>,
+    pub authority: Option<&'a dyn OperationAuthority>,
+}
+
+impl Access<'_> {
+    fn check(&self, binding: &Binding) -> Result<(), TaskError> {
+        self.bindings
+            .revalidate(
+                self.clients,
+                self.catalogues,
+                AppContext {
+                    manifest: self.app.manifest,
+                    evidence: self.app.evidence,
+                    verifier: self.app.verifier,
+                },
+                binding,
+                self.authority,
+            )
+            .map_err(TaskError::Binding)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskState {
+    Queued,
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskError {
+    Binding(BindingError),
+    Native(ReservationError),
+    Unsupported,
+    Full,
+    Conflict,
+    Missing,
+    Deadline,
+}
+
+pub struct Ticket {
+    id: u64,
+    runtime: Arc<()>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedAdd {
+    pub left: u64,
+    pub right: u64,
+}
+
+struct Task {
+    binding: Binding,
+    input: CheckedAdd,
+    deadline: Instant,
+    state: TaskState,
+    result: Option<u64>,
+}
+
+pub struct NativeQueue {
+    host: NativeHost,
+    runtime: Arc<()>,
+    next: u64,
+    capacity: usize,
+    ids: BTreeMap<(TenantId, ClientId, NonZeroU64), u64>,
+    tasks: BTreeMap<u64, Task>,
+}
+
+impl NativeQueue {
+    pub fn new(host: NativeHost, capacity: NonZeroUsize) -> Self {
+        Self {
+            host,
+            runtime: Arc::new(()),
+            next: 0,
+            capacity: capacity.get().min(1024),
+            ids: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+        }
+    }
+
+    pub fn submit(
+        &mut self,
+        access: &Access<'_>,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        input: CheckedAdd,
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
+        access.check(&binding)?;
+        let scope = binding.scope();
+        if scope.provider.as_str() != "arcum.host.native"
+            || scope.capability.as_str() != "arcum.host.arithmetic"
+            || scope.operation.as_str() != "checked-add"
+            || scope.contract.major.get() != 1
+            || scope.contract.minor != 0
+        {
+            return Err(TaskError::Unsupported);
+        }
+        let key = (scope.tenant.clone(), scope.client.clone(), idempotency);
+        if let Some(id) = self.ids.get(&key) {
+            let old = self.tasks.get(id).ok_or(TaskError::Missing)?;
+            access.check(&old.binding)?;
+            if old.input != input || old.binding.scope() != scope {
+                return Err(TaskError::Conflict);
+            }
+            return Ok(Ticket {
+                id: *id,
+                runtime: Arc::clone(&self.runtime),
+            });
+        }
+        let now = Instant::now();
+        if deadline <= now || deadline.duration_since(now) > MAX_LIFETIME {
+            return Err(TaskError::Deadline);
+        }
+        if self.tasks.len() >= self.capacity
+            || self
+                .tasks
+                .values()
+                .filter(|task| {
+                    let old = task.binding.scope();
+                    old.tenant == scope.tenant && old.client == scope.client
+                })
+                .count()
+                >= PER_CLIENT_LIMIT
+        {
+            return Err(TaskError::Full);
+        }
+        let id = self.next.checked_add(1).ok_or(TaskError::Full)?;
+        self.ids.insert(key, id);
+        self.tasks.insert(
+            id,
+            Task {
+                binding,
+                input,
+                deadline,
+                state: TaskState::Queued,
+                result: None,
+            },
+        );
+        self.next = id;
+        Ok(Ticket {
+            id,
+            runtime: Arc::clone(&self.runtime),
+        })
+    }
+
+    fn verify_ticket(&self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {
+        if !Arc::ptr_eq(&ticket.runtime, &self.runtime) {
+            return Err(TaskError::Missing);
+        }
+        let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
+        access.check(&task.binding)
+    }
+
+    pub fn observe(
+        &self,
+        access: &Access<'_>,
+        ticket: &Ticket,
+    ) -> Result<(TaskState, Option<u64>), TaskError> {
+        self.verify_ticket(access, ticket)?;
+        let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
+        Ok((task.state, task.result))
+    }
+
+    pub fn cancel(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {
+        self.verify_ticket(access, ticket)?;
+        let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
+        if task.state == TaskState::Queued {
+            task.state = TaskState::Cancelled;
+        }
+        Ok(())
+    }
+
+    pub fn drive(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<TaskState, TaskError> {
+        self.verify_ticket(access, ticket)?;
+        let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
+        if task.state != TaskState::Queued {
+            return Ok(task.state);
+        }
+
+        let now = Instant::now();
+        if now >= task.deadline {
+            task.state = TaskState::Expired;
+            return Ok(task.state);
+        }
+        let reservation = self
+            .host
+            .reserve(NonZeroUsize::MIN, task.deadline, now)
+            .map_err(TaskError::Native)?;
+        let result = task.input.left.checked_add(task.input.right);
+        match self.host.complete(&reservation, Instant::now()) {
+            Ok(()) => {}
+            Err(ReservationError::Deadline) => {
+                task.state = TaskState::Expired;
+                return Ok(task.state);
+            }
+            Err(error) => return Err(TaskError::Native(error)),
+        }
+        access.check(&task.binding)?;
+        task.state = if result.is_some() {
+            TaskState::Completed
+        } else {
+            TaskState::Failed
+        };
+        task.result = result;
+        Ok(task.state)
+    }
+}

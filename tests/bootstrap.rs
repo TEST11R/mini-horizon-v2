@@ -347,4 +347,170 @@ mod binding_cases {
             Err(BindingError::Stale)
         );
     }
+
+    #[test]
+    fn native_queue_requires_scoped_access_for_submit_drive_and_result() {
+        use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
+        use mini_horizon_v2::tasks::{Access, CheckedAdd, NativeQueue, TaskError, TaskState};
+        use std::num::NonZeroUsize;
+        use std::time::{Duration, Instant};
+
+        let (v, mut m) = fixture();
+        let cap = requirement("arcum.host.arithmetic", true);
+        let op = OperationId::new("checked-add").unwrap();
+        let mut cap = cap;
+        cap.operations = [op.clone()].into();
+        m.requirements = vec![cap.clone()];
+        let mut m2 = m.clone();
+        m2.client.id = ClientId::new("unrelated.client").unwrap();
+        let mut v2 = TestVerifier(v.0.clone());
+        v2.0.client = m2.client.id.clone();
+        let mut c = Catalogues::default();
+        let mut a = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let provider = ProviderId::new("arcum.host.native").unwrap();
+        c.register_capability(
+            &v.0.tenant,
+            CapabilityDescriptor {
+                id: cap.capability.clone(),
+                contract_version: version(),
+            },
+        )
+        .unwrap();
+        c.register_provider(
+            &v.0.tenant,
+            ProviderDescriptor {
+                id: provider.clone(),
+                implementation_version: version(),
+                capability: cap.capability.clone(),
+                supports: cap.versions,
+            },
+        )
+        .unwrap();
+        a.register(&mut c, Some(&v), b"fixture", m.clone()).unwrap();
+        a.register(&mut c, Some(&v2), b"fixture", m2.clone())
+            .unwrap();
+        manager
+            .register(&v.0.tenant, &provider, [op.clone()].into())
+            .unwrap();
+        manager
+            .observe(&v.0.tenant, &provider, NonZeroU64::MIN, true, true)
+            .unwrap();
+        manager
+            .transition(
+                &v.0.tenant,
+                &provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled,
+            )
+            .unwrap();
+
+        struct BuiltInGrant(Cell<bool>);
+        impl OperationAuthority for BuiltInGrant {
+            fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+                if self.0.get() && scope.operation.as_str() == "checked-add" {
+                    Ok(NonZeroU64::MIN)
+                } else {
+                    Err(BindingError::Denied)
+                }
+            }
+        }
+        let grant = BuiltInGrant(Cell::new(true));
+        let bind = || {
+            manager
+                .bind(&a, &c, context(&v, &m), request(&m, &op), Some(&grant))
+                .unwrap()
+        };
+        let access = Access {
+            bindings: &manager,
+            clients: &a,
+            catalogues: &c,
+            app: context(&v, &m),
+            authority: Some(&grant),
+        };
+        let other = Access {
+            bindings: &manager,
+            clients: &a,
+            catalogues: &c,
+            app: context(&v2, &m2),
+            authority: Some(&grant),
+        };
+        let host = || {
+            NativeHost::new(
+                HostCapacity {
+                    parallelism: Some(NonZeroUsize::MIN),
+                    memory_bytes: None,
+                    storage_bytes: None,
+                },
+                NonZeroUsize::MIN,
+            )
+        };
+        let mut q = NativeQueue::new(host(), NonZeroUsize::new(2).unwrap());
+        let input = CheckedAdd { left: 2, right: 40 };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let key = NonZeroU64::MIN;
+        let ticket = q.submit(&access, bind(), key, input, deadline).unwrap();
+        let duplicate = q.submit(&access, bind(), key, input, deadline).unwrap();
+        assert_eq!(q.observe(&access, &ticket), Ok((TaskState::Queued, None)));
+        assert_eq!(
+            q.observe(&other, &ticket),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        assert_eq!(
+            NativeQueue::new(host(), NonZeroUsize::MIN).observe(&access, &ticket),
+            Err(TaskError::Missing)
+        );
+        assert!(matches!(
+            q.submit(
+                &access,
+                bind(),
+                key,
+                CheckedAdd { left: 1, right: 1 },
+                deadline
+            ),
+            Err(TaskError::Conflict)
+        ));
+        grant.0.set(false);
+        assert_eq!(
+            q.drive(&access, &ticket),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        grant.0.set(true);
+        assert_eq!(q.drive(&access, &duplicate), Ok(TaskState::Completed));
+        assert_eq!(
+            q.observe(&access, &ticket),
+            Ok((TaskState::Completed, Some(42)))
+        );
+        grant.0.set(false);
+        assert_eq!(
+            q.observe(&access, &ticket),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        grant.0.set(true);
+        let second = q
+            .submit(
+                &access,
+                bind(),
+                NonZeroU64::new(2).unwrap(),
+                input,
+                deadline,
+            )
+            .unwrap();
+        q.cancel(&access, &second).unwrap();
+        assert_eq!(q.drive(&access, &second), Ok(TaskState::Cancelled));
+        assert_eq!(
+            q.observe(&access, &second),
+            Ok((TaskState::Cancelled, None))
+        );
+        assert!(matches!(
+            q.submit(
+                &access,
+                bind(),
+                NonZeroU64::new(3).unwrap(),
+                input,
+                deadline
+            ),
+            Err(TaskError::Full)
+        ));
+    }
 }

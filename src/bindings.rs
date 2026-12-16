@@ -302,3 +302,9 @@ impl BindingManager {
         }
     }
 }
+
+impl Binding {
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.scope
+    }
+}

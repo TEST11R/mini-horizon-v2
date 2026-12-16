@@ -14,3 +14,5 @@ Rust 1.85.0, `sh -x ci/check.sh`: formatting, Clippy with warnings denied,
 locked offline tests (15 passed, 0 failed/ignored), and release build passed.
 Next: connect authorized scoped bindings to a bounded built-in task submission,
 cancellation and result path. No shell or arbitrary external execution.
+
+Published: `6ff7959bda6926a66c1abb3f82d527caa673c7cd`.
