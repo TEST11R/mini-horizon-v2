@@ -19,3 +19,5 @@ No provider was launched.
 Next: bind candidate identity/generation and current trust to the supervised
 health transition. Keep process activation unavailable until the unchanged
 isolation preflight and authentication are verified on an authorized host.
+
+Published: `0732b34f76ff3b22dadff265eac1b9e510b259aa`.

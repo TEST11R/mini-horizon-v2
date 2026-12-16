@@ -135,3 +135,7 @@ fn read_before(stream: &mut UnixStream, dst: &mut [u8], end: Instant) -> Result<
     }
     Ok(())
 }
+
+/// Linux connection-time credentials for one previously supervised process.
+#[cfg(target_os = "linux")]
+pub mod linux_peer;
