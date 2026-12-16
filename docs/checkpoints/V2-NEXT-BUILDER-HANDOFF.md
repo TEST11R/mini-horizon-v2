@@ -5,6 +5,16 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal lab passes a verified-window-shaped preview
+
+[Build 8 preview capture lab](../build-log/BUILD-008-CAPTURED-TERMINAL-PREVIEW.md)
+passed all 18 pinned composition tests on srv22075. The trusted
+fixture supplies a bounded window for source offset 4,096, matching
+the exact request and current member. A changed offset is denied.
+Native delivery returns the fixture bytes without loading a complete
+file or claiming EOF. Real Terminal must verify the connector's
+signed response and current Ship grant before supplying that window.
+
 ## Latest: native previews can consume one verified capture window
 
 [Build 4 capture window](../build-log/BUILD-004-CAPTURED-PREVIEW-WINDOW.md)

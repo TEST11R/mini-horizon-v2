@@ -556,11 +556,22 @@ struct LabSnapshotHandle {
     owner: LabMemberGrant,
 }
 
+// Trusted fixture capture is supplied by the embedding, never by a caller's
+// Workloads claim. Product code would first verify the signed connector reply.
+#[derive(Clone, Copy)]
+struct LabCapturedWindow {
+    owner: LabMemberGrant,
+    request: NonZeroU64,
+    read: mini_horizon_v2::tasks::SnapshotRead,
+    bytes: &'static [u8],
+}
+
 struct LabSnapshotWorkloads<'run, 'trust, 'app> {
     runtime: std::cell::RefCell<&'run mut LocalRuntime<'trust>>,
     manifest: &'app Manifest,
     selected: DeviceScope,
     member: NonZeroU64,
+    capture: Option<LabCapturedWindow>,
     member_grant: &'app Cell<Option<LabMemberGrant>>,
     owners: &'app std::cell::RefCell<std::collections::BTreeMap<NonZeroU64, LabMemberGrant>>,
 }
@@ -605,7 +616,9 @@ impl v1::Workloads for LabSnapshotWorkloads<'_, '_, '_> {
     type Error = TaskError;
 
     fn start(&self, authorization: &LabSnapshotClaim) -> Result<LabSnapshotHandle, TaskError> {
-        use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
+        use mini_horizon_v2::local_runtime::{
+            NativeCapturedPreviewSubmission, NativeSnapshotSubmission,
+        };
         use mini_horizon_v2::tasks::SnapshotRead;
 
         let resource = self.exact_resource(authorization.device)?;
@@ -636,22 +649,45 @@ impl v1::Workloads for LabSnapshotWorkloads<'_, '_, '_> {
                 resource.clone(),
             )
             .map_err(TaskError::Binding)?;
-        let input = NativeSnapshotSubmission {
-            resource: &resource,
-            binding,
-            idempotency: authorization.idempotency,
-            read: SnapshotRead {
-                offset: authorization.offset,
-                length: authorization.length,
-            },
-            // Trusted complete fixture capture; no path is resolved.
-            snapshot: b"scope: HELLO!",
-            deadline: Instant::now() + Duration::from_secs(30),
+        let read = SnapshotRead {
+            offset: authorization.offset,
+            length: authorization.length,
         };
-        let ticket = if authorization.preview {
-            runtime.submit_native_snapshot_preview(self.manifest, b"app-one", input)
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let ticket = if let Some(capture) = self.capture {
+            if !authorization.preview
+                || capture.owner != owner
+                || capture.request != authorization.idempotency
+                || capture.read != read
+            {
+                return Err(TaskError::Binding(BindingError::Denied));
+            }
+            runtime.submit_native_captured_preview(
+                self.manifest,
+                b"app-one",
+                NativeCapturedPreviewSubmission {
+                    resource: &resource,
+                    binding,
+                    idempotency: authorization.idempotency,
+                    read,
+                    bytes: capture.bytes,
+                    deadline,
+                },
+            )
         } else {
-            runtime.submit_native_snapshot(self.manifest, b"app-one", input)
+            let input = NativeSnapshotSubmission {
+                resource: &resource,
+                binding,
+                idempotency: authorization.idempotency,
+                read,
+                snapshot: b"scope: HELLO!",
+                deadline,
+            };
+            if authorization.preview {
+                runtime.submit_native_snapshot_preview(self.manifest, b"app-one", input)
+            } else {
+                runtime.submit_native_snapshot(self.manifest, b"app-one", input)
+            }
         }?;
         owners.entry(authorization.idempotency).or_insert(owner);
         Ok(LabSnapshotHandle { ticket, owner })
@@ -691,7 +727,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
     );
     // Keep each terminal result available for its separately authorized readback.
     let mut runtime =
-        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(5).unwrap());
+        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(6).unwrap());
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
     let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
@@ -777,6 +813,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             manifest: &manifest,
             selected: current,
             member: original_grant.member,
+            capture: None,
             member_grant: &member_grant,
             owners: &owners,
         };
@@ -811,6 +848,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         manifest: &manifest,
         selected: current,
         member: original_grant.member,
+        capture: None,
         member_grant: &member_grant,
         owners: &owners,
     };
@@ -823,6 +861,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
                 manifest: &manifest,
                 selected: current,
                 member: original_grant.member,
+                capture: None,
                 member_grant: &member_grant,
                 owners: &owners,
             };
@@ -856,12 +895,86 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         assert_eq!(output.receipt.requested_length, 32_768);
         assert!(output.receipt.end_of_snapshot);
     }
+    let read = mini_horizon_v2::tasks::SnapshotRead {
+        offset: 4096,
+        length: NonZeroUsize::new(32_768).unwrap(),
+    };
+    let capture = LabCapturedWindow {
+        owner: original_grant,
+        request: NonZeroU64::new(6).unwrap(),
+        read,
+        bytes: b"bounded device bytes",
+    };
+    let from_device = {
+        let adapter = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+            member: original_grant.member,
+            capture: Some(capture),
+            member_grant: &member_grant,
+            owners: &owners,
+        };
+        let claim = LabSnapshotClaim {
+            device: current,
+            offset: read.offset,
+            length: read.length,
+            preview: true,
+            idempotency: capture.request,
+        };
+        assert!(matches!(
+            adapter.start(&LabSnapshotClaim {
+                offset: 4097,
+                ..claim
+            }),
+            Err(TaskError::Binding(BindingError::Denied))
+        ));
+        adapter.start(&claim).unwrap()
+    };
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&manifest, b"app-one", &resource, &from_device.ticket)
+        .unwrap()
+    else {
+        panic!("the captured window should enter the exact native task");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&manifest, b"app-one", &resource, &attempt),
+        Ok(TaskState::Completed)
+    );
+    let details = runtime
+        .client(&manifest, b"app-one")
+        .unwrap()
+        .read_snapshot_output(&resource, &from_device.ticket)
+        .unwrap()
+        .unwrap();
+    assert_eq!(details.receipt.offset, 4096);
+    assert_eq!(
+        details.receipt.mode,
+        mini_horizon_v2::tasks::SnapshotReadMode::CapturedPreview
+    );
+    assert!(!details.receipt.end_of_snapshot);
+    {
+        let adapter = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+            member: original_grant.member,
+            capture: Some(capture),
+            member_grant: &member_grant,
+            owners: &owners,
+        };
+        assert_eq!(
+            adapter.read(&from_device).unwrap().unwrap().as_ref(),
+            capture.bytes
+        );
+    }
     let cancelled = {
         let adapter = LabSnapshotWorkloads {
             runtime: std::cell::RefCell::new(&mut runtime),
             manifest: &manifest,
             selected: current,
             member: original_grant.member,
+            capture: None,
             member_grant: &member_grant,
             owners: &owners,
         };
@@ -884,6 +997,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             manifest: &manifest,
             selected: current,
             member: original_grant.member,
+            capture: None,
             member_grant: &member_grant,
             owners: &owners,
         };
@@ -907,6 +1021,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             manifest: &manifest,
             selected: current,
             member: original_grant.member,
+            capture: None,
             member_grant: &member_grant,
             owners: &owners,
         };
@@ -926,6 +1041,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             manifest: &manifest,
             selected: current,
             member: second_member,
+            capture: None,
             member_grant: &member_grant,
             owners: &owners,
         };
@@ -962,6 +1078,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             manifest: &manifest,
             selected: current,
             member: original_grant.member,
+            capture: None,
             member_grant: &member_grant,
             owners: &owners,
         };
@@ -997,6 +1114,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         manifest: &manifest,
         selected: current,
         member: original_grant.member,
+        capture: None,
         member_grant: &member_grant,
         owners: &owners,
     };
