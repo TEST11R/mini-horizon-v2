@@ -4,7 +4,9 @@
 use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, Manifest, PlanState, Selection, VerifiedApp,
 };
-use crate::contracts::{CapabilityId, ClientId, OperationId, ProviderId, TenantId, Version};
+use crate::contracts::{
+    AppResourceId, CapabilityId, ClientId, OperationId, ProviderId, TenantId, Version,
+};
 use crate::registry::{Catalogues, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::num::NonZeroU64;
@@ -28,6 +30,14 @@ pub enum BindingError {
     InvalidTransition,
 }
 
+/// An app-owned resource coordinate, resolved by the trusted authority.
+/// It is not a path, host, remote lease or proof of entitlement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResourceScope {
+    pub id: AppResourceId,
+    pub generation: NonZeroU64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Scope {
     pub tenant: TenantId,
@@ -37,12 +47,30 @@ pub struct Scope {
     pub contract: Version,
     pub operation: OperationId,
     pub provider_generation: NonZeroU64,
+    pub resource: Option<ResourceScope>,
 }
 
 /// An embedding supplies canonical authorization for the exact scope.
 /// An absent adapter or deny decision must never turn into a binding.
 pub trait OperationAuthority {
     fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError>;
+
+    /// Confirm the exact resource and generation in this fully scoped
+    /// request. An app-wide grant cannot substitute for this authorization.
+    fn resource_grant_revision(&self, _scope: &Scope) -> Result<NonZeroU64, BindingError> {
+        Err(BindingError::Denied)
+    }
+}
+
+fn scoped_grant(
+    authority: &dyn OperationAuthority,
+    scope: &Scope,
+) -> Result<NonZeroU64, BindingError> {
+    if scope.resource.is_some() {
+        authority.resource_grant_revision(scope)
+    } else {
+        authority.grant_revision(scope)
+    }
 }
 
 pub struct AppContext<'a> {
@@ -83,10 +111,37 @@ struct Provider {
 #[derive(Default)]
 pub struct BindingManager {
     providers: BTreeMap<(TenantId, ProviderId), Provider>,
+    resource_required: BTreeSet<(TenantId, CapabilityId, OperationId)>,
     identity: Arc<()>,
 }
 
 impl BindingManager {
+    /// Trusted configuration, not app metadata. This is monotonic for
+    /// this manager: previously issued app-wide handles stop working.
+    pub fn require_resource(
+        &mut self,
+        tenant: &TenantId,
+        capability: &CapabilityId,
+        operation: &OperationId,
+    ) -> Result<(), BindingError> {
+        let entry = (tenant.clone(), capability.clone(), operation.clone());
+        if self.resource_required.len() >= 4096 && !self.resource_required.contains(&entry) {
+            return Err(BindingError::InvalidTransition);
+        }
+        self.resource_required.insert(entry);
+        Ok(())
+    }
+
+    fn resource_is_required(
+        &self,
+        tenant: &TenantId,
+        capability: &CapabilityId,
+        operation: &OperationId,
+    ) -> bool {
+        self.resource_required
+            .contains(&(tenant.clone(), capability.clone(), operation.clone()))
+    }
+
     pub fn register(
         &mut self,
         tenant: &TenantId,
@@ -273,6 +328,30 @@ impl BindingManager {
         request: BindRequest<'_>,
         authority: Option<&dyn OperationAuthority>,
     ) -> Result<Binding, BindingError> {
+        self.bind_exact(apps, catalogues, app, request, None, authority)
+    }
+
+    pub fn bind_resource(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        request: BindRequest<'_>,
+        resource: ResourceScope,
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<Binding, BindingError> {
+        self.bind_exact(apps, catalogues, app, request, Some(resource), authority)
+    }
+
+    fn bind_exact(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        request: BindRequest<'_>,
+        resource: Option<ResourceScope>,
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<Binding, BindingError> {
         let authority = authority.ok_or(BindingError::AuthorityUnavailable)?;
         let actor = apps
             .current_app(catalogues, app.verifier, app.evidence, app.manifest)
@@ -280,6 +359,11 @@ impl BindingManager {
         if !app.manifest.requirements.iter().any(|r| {
             &r.capability == request.capability && r.operations.contains(request.operation)
         }) {
+            return Err(BindingError::Denied);
+        }
+        if self.resource_is_required(&actor.tenant, request.capability, request.operation)
+            != resource.is_some()
+        {
             return Err(BindingError::Denied);
         }
         let plan = ApplicationClients::plan_verified(catalogues, &actor, app.manifest);
@@ -320,11 +404,12 @@ impl BindingManager {
             contract: *contract,
             operation: request.operation.clone(),
             provider_generation: generation,
+            resource,
         };
         self.enabled(&scope)?;
         // An explicit policy denial for this exact eligible provider never
         // causes an unrequested fallback to another implementation.
-        let grant_revision = authority.grant_revision(&scope)?;
+        let grant_revision = scoped_grant(authority, &scope)?;
         Ok(Binding {
             scope,
             grant_revision,
@@ -341,6 +426,35 @@ impl BindingManager {
         binding: &Binding,
         authority: Option<&dyn OperationAuthority>,
     ) -> Result<(), BindingError> {
+        self.revalidate_exact(apps, catalogues, app, binding, None, authority)
+    }
+
+    /// Check against the adapter's actual resource on every use.
+    /// This does not execute an operation or qualify a provider.
+    pub fn revalidate_resource(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        binding: &Binding,
+        resource: &ResourceScope,
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<(), BindingError> {
+        self.revalidate_exact(apps, catalogues, app, binding, Some(resource), authority)
+    }
+
+    fn revalidate_exact(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        binding: &Binding,
+        resource: Option<&ResourceScope>,
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<(), BindingError> {
+        if binding.scope.resource.as_ref() != resource {
+            return Err(BindingError::Denied);
+        }
         let authority = authority.ok_or(BindingError::AuthorityUnavailable)?;
         let actor = apps
             .current_app(catalogues, app.verifier, app.evidence, app.manifest)
@@ -360,7 +474,11 @@ impl BindingManager {
             return Err(BindingError::Stale);
         }
         let scope = &binding.scope;
-        if actor.tenant != scope.tenant || actor.client != scope.client {
+        if actor.tenant != scope.tenant
+            || actor.client != scope.client
+            || self.resource_is_required(&scope.tenant, &scope.capability, &scope.operation)
+                != scope.resource.is_some()
+        {
             return Err(BindingError::Denied);
         }
         let record = catalogues
@@ -371,7 +489,7 @@ impl BindingManager {
         }
         self.enabled(scope)?;
         self.require_live_dependencies(catalogues, actor, manifest, &scope.capability)?;
-        if authority.grant_revision(scope)? == binding.grant_revision {
+        if scoped_grant(authority, scope)? == binding.grant_revision {
             Ok(())
         } else {
             Err(BindingError::Stale)
@@ -413,6 +531,10 @@ impl BindingManager {
             }
         }
         for binding in bindings {
+            // Manifest-wide coverage cannot be proven with one resource.
+            if binding.scope.resource.is_some() {
+                return Err(BindingError::Denied);
+            }
             self.revalidate_for_actor(catalogues, &actor, app.manifest, binding, authority)?;
             let item = (
                 binding.scope.capability.clone(),

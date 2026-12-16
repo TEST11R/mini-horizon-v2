@@ -361,3 +361,16 @@ baseline remain on srv22075. The VPS transfer was blocked before
 service startup. Do not bypass its safeguard or loop on the same
 transfer. Continue a separate substantive product slice while an
 approved source delivery path is unavailable.
+
+## Build 3E: exact application-resource grants
+
+[Build 3E](../build-log/BUILD-003E.md) adds an opt-in resource-specific
+binding gate. No legacy app-wide grant, manifest coverage, or native
+arithmetic path can substitute for an exact resource authorization.
+Work in the verified VPS source `/mnt/arcum-lab/mini-horizon-v2/dot-build-003e`.
+The VPS compiler timed out during verification; identical VPS source
+blobs passed 56 tests and a locked release offline in a disposable
+fallback. Do not call this a new VPS release pass. The separate pinned
+Terminal fixture must still prove scope handoff in its lab; a real pilot
+needs verified Terminal enrollment and current Ship authority tied to
+the exact V2 app and operation.

@@ -51,6 +51,7 @@ logical_ids!(
     PackageId,
     NativeHostId,
     InstallationId,
+    AppResourceId,
     PublisherKeyId
 );
 

@@ -268,6 +268,37 @@ impl LocalClient<'_, '_, '_> {
         )
     }
 
+    /// Resource-specific handles are opt-in and never stand for app-wide readiness.
+    pub fn bind_resource(
+        &self,
+        request: BindRequest<'_>,
+        resource: crate::bindings::ResourceScope,
+    ) -> Result<Binding, BindingError> {
+        self.runtime.bindings.bind_resource(
+            &self.runtime.clients,
+            &self.runtime.catalogues,
+            self.context(),
+            request,
+            resource,
+            Some(self.runtime.authority),
+        )
+    }
+
+    pub fn verify_resource_binding(
+        &self,
+        binding: &Binding,
+        resource: &crate::bindings::ResourceScope,
+    ) -> Result<(), BindingError> {
+        self.runtime.bindings.revalidate_resource(
+            &self.runtime.clients,
+            &self.runtime.catalogues,
+            self.context(),
+            binding,
+            resource,
+            Some(self.runtime.authority),
+        )
+    }
+
     /// Resolve only the operations in the verified client manifest, with
     /// required operations first. A required failure returns no handles.
     /// An optional refusal is recorded as a gap, never as a fallback grant.

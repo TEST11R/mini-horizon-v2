@@ -98,7 +98,7 @@ fn manifest(id: &str) -> Manifest {
     }
 }
 
-fn setup(auth: &FixtureAuthority) -> (LocalRuntime<'_>, Manifest, Manifest) {
+fn setup<T: AppVerifier + OperationAuthority>(auth: &T) -> (LocalRuntime<'_>, Manifest, Manifest) {
     let host = NativeHost::new(
         HostCapacity {
             parallelism: Some(NonZeroUsize::MIN),
@@ -596,4 +596,167 @@ fn no_prepared_handles_escape_a_required_denial_or_a_changed_grant() {
         Err(PrepareError::BlockedPlan)
     ));
     assert_eq!(auth.rotate_on.get(), Some(1));
+}
+
+#[test]
+fn app_wide_grants_do_not_authorize_resource_only_operations() {
+    use mini_horizon_v2::bindings::ResourceScope;
+    use mini_horizon_v2::contracts::AppResourceId;
+
+    let auth = FixtureAuthority::enabled();
+    let (mut runtime, one, _) = setup(&auth);
+    let req = &one.requirements[0];
+    let op = req.operations.first().unwrap();
+    let target = ResourceScope {
+        id: AppResourceId::new("fixture.inventory-one").unwrap(),
+        generation: NonZeroU64::MIN,
+    };
+    let request = || BindRequest {
+        capability: &req.capability,
+        operation: op,
+    };
+    let app = runtime.client(&one, b"app-one").unwrap();
+    assert!(matches!(
+        app.bind_resource(request(), target.clone()),
+        Err(BindingError::Denied)
+    ));
+    let old = app.bind(request()).unwrap();
+
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    runtime
+        .configure()
+        .1
+        .require_resource(&tenant, &req.capability, op)
+        .unwrap();
+    let mut app = runtime.client(&one, b"app-one").unwrap();
+    assert!(matches!(app.bind(request()), Err(BindingError::Denied)));
+    assert!(matches!(
+        app.bind_resource(request(), target),
+        Err(BindingError::Denied)
+    ));
+    assert_eq!(app.coverage(&[&old]), Err(BindingError::Denied));
+    assert!(matches!(
+        app.submit(
+            old,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 1, right: 2 },
+            Instant::now() + Duration::from_secs(5)
+        ),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+}
+
+#[test]
+fn resource_binding_rechecks_exact_app_target_and_current_generation() {
+    use mini_horizon_v2::bindings::ResourceScope;
+    use mini_horizon_v2::contracts::AppResourceId;
+
+    struct ScopedAuthority {
+        base: FixtureAuthority,
+        generation: Cell<NonZeroU64>,
+    }
+    impl AppVerifier for ScopedAuthority {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            self.base.verify(evidence, manifest)
+        }
+    }
+    impl OperationAuthority for ScopedAuthority {
+        fn grant_revision(&self, _: &Scope) -> Result<NonZeroU64, BindingError> {
+            Ok(NonZeroU64::MIN)
+        }
+        fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            if scope.client.as_str() != "fixture.one"
+                || !scope.resource.as_ref().is_some_and(|r| {
+                    r.id.as_str() == "fixture.inventory-one"
+                        && r.generation == self.generation.get()
+                })
+            {
+                return Err(BindingError::Denied);
+            }
+            Ok(self.base.revision.get())
+        }
+    }
+
+    let auth = ScopedAuthority {
+        base: FixtureAuthority::enabled(),
+        generation: Cell::new(NonZeroU64::MIN),
+    };
+    let (mut runtime, one, two) = setup(&auth);
+    let req = &one.requirements[0];
+    let op = req.operations.first().unwrap();
+    let request = || BindRequest {
+        capability: &req.capability,
+        operation: op,
+    };
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    runtime
+        .configure()
+        .1
+        .require_resource(&tenant, &req.capability, op)
+        .unwrap();
+
+    let target = ResourceScope {
+        id: AppResourceId::new("fixture.inventory-one").unwrap(),
+        generation: NonZeroU64::MIN,
+    };
+    let wrong = ResourceScope {
+        id: AppResourceId::new("fixture.inventory-two").unwrap(),
+        generation: NonZeroU64::MIN,
+    };
+    let app = runtime.client(&one, b"app-one").unwrap();
+    let bound = app.bind_resource(request(), target.clone()).unwrap();
+    assert_eq!(app.verify_resource_binding(&bound, &target), Ok(()));
+    assert_eq!(
+        app.verify_resource_binding(&bound, &wrong),
+        Err(BindingError::Denied)
+    );
+    assert_eq!(app.coverage(&[&bound]), Err(BindingError::Denied));
+    assert!(matches!(
+        app.prepare_bindings(),
+        Err(PrepareError::Required { .. })
+    ));
+    let other = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        other.verify_resource_binding(&bound, &target),
+        Err(BindingError::Denied)
+    );
+    assert!(matches!(
+        other.bind_resource(request(), target.clone()),
+        Err(BindingError::Denied)
+    ));
+
+    let mut app = runtime.client(&one, b"app-one").unwrap();
+    auth.base.revision.set(NonZeroU64::new(2).unwrap());
+    assert_eq!(
+        app.verify_resource_binding(&bound, &target),
+        Err(BindingError::Stale)
+    );
+    let fresh = app.bind_resource(request(), target.clone()).unwrap();
+    auth.generation.set(NonZeroU64::new(2).unwrap());
+    assert_eq!(
+        app.verify_resource_binding(&fresh, &target),
+        Err(BindingError::Denied)
+    );
+    let replacement = app
+        .bind_resource(
+            request(),
+            ResourceScope {
+                generation: auth.generation.get(),
+                ..target
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        app.submit(
+            replacement,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 1, right: 2 },
+            Instant::now() + Duration::from_secs(5)
+        ),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
 }
