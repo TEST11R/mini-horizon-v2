@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: exercise the pinned Terminal workload cancellation contract
+
+[Build 8 cancellation lab](../build-log/BUILD-008-TERMINAL-CANCEL.md)
+passed all five selected Terminal contract tests on srv22075. Actual
+pinned `Workloads::cancel` with synthetic authority denies when the
+grant is absent and succeeds for the exact running task when the
+grant returns. It releases the native reservation, exposes no bytes
+for the cancelled task, and rejects stale completion. Retiring the
+app fences old completed handles even with the fixture grant restored.
+
+Use `/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-cancel`. This
+is not a complete product shutdown, an authentic Terminal pilot,
+or a real filesystem operation. The product selector remains closed.
+
 ## Latest: retire an app without retaining its captured bytes
 
 [Build 4 data cleanup](../build-log/BUILD-004-RETIRED-SNAPSHOT-CLEANUP.md)

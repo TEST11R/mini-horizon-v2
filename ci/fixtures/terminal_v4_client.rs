@@ -584,7 +584,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
     );
     // Keep each terminal result available for its separately authorized readback.
     let mut runtime =
-        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(3).unwrap());
+        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(4).unwrap());
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
     let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
@@ -733,16 +733,70 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         assert_eq!(output.receipt.requested_length, 32_768);
         assert!(output.receipt.end_of_snapshot);
     }
+    let cancelled = {
+        let adapter = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+        };
+        adapter
+            .start(&LabSnapshotClaim {
+                idempotency: NonZeroU64::new(4).unwrap(),
+                ..exact_claim
+            })
+            .unwrap()
+    };
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&manifest, b"app-one", &resource, &cancelled.ticket)
+        .unwrap()
+    else {
+        panic!("the lab cancellation must fence a running attempt");
+    };
+    {
+        let adapter = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+        };
+        authority.verifier.enabled.set(false);
+        assert_eq!(
+            adapter.cancel(&cancelled),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        authority.verifier.enabled.set(true);
+        adapter.cancel(&cancelled).unwrap();
+        assert_eq!(adapter.read(&cancelled), Ok(None));
+    }
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert_eq!(
+        runtime.finish_native_for_resource(&manifest, b"app-one", &resource, &attempt),
+        Err(TaskError::StaleAttempt)
+    );
+    {
+        let adapter = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+        };
+        authority.verifier.enabled.set(false);
+        assert_eq!(
+            adapter.read(&handle),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        authority.verifier.enabled.set(true);
+    }
+    runtime
+        .retire_client(&manifest, b"app-one", NonZeroU64::MIN)
+        .unwrap();
     let adapter = LabSnapshotWorkloads {
         runtime: std::cell::RefCell::new(&mut runtime),
         manifest: &manifest,
         selected: current,
     };
-    authority.verifier.enabled.set(false);
-    assert_eq!(
+    assert!(matches!(
         adapter.read(&handle),
-        Err(TaskError::Binding(BindingError::Denied))
-    );
+        Err(TaskError::Binding(BindingError::Client(_)))
+    ));
     assert!(matches!(
         Compatibility::select(RuntimePath::MiniHorizon, v1::VERSION, adapter),
         Err(RuntimeUnavailable::MiniHorizonUnqualified)
