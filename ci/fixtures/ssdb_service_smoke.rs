@@ -98,7 +98,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         "fixturea",
         Profile::Private,
         &deploy::ResourcePolicy {
-            wake_maximum: 7,
+            wake_maximum: 10,
             ..deploy::ResourcePolicy::default()
         },
     )
@@ -194,7 +194,8 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
     stale.socket = fresh.socket;
     stale.write(&stale_path).unwrap();
 
-    with_service(&deployment, &["fixturerestored", "fixtureb"], || {
+    let apps = ["fixturerestored", "fixtureb"];
+    let (write, first_observation) = with_service(&deployment, &apps, || {
         let stale = Session::open(&stale_path).unwrap();
         let refusal = stale.read([8; 16], 7, &[0, 1]);
         assert!(matches!(refusal, Err(Error::Rejected)), "{refusal:?}");
@@ -266,6 +267,32 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         // carrying its row revision is still required for confirmation.
         assert_eq!(
             confirm_queued_fence(&write, None, restored_epoch, &observed),
+            Err(FenceConfirmationError::MissingReceipt)
+        );
+        (write, observed)
+    });
+
+    with_service(&deployment, &["fixturerestored"], || {
+        let session = Session::open(&restored).unwrap();
+        let reopened = read_queued_fixture(&session, [18; 16], &task);
+        assert_eq!(reopened, first_observation);
+        let attempt = i64::try_from(reopened.last_attempt.get()).unwrap();
+        session
+            .update(
+                [19; 16],
+                task.task.get(),
+                reopened.row_revision.get(),
+                &[ScalarRef::Text("queued"), ScalarRef::Integer(attempt)],
+            )
+            .unwrap();
+        let later = read_queued_fixture(&session, [20; 16], &task);
+        assert_eq!(later.last_attempt, first_observation.last_attempt);
+        assert!(later.row_revision > first_observation.row_revision);
+
+        // An identical queued value at a newer revision cannot prove which
+        // request wrote it. A client response only supplies commit generation.
+        assert_eq!(
+            confirm_queued_fence(&write, None, restored_epoch, &later),
             Err(FenceConfirmationError::MissingReceipt)
         );
     });

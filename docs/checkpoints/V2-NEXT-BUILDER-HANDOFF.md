@@ -113,3 +113,12 @@ stale plan. A live commit generation and a later read still leave
 confirmation at `MissingReceipt`. The next gate is verified exact mutation
 receipt evidence for the written row revision before reconsidering task
 admission.
+
+## Build 6P update
+
+[Build 6P](../build-log/BUILD-006P.md) verified queue fence persistence across
+a second live service restart and demonstrated a same-value rewrite with
+a newer revision. The pinned ordinary client lacks a separate authenticated
+mutation receipt with the written row revision. Keep confirmation gated
+until that evidence is available. Provider launch authority and the real
+Terminal V4 composition remain separate qualification gates.
