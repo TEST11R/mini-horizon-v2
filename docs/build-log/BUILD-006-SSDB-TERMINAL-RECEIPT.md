@@ -23,3 +23,15 @@ durability, launch isolation, or Terminal V4 enrollment follows.
 Next run the opt-in case on an authorized disposable socket-capable
 host with exact source. A separate strict-provider run requires the
 unchanged isolation preflight.
+
+## Fresh core reproducibility
+
+On srv22075, `sh ci/check-reproducible.sh` exited zero with Rust 1.85.0.
+Two fresh, offline, locked normal core release builds at different
+path depths were compared byte for byte. Both build paths matched:
+
+- Core library: `657593a1058ff5f51ccd1fa4a13a30d2e35270f606352766c01099b46c8bd1e9`.
+- Lab example: `378591ffb2142a242f1f167cb4bbacfcc718eea07d5ef348b54c3e066ac370ba`.
+
+This is core reproducibility for 072120d, not execution of the SSDB
+fixture or qualification of an installer or provider.

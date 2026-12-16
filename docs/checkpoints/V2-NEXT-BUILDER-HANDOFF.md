@@ -5,6 +5,16 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: fresh core reproduction passed
+
+On srv22075, two fresh Rust 1.85.0 locked offline builds of the
+`072120d` core from different directory depths produced byte-identical
+library and lab executable artifacts. The
+[build log](../build-log/BUILD-006-SSDB-TERMINAL-RECEIPT.md#fresh-core-reproducibility)
+records both matching hashes. No provider or database was launched.
+This does not change the separate compile-only SSDB fixture result
+or the pending real Terminal enrollment and Ship grant.
+
 ## Latest: exact SSDB receipt lab compiled, live run pending
 
 [Canonical SSDB receipt fixture](../build-log/BUILD-006-SSDB-TERMINAL-RECEIPT.md)
