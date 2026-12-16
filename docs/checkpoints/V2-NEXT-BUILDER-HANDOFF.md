@@ -67,3 +67,14 @@ while setting up loopback. Use the disposable local Linux environment,
 where both separate probes passed, to develop and verify the combined
 strict launch and peer-binding path. Retain the srv22075 failure until
 that host passes the unchanged check.
+
+## Build 5L update
+
+[Build 5L](../build-log/BUILD-005L.md) passed the new combined Linux lab probe
+locally. One inert Bubblewrap child checked isolation and completed the
+kernel-authenticated health exchange over its sole mounted socket. Run
+`sh ci/check-provider-isolated-peer.sh` alongside the two existing probes.
+The next provider gate binds a verified quarantine installation to the
+launched child's lifetime through the package supervisor. Keep the srv22075
+strict-probe failure open and continue native SSDB recovery adapter work
+independently.

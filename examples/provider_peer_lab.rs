@@ -25,7 +25,7 @@ mod linux {
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
     const FIXTURE_SOCKET: &str = "MH_V2_TEST_ONLY_HEALTH_SOCKET";
@@ -62,6 +62,49 @@ mod linux {
             .unwrap();
     }
 
+    fn isolated_fixture(socket: &std::path::Path) -> (ChildGuard, NonZeroU32) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        assert_eq!(args.len(), 2, "expected fixture and marker paths");
+        // Bubblewrap writes launch metadata to fd 3; stdout and stderr
+        // from the confined fixture cannot contribute to that pipe.
+        let child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(
+                r#"exec /usr/bin/prlimit --as=134217728 --cpu=2 --fsize=1048576 --nofile=32 --core=0 -- \
+                /usr/bin/bwrap --unshare-all --unshare-user --disable-userns \
+                --die-with-parent --new-session --clearenv --cap-drop ALL --as-pid-1 \
+                --size 1048576 --tmpfs / --ro-bind "$1" /provider --ro-bind "$2" /health \
+                --chdir / --info-fd 3 -- /provider "$3" 3>&1 1>&2"#,
+            )
+            .arg("provider-peer-lab")
+            .arg(&args[0])
+            .arg(socket)
+            .arg(&args[1])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child = ChildGuard(child);
+        let mut status = String::new();
+        child
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .take(4096)
+            .read_to_string(&mut status)
+            .unwrap();
+        let mut ids = status.lines().filter_map(|line| {
+            line.trim()
+                .strip_prefix("\"child-pid\": ")
+                .and_then(|field| field.trim_end_matches(',').parse::<NonZeroU32>().ok())
+        });
+        let pid = ids.next().expect("Bubblewrap did not identify a child");
+        assert!(ids.next().is_none(), "ambiguous Bubblewrap child PID");
+        (child, pid)
+    }
+
     pub fn run() {
         if std::env::args().nth(1).as_deref() == Some("--local-fixture-child") {
             peer_fixture_child();
@@ -91,18 +134,19 @@ mod linux {
         };
         listener.set_nonblocking(true).unwrap();
 
-        let child = Command::new(std::env::current_exe().unwrap())
-            .arg("--local-fixture-child")
-            .env_clear()
-            .env(FIXTURE_SOCKET, &socket)
-            .spawn()
-            .unwrap();
-        let mut child = ChildGuard(child);
-        let expected = ExpectedPeer {
-            pid: NonZeroU32::new(child.0.id()).unwrap(),
-            uid,
-            gid,
+        let (mut child, pid) = if std::env::args().nth(1).as_deref() == Some("--isolated-fixture") {
+            isolated_fixture(&socket)
+        } else {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .arg("--local-fixture-child")
+                .env_clear()
+                .env(FIXTURE_SOCKET, &socket)
+                .spawn()
+                .unwrap();
+            let pid = NonZeroU32::new(child.id()).unwrap();
+            (ChildGuard(child), pid)
         };
+        let expected = ExpectedPeer { pid, uid, gid };
         let deadline = Instant::now() + Duration::from_secs(2);
         let socket = loop {
             match listener.accept() {
