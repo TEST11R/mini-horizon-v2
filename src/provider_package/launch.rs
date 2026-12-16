@@ -63,7 +63,11 @@ pub trait LaunchAudit {
 pub enum LaunchError {
     Stage(StagingError),
     Authority(LaunchRefusal),
-    AuthorityChanged,
+    /// A durable intent was acknowledged, but no image was handed off.
+    RefusedAfterIntent {
+        intent: NonZeroU128,
+        reason: PostIntentRefusal,
+    },
     Audit(LaunchAuditFailure),
     Custody(io::Error),
     /// The backend was not called. An already acknowledged audit intent is
@@ -71,6 +75,24 @@ pub enum LaunchError {
     Deadline {
         intent: Option<NonZeroU128>,
     },
+}
+
+#[derive(Debug)]
+pub enum PostIntentRefusal {
+    Stage(StagingError),
+    Authority(LaunchRefusal),
+    AuthorityChanged,
+}
+
+impl LaunchError {
+    /// The exact acknowledged record, not evidence of successful launch.
+    pub fn acknowledged_intent(&self) -> Option<NonZeroU128> {
+        match self {
+            Self::RefusedAfterIntent { intent, .. } => Some(*intent),
+            Self::Deadline { intent } => *intent,
+            _ => None,
+        }
+    }
 }
 
 fn check_deadline(
@@ -130,13 +152,22 @@ fn with_handoff_clock<T>(
     let verified = package
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
-        .map_err(LaunchError::Stage)?;
+        .map_err(|error| LaunchError::RefusedAfterIntent {
+            intent,
+            reason: PostIntentRefusal::Stage(error),
+        })?;
     check_deadline(scope, Some(intent), now())?;
     let current = authority
         .approve_launch(scope, verified.manifest())
-        .map_err(LaunchError::Authority)?;
+        .map_err(|error| LaunchError::RefusedAfterIntent {
+            intent,
+            reason: PostIntentRefusal::Authority(error),
+        })?;
     if approval != current {
-        return Err(LaunchError::AuthorityChanged);
+        return Err(LaunchError::RefusedAfterIntent {
+            intent,
+            reason: PostIntentRefusal::AuthorityChanged,
+        });
     }
     check_deadline(scope, Some(intent), now())?;
     Ok(use_image(image, current, intent, scope.deadline))
@@ -156,16 +187,23 @@ mod tests {
     use std::num::{NonZeroU32, NonZeroUsize};
     use std::time::Duration;
 
-    struct Trust([u8; 32]);
+    struct Trust([u8; 32], Cell<bool>);
     impl PublisherTrust for Trust {
         fn public_key(&self, _: &PackageManifest) -> Option<[u8; 32]> {
-            Some(self.0)
+            self.1.get().then_some(self.0)
         }
+    }
+    #[derive(Clone, Copy)]
+    enum Recheck {
+        Stable,
+        Denied,
+        Changed,
     }
 
     struct Authority<'a> {
         calls: Cell<u32>,
         delay_on: u32,
+        recheck: Recheck,
         clock: &'a Cell<Instant>,
     }
     impl LaunchAuthority for Authority<'_> {
@@ -179,9 +217,17 @@ mod tests {
             if n == self.delay_on {
                 self.clock.set(scope.deadline);
             }
+            if n == 2 && matches!(self.recheck, Recheck::Denied) {
+                return Err(LaunchRefusal::Denied);
+            }
+            let revision = if n == 2 && matches!(self.recheck, Recheck::Changed) {
+                NonZeroU64::new(2).unwrap()
+            } else {
+                NonZeroU64::MIN
+            };
             Ok(LaunchApproval {
                 installation: InstallationId::new("fixture.installation").unwrap(),
-                revision: NonZeroU64::MIN,
+                revision,
             })
         }
     }
@@ -189,6 +235,7 @@ mod tests {
     struct Audit<'a> {
         called: Cell<bool>,
         delayed: bool,
+        withdraw: Option<&'a Cell<bool>>,
         clock: &'a Cell<Instant>,
     }
     impl LaunchAudit for Audit<'_> {
@@ -202,19 +249,22 @@ mod tests {
             if self.delayed {
                 self.clock.set(scope.deadline);
             }
+            if let Some(active) = self.withdraw {
+                active.set(false);
+            }
             Ok(NonZeroU128::MIN)
         }
     }
 
     #[test]
-    fn expired_launch_keeps_acknowledged_intent_without_handing_off_image() {
+    fn post_intent_refusals_keep_the_receipt_without_handing_off_image() {
         let core = Version {
             major: NonZeroU32::MIN,
             minor: 0,
             patch: 0,
         };
         let signing = SigningKey::from_bytes(&[7; 32]);
-        let trust = Trust(signing.verifying_key().to_bytes());
+        let trust = Trust(signing.verifying_key().to_bytes(), Cell::new(true));
         let artifact = b"inert handoff fixture";
         let manifest = PackageManifest {
             format: 1,
@@ -256,11 +306,13 @@ mod tests {
             let authority = Authority {
                 calls: Cell::new(0),
                 delay_on,
+                recheck: Recheck::Stable,
                 clock: &clock,
             };
             let audit = Audit {
                 called: Cell::new(false),
                 delayed,
+                withdraw: None,
                 clock: &clock,
             };
             let scope = LaunchScope {
@@ -280,6 +332,69 @@ mod tests {
             assert!(matches!(result, Err(LaunchError::Deadline { intent }) if intent == expected));
             assert_eq!(authority.calls.get(), calls);
             assert_eq!(audit.called.get(), expected.is_some());
+        }
+
+        for (withdraw, recheck) in [
+            (true, Recheck::Stable),
+            (false, Recheck::Denied),
+            (false, Recheck::Changed),
+        ] {
+            trust.1.set(true);
+            let clock = Cell::new(started);
+            let authority = Authority {
+                calls: Cell::new(0),
+                delay_on: 0,
+                recheck,
+                clock: &clock,
+            };
+            let audit = Audit {
+                called: Cell::new(false),
+                delayed: false,
+                withdraw: withdraw.then_some(&trust.1),
+                clock: &clock,
+            };
+            let scope = LaunchScope {
+                tenant: &tenant,
+                host: &host,
+                installation: &stage,
+                deadline,
+            };
+            let error = with_handoff_clock(
+                &package,
+                &scope,
+                Some(&authority),
+                Some(&audit),
+                |_, _, _, _| panic!("refused handoff reached the backend"),
+                || clock.get(),
+            )
+            .unwrap_err();
+            assert_eq!(error.acknowledged_intent(), Some(NonZeroU128::MIN));
+            assert!(audit.called.get());
+            assert!(matches!(
+                (withdraw, recheck, error),
+                (
+                    true,
+                    Recheck::Stable,
+                    LaunchError::RefusedAfterIntent {
+                        reason: PostIntentRefusal::Stage(_),
+                        ..
+                    }
+                ) | (
+                    false,
+                    Recheck::Denied,
+                    LaunchError::RefusedAfterIntent {
+                        reason: PostIntentRefusal::Authority(LaunchRefusal::Denied),
+                        ..
+                    }
+                ) | (
+                    false,
+                    Recheck::Changed,
+                    LaunchError::RefusedAfterIntent {
+                        reason: PostIntentRefusal::AuthorityChanged,
+                        ..
+                    }
+                )
+            ));
         }
     }
 }

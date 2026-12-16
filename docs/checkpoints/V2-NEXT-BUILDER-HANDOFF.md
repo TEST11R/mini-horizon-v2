@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a refused provider handoff preserves its recorded intent
+
+[Build 5 handoff audit](../build-log/BUILD-005-ACKNOWLEDGED-INTENT-REFUSALS.md)
+passed 68 core tests, formatting, strict Clippy and offline release
+on srv22075. After the sink acknowledges a launch intent, a publisher
+trust withdrawal, authority refusal, changed approval or deadline
+cannot hide the recorded ID. No refusal invokes the image backend.
+The ID is for reconciliation, not proof of a launch or a retry grant.
+No provider process or new isolation policy was exercised.
+
+Separately, all 18 pinned Terminal composition tests passed on
+srv22075 for the immediately preceding core `0230f5c7e59bffa0077bcf5cb0c7622f7dc95e61`. No
+live Terminal access was exercised.
+
 ## Latest: reclaim expired native snapshot bytes under quota pressure
 
 [Build 4 byte-pressure cleanup](../build-log/BUILD-004-EXPIRED-SNAPSHOT-BYTE-PRESSURE.md)

@@ -26,7 +26,7 @@ mod linux {
     };
     use mini_horizon_v2::provider_package::launch::{
         LaunchApproval, LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError,
-        LaunchRefusal, LaunchScope, with_authorized_image,
+        LaunchRefusal, LaunchScope, PostIntentRefusal, with_authorized_image,
     };
     use mini_horizon_v2::provider_package::supervised_health::{
         PackageContext, ProbeSupervisor, SupervisionError,
@@ -268,7 +268,7 @@ mod linux {
                 Some(&audit),
                 |_, _, _, _| panic!("changed approval handed off")
             ),
-            Err(LaunchError::AuthorityChanged)
+            Err(LaunchError::RefusedAfterIntent { intent, reason: PostIntentRefusal::AuthorityChanged }) if intent.get() == 1
         ));
         assert_eq!(audit.submitted.get(), 1);
         assert!(matches!(
@@ -305,7 +305,7 @@ mod linux {
                 Some(&audit),
                 |_, _, _, _| { panic!("substituted installation handed off") },
             ),
-            Err(LaunchError::AuthorityChanged)
+            Err(LaunchError::RefusedAfterIntent { intent, reason: PostIntentRefusal::AuthorityChanged }) if intent.get() == 2
         ));
         assert_eq!(audit.submitted.get(), 2);
         authority.substitute_installation = false;
