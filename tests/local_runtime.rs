@@ -1140,3 +1140,277 @@ fn resource_bootstrap_is_all_or_nothing_and_freshly_revalidated() {
     }
     assert!(prepared.take(&capability, &read).is_none());
 }
+
+#[test]
+fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
+    use mini_horizon_v2::bindings::ResourceScope;
+    use mini_horizon_v2::contracts::AppResourceId;
+    use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
+    use mini_horizon_v2::tasks::SnapshotRead;
+
+    struct SnapshotAuthority {
+        verifier: FixtureAuthority,
+        expected: ResourceScope,
+    }
+    impl AppVerifier for SnapshotAuthority {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            self.verifier.verify(evidence, manifest)
+        }
+    }
+    impl OperationAuthority for SnapshotAuthority {
+        fn grant_revision(&self, _: &Scope) -> Result<NonZeroU64, BindingError> {
+            Err(BindingError::Denied)
+        }
+        fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            if self.verifier.enabled.get()
+                && scope.tenant.as_str() == "fixture.tenant"
+                && scope.client.as_str() == "fixture.one"
+                && scope.operation.as_str() == "read-slice"
+                && scope.resource.as_ref() == Some(&self.expected)
+            {
+                Ok(NonZeroU64::MIN)
+            } else {
+                Err(BindingError::Denied)
+            }
+        }
+    }
+
+    let exact = ResourceScope {
+        id: AppResourceId::new("fixture.snapshot-one").unwrap(),
+        generation: NonZeroU64::MIN,
+    };
+    let auth = SnapshotAuthority {
+        verifier: FixtureAuthority::enabled(),
+        expected: exact.clone(),
+    };
+    let neighbor = ResourceScope {
+        id: AppResourceId::new("fixture.snapshot-two").unwrap(),
+        ..exact.clone()
+    };
+    let mut runtime = LocalRuntime::with_native_host(
+        &auth,
+        &auth,
+        NativeHost::new(
+            HostCapacity {
+                parallelism: Some(NonZeroUsize::MIN),
+                memory_bytes: Some(1024),
+                storage_bytes: None,
+            },
+            NonZeroUsize::MIN,
+        ),
+        NonZeroUsize::new(8).unwrap(),
+    );
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
+    let operation = OperationId::new("read-slice").unwrap();
+    let supports = SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap();
+    let (catalogue, bindings) = runtime.configure();
+    catalogue
+        .register_capability(
+            &tenant,
+            CapabilityDescriptor {
+                id: capability.clone(),
+                contract_version: version(),
+                dependencies: Default::default(),
+            },
+        )
+        .unwrap();
+    catalogue
+        .register_provider(
+            &tenant,
+            ProviderDescriptor {
+                id: provider.clone(),
+                implementation_version: version(),
+                capability: capability.clone(),
+                supports,
+            },
+        )
+        .unwrap();
+    bindings
+        .register(&tenant, &provider, [operation.clone()].into())
+        .unwrap();
+    bindings
+        .observe(&tenant, &provider, NonZeroU64::MIN, true, true)
+        .unwrap();
+    bindings
+        .transition(&tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
+        .unwrap();
+    bindings
+        .require_resource(&tenant, &capability, &operation)
+        .unwrap();
+
+    let make_manifest = |id| {
+        let mut m = manifest(id);
+        m.requirements = vec![Requirement {
+            capability: capability.clone(),
+            versions: supports,
+            required: true,
+            operations: [operation.clone()].into(),
+        }];
+        m
+    };
+    let one = make_manifest("fixture.one");
+    let two = make_manifest("fixture.two");
+    runtime.register_client(b"app-one", one.clone()).unwrap();
+    runtime.register_client(b"app-two", two.clone()).unwrap();
+
+    let binding = |runtime: &mut LocalRuntime<'_>| {
+        runtime
+            .client(&one, b"app-one")
+            .unwrap()
+            .bind_resource(
+                BindRequest {
+                    capability: &capability,
+                    operation: &operation,
+                },
+                exact.clone(),
+            )
+            .unwrap()
+    };
+    let read = SnapshotRead {
+        offset: 7,
+        length: NonZeroUsize::new(6).unwrap(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let bytes = b"header-abcdef-tail";
+    let mut request = NativeSnapshotSubmission {
+        resource: &neighbor,
+        binding: binding(&mut runtime),
+        idempotency: NonZeroU64::MIN,
+        read,
+        snapshot: bytes,
+        deadline,
+    };
+    assert!(matches!(
+        runtime.submit_native_snapshot(&one, b"app-one", request),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+    request = NativeSnapshotSubmission {
+        resource: &exact,
+        binding: binding(&mut runtime),
+        idempotency: NonZeroU64::MIN,
+        read: SnapshotRead {
+            offset: usize::MAX,
+            ..read
+        },
+        snapshot: bytes,
+        deadline,
+    };
+    assert!(matches!(
+        runtime.submit_native_snapshot(&one, b"app-one", request),
+        Err(TaskError::Unsupported)
+    ));
+    let oversized = [0_u8; 1025];
+    request = NativeSnapshotSubmission {
+        resource: &exact,
+        binding: binding(&mut runtime),
+        idempotency: NonZeroU64::MIN,
+        read: SnapshotRead {
+            offset: 0,
+            length: NonZeroUsize::new(oversized.len()).unwrap(),
+        },
+        snapshot: &oversized,
+        deadline,
+    };
+    assert!(matches!(
+        runtime.submit_native_snapshot(&one, b"app-one", request),
+        Err(TaskError::Full)
+    ));
+
+    let admitted = binding(&mut runtime);
+    let ticket = runtime
+        .submit_native_snapshot(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: admitted,
+                idempotency: NonZeroU64::MIN,
+                read,
+                snapshot: bytes,
+                deadline,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .client(&one, b"app-one")
+            .unwrap()
+            .read_snapshot_result(&exact, &ticket),
+        Ok(None)
+    );
+    assert_eq!(
+        runtime
+            .client(&two, b"app-two")
+            .unwrap()
+            .read_snapshot_result(&exact, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&one, b"app-one", &exact, &ticket)
+        .unwrap()
+    else {
+        panic!("the admitted scoped read did not start");
+    };
+    assert_eq!(runtime.native_usage().memory_reserved_bytes, 6);
+    assert_eq!(
+        runtime.finish_native_for_resource(&one, b"app-one", &exact, &attempt),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(runtime.native_usage().memory_reserved_bytes, 0);
+
+    let repeated = binding(&mut runtime);
+    let prior = runtime
+        .submit_native_snapshot(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: repeated,
+                idempotency: NonZeroU64::MIN,
+                read,
+                snapshot: bytes,
+                deadline,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        runtime.start_native_for_resource(&one, b"app-one", &exact, &prior),
+        Ok(Start::Unchanged(TaskState::Completed))
+    ));
+    let altered = binding(&mut runtime);
+    assert!(matches!(
+        runtime.submit_native_snapshot(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: altered,
+                idempotency: NonZeroU64::MIN,
+                read,
+                snapshot: b"header-changed",
+                deadline,
+            }
+        ),
+        Err(TaskError::Conflict)
+    ));
+    let mut owner = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(
+        owner
+            .read_snapshot_result(&exact, &ticket)
+            .unwrap()
+            .unwrap()
+            .as_ref(),
+        b"abcdef"
+    );
+    auth.verifier.enabled.set(false);
+    assert_eq!(
+        owner.read_snapshot_result(&exact, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+}

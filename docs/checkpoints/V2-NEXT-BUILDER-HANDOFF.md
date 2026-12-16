@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: scoped native byte results
+
+[Build 4 snapshot reads](../build-log/BUILD-004-NATIVE-SNAPSHOT-READ.md)
+passed 67 core tests, formatting, strict Clippy and locked release on
+srv22075. The built-in native queue can now return a bounded slice
+of an immutable snapshot already supplied by trusted embedding,
+only for the exact authorized app and resource. It opens no path
+or socket. Scope, memory reservation, current grant, completion and
+deadline all gate delivery. Repeating identical scoped input is
+idempotent; changed bytes are not the same request.
+
+Use `/mnt/arcum-lab/mini-horizon-v2/dot-build-native-snapshot-read`.
+Next use this byte-result path in the pinned Terminal-shaped lab
+or integrate the actual product only if its canonical authority
+and trusted snapshot producer are available. Do not expose path
+reads, launch a provider or enable the production selector from this
+evidence. The release comparison recorded below belongs to 4564455.
+
 ## Latest: two-app native reclamation integration passed
 
 [Build 4 two-app native capacity test](../build-log/BUILD-004-NATIVE-RECLAIM-INTEGRATION.md)

@@ -6,7 +6,7 @@ use crate::bindings::{
 };
 use crate::bootstrap::{ApplicationClients, VerifiedApp};
 use crate::contracts::{ClientId, TenantId};
-use crate::native_host::{HostUsage, NativeHost, Reservation, ReservationError};
+use crate::native_host::{HostUsage, NativeHost, Reservation, ReservationError, ResourceRequest};
 use crate::registry::Catalogues;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const PER_CLIENT_LIMIT: usize = 32;
 const PER_TENANT_LIMIT: usize = 64;
 const MAX_LIFETIME: Duration = Duration::from_secs(60);
+const MAX_SNAPSHOT_SLICE: usize = 64 * 1024;
+const MAX_BUFFERED_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Access<'a> {
     pub bindings: &'a BindingManager,
@@ -123,9 +125,40 @@ pub struct CheckedAdd {
     pub right: u64,
 }
 
+/// A window in an immutable snapshot already captured by the trusted
+/// embedding. The queue never opens a path, socket or provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotRead {
+    pub offset: usize,
+    pub length: NonZeroUsize,
+}
+
+#[derive(Eq, PartialEq)]
+enum TaskWork {
+    Add(CheckedAdd),
+    Snapshot { offset: usize, bytes: Arc<[u8]> },
+}
+
+impl TaskWork {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Add(_) => 0,
+            Self::Snapshot { bytes, .. } => bytes.len(),
+        }
+    }
+
+    fn resources(&self) -> ResourceRequest {
+        ResourceRequest {
+            cpu: NonZeroUsize::MIN,
+            memory_bytes: self.retained_bytes() as u64,
+            storage_bytes: 0,
+        }
+    }
+}
+
 struct Task {
     binding: Binding,
-    input: CheckedAdd,
+    input: TaskWork,
     deadline: Instant,
     state: TaskState,
     result: Option<u64>,
@@ -190,10 +223,52 @@ impl NativeQueue {
         deadline: Instant,
     ) -> Result<Ticket, TaskError> {
         access.check(&binding)?;
+        self.submit_work(access, binding, idempotency, TaskWork::Add(input), deadline)
+    }
+
+    pub(crate) fn submit_snapshot(
+        &mut self,
+        access: &Access<'_>,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        read: SnapshotRead,
+        snapshot: &[u8],
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
+        access.check(&binding)?;
+        if access.resource.is_none() || read.length.get() > MAX_SNAPSHOT_SLICE {
+            return Err(TaskError::Unsupported);
+        }
+        let end = read
+            .offset
+            .checked_add(read.length.get())
+            .ok_or(TaskError::Unsupported)?;
+        let slice = snapshot
+            .get(read.offset..end)
+            .ok_or(TaskError::Unsupported)?;
+        let input = TaskWork::Snapshot {
+            offset: read.offset,
+            bytes: Arc::from(slice),
+        };
+        self.submit_work(access, binding, idempotency, input, deadline)
+    }
+
+    fn submit_work(
+        &mut self,
+        access: &Access<'_>,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        input: TaskWork,
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
         let scope = binding.scope();
+        let (capability, operation) = match &input {
+            TaskWork::Add(_) => ("arcum.host.arithmetic", "checked-add"),
+            TaskWork::Snapshot { .. } => ("arcum.host.snapshot", "read-slice"),
+        };
         if scope.provider.as_str() != "arcum.host.native"
-            || scope.capability.as_str() != "arcum.host.arithmetic"
-            || scope.operation.as_str() != "checked-add"
+            || scope.capability.as_str() != capability
+            || scope.operation.as_str() != operation
             || scope.contract.major.get() != 1
             || scope.contract.minor != 0
         {
@@ -241,6 +316,26 @@ impl NativeQueue {
                 >= PER_CLIENT_LIMIT
         {
             return Err(TaskError::Full);
+        }
+        let bytes = input.retained_bytes();
+        if bytes != 0 {
+            let budget = self
+                .host
+                .capacity()
+                .memory_bytes
+                .ok_or(TaskError::Native(ReservationError::UnknownCapacity))?
+                .min(MAX_BUFFERED_SNAPSHOT_BYTES as u64);
+            let retained: usize = self
+                .tasks
+                .values()
+                .map(|task| task.input.retained_bytes())
+                .sum();
+            if retained
+                .checked_add(bytes)
+                .is_none_or(|requested| requested as u64 > budget)
+            {
+                return Err(TaskError::Full);
+            }
         }
         let id = self.next.checked_add(1).ok_or(TaskError::Full)?;
         self.ids.insert(key, id);
@@ -293,6 +388,22 @@ impl NativeQueue {
             state: task.state,
             result: task.result,
         })
+    }
+
+    pub(crate) fn snapshot_bytes(
+        &self,
+        access: &Access<'_>,
+        ticket: &Ticket,
+    ) -> Result<Option<Arc<[u8]>>, TaskError> {
+        self.verify_ticket(access, ticket)?;
+        let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
+        let TaskWork::Snapshot { bytes, .. } = &task.input else {
+            return Err(TaskError::Unsupported);
+        };
+        if !retained(task.deadline, Instant::now()) {
+            return Err(TaskError::Deadline);
+        }
+        Ok((task.state == TaskState::Completed).then(|| Arc::clone(bytes)))
     }
 
     pub fn progress(
@@ -420,7 +531,8 @@ impl NativeQueue {
             task.finish(TaskState::Expired, None);
             return Ok(Start::Unchanged(task.state));
         }
-        let reservation = match self.host.reserve(NonZeroUsize::MIN, deadline, now) {
+        let resources = task.input.resources();
+        let reservation = match self.host.reserve_resources(resources, deadline, now) {
             Err(ReservationError::Saturated) => {
                 // Reclaim only native bookkeeping for expired built-in
                 // attempts. Do not delete idempotency tombstones, affect an
@@ -429,7 +541,7 @@ impl NativeQueue {
                 self.verify_ticket(access, ticket)?;
                 match self
                     .host
-                    .reserve(NonZeroUsize::MIN, deadline, Instant::now())
+                    .reserve_resources(resources, deadline, Instant::now())
                 {
                     Err(ReservationError::Deadline) => {
                         let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
@@ -464,7 +576,7 @@ impl NativeQueue {
     }
 
     /// Complete only the exact live attempt with fresh scoped authorization.
-    /// Only this built-in, bounded arithmetic is performed here.
+    /// Built-ins are bounded and have no external side effects here.
     pub fn finish_attempt(
         &mut self,
         access: &Access<'_>,
@@ -497,11 +609,12 @@ impl NativeQueue {
             }
             Err(error) => return Err(TaskError::Native(error)),
         }
-        let result = task.input.left.checked_add(task.input.right);
-        let outcome = if result.is_some() {
-            TaskState::Completed
-        } else {
-            TaskState::Failed
+        let (outcome, result) = match &task.input {
+            TaskWork::Add(input) => match input.left.checked_add(input.right) {
+                Some(value) => (TaskState::Completed, Some(value)),
+                None => (TaskState::Failed, None),
+            },
+            TaskWork::Snapshot { .. } => (TaskState::Completed, None),
         };
         task.finish(outcome, result);
         Ok(task.state)

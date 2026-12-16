@@ -14,12 +14,24 @@ use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
-    Access, CheckedAdd, NativeCleanup, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent,
-    TaskProgress, TaskSnapshot, TaskState, Ticket,
+    Access, CheckedAdd, NativeCleanup, NativeQueue, SnapshotRead, Start, TaskAttempt, TaskError,
+    TaskEvent, TaskProgress, TaskSnapshot, TaskState, Ticket,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
+use std::sync::Arc;
 use std::time::Instant;
+
+/// Trusted host input only. The embedding supplies a snapshot it already
+/// obtained lawfully for this exact app resource; no path is resolved here.
+pub struct NativeSnapshotSubmission<'a> {
+    pub resource: &'a ResourceScope,
+    pub binding: Binding,
+    pub idempotency: NonZeroU64,
+    pub read: SnapshotRead,
+    pub snapshot: &'a [u8],
+    pub deadline: Instant,
+}
 
 pub struct LocalRuntime<'trust> {
     catalogues: Catalogues,
@@ -216,6 +228,26 @@ impl<'trust> LocalRuntime<'trust> {
         Ok(ClientTransition {
             revision,
             native_cleanup: self.tasks.drain_client(&app, expected_revision),
+        })
+    }
+
+    /// Trusted host ingestion; applications cannot inject bytes through the
+    /// app-facing LocalClient. The normal binding, quota and deadline apply.
+    pub fn submit_native_snapshot(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        input: NativeSnapshotSubmission<'_>,
+    ) -> Result<Ticket, TaskError> {
+        self.with_task_access(manifest, evidence, Some(input.resource), |queue, access| {
+            queue.submit_snapshot(
+                access,
+                input.binding,
+                input.idempotency,
+                input.read,
+                input.snapshot,
+                input.deadline,
+            )
         })
     }
 
@@ -526,6 +558,20 @@ impl LocalClient<'_, '_, '_> {
             self.evidence,
             Some(resource),
             |queue, access| queue.submit(access, binding, idempotency, input, deadline),
+        )
+    }
+
+    /// Obtain only a finished scoped read through fresh app and grant checks.
+    pub fn read_snapshot_result(
+        &mut self,
+        resource: &ResourceScope,
+        ticket: &Ticket,
+    ) -> Result<Option<Arc<[u8]>>, TaskError> {
+        self.runtime.with_task_access(
+            self.manifest,
+            self.evidence,
+            Some(resource),
+            |queue, access| queue.snapshot_bytes(access, ticket),
         )
     }
 
