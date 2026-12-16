@@ -15,3 +15,5 @@ Rust 1.85.0, `sh -x ci/check.sh`: format, Clippy with warnings denied,
 required gap, verifies valid binding coverage, keeps the optional gap separate,
 and rejects duplicate/revoked handles. No real server, authority, or Terminal
 pilot was exercised.
+
+Published: `32f5d996214f5028168c43fe605cc40542d413bb`.

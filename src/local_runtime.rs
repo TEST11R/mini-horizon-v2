@@ -1,0 +1,208 @@
+//! Ordinary in-process assembly for the native host and application catalogue.
+//! There is no default authority implementation, socket, or remote fallback.
+//! The embedding must keep catalogue control private from applications.
+
+use crate::bindings::{
+    AppContext, BindRequest, Binding, BindingCoverage, BindingError, BindingManager,
+    OperationAuthority,
+};
+use crate::bootstrap::{
+    AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan,
+};
+use crate::native_host::{HostCapacity, NativeHost};
+use crate::registry::Catalogues;
+use crate::tasks::{Access, CheckedAdd, NativeQueue, TaskError, TaskState, Ticket};
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::time::Instant;
+
+pub struct LocalRuntime<'trust> {
+    catalogues: Catalogues,
+    clients: ApplicationClients,
+    bindings: BindingManager,
+    tasks: NativeQueue,
+    verifier: &'trust dyn AppVerifier,
+    authority: &'trust dyn OperationAuthority,
+}
+
+pub struct LocalClient<'run, 'trust, 'app> {
+    runtime: &'run mut LocalRuntime<'trust>,
+    manifest: &'app Manifest,
+    evidence: &'app [u8],
+}
+
+impl<'trust> LocalRuntime<'trust> {
+    /// Native host resources are discovered locally, never registered as a
+    /// worker instance. A trusted embedding supplies both authority interfaces.
+    pub fn new(
+        verifier: &'trust dyn AppVerifier,
+        authority: &'trust dyn OperationAuthority,
+        cpu_ceiling: NonZeroUsize,
+        task_limit: NonZeroUsize,
+    ) -> Self {
+        Self::with_native_host(
+            verifier,
+            authority,
+            NativeHost::new(HostCapacity::detect(), cpu_ceiling),
+            task_limit,
+        )
+    }
+
+    /// For environments that supply their own measured native budgets.
+    pub fn with_native_host(
+        verifier: &'trust dyn AppVerifier,
+        authority: &'trust dyn OperationAuthority,
+        host: NativeHost,
+        task_limit: NonZeroUsize,
+    ) -> Self {
+        Self {
+            catalogues: Catalogues::default(),
+            clients: ApplicationClients::default(),
+            bindings: BindingManager::default(),
+            tasks: NativeQueue::new(host, task_limit),
+            verifier,
+            authority,
+        }
+    }
+
+    /// Trusted embedding only: never export these mutable references as an
+    /// app or provider capability.
+    pub fn configure(&mut self) -> (&mut Catalogues, &mut BindingManager) {
+        (&mut self.catalogues, &mut self.bindings)
+    }
+
+    pub fn register_client(
+        &mut self,
+        evidence: &[u8],
+        manifest: Manifest,
+    ) -> Result<ClientState, BootstrapError> {
+        self.clients.register(
+            &mut self.catalogues,
+            Some(self.verifier),
+            evidence,
+            manifest,
+        )
+    }
+
+    pub fn client<'run, 'app>(
+        &'run mut self,
+        manifest: &'app Manifest,
+        evidence: &'app [u8],
+    ) -> Result<LocalClient<'run, 'trust, 'app>, BootstrapError> {
+        self.clients
+            .current_app(&self.catalogues, Some(self.verifier), evidence, manifest)?;
+        Ok(LocalClient {
+            runtime: self,
+            manifest,
+            evidence,
+        })
+    }
+
+    pub fn retire_client(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        expected_revision: NonZeroU64,
+    ) -> Result<NonZeroU64, BootstrapError> {
+        self.clients.retire(
+            &mut self.catalogues,
+            Some(self.verifier),
+            evidence,
+            manifest,
+            expected_revision,
+        )
+    }
+
+    pub fn replace_client(
+        &mut self,
+        replacement: Manifest,
+        evidence: &[u8],
+        expected_revision: NonZeroU64,
+    ) -> Result<NonZeroU64, BootstrapError> {
+        self.clients.replace(
+            &mut self.catalogues,
+            Some(self.verifier),
+            evidence,
+            replacement,
+            expected_revision,
+        )
+    }
+}
+
+impl LocalClient<'_, '_, '_> {
+    fn context(&self) -> AppContext<'_> {
+        AppContext {
+            manifest: self.manifest,
+            evidence: self.evidence,
+            verifier: Some(self.runtime.verifier),
+        }
+    }
+
+    pub fn plan(&self) -> Result<Plan, BootstrapError> {
+        self.runtime.clients.plan(
+            &self.runtime.catalogues,
+            Some(self.runtime.verifier),
+            self.evidence,
+            self.manifest,
+        )
+    }
+
+    pub fn bind(&self, request: BindRequest<'_>) -> Result<Binding, BindingError> {
+        self.runtime.bindings.bind(
+            &self.runtime.clients,
+            &self.runtime.catalogues,
+            self.context(),
+            request,
+            Some(self.runtime.authority),
+        )
+    }
+
+    pub fn coverage(&self, bindings: &[&Binding]) -> Result<BindingCoverage, BindingError> {
+        self.runtime.bindings.coverage(
+            &self.runtime.clients,
+            &self.runtime.catalogues,
+            self.context(),
+            bindings,
+            Some(self.runtime.authority),
+        )
+    }
+
+    // Split the trusted runtime borrows: policy stays shared while the queue
+    // is uniquely borrowed and no caller gets the raw queue instance.
+    fn with_queue<R>(&mut self, call: impl FnOnce(&mut NativeQueue, &Access<'_>) -> R) -> R {
+        let rt = &mut *self.runtime;
+        let access = Access {
+            bindings: &rt.bindings,
+            clients: &rt.clients,
+            catalogues: &rt.catalogues,
+            app: AppContext {
+                manifest: self.manifest,
+                evidence: self.evidence,
+                verifier: Some(rt.verifier),
+            },
+            authority: Some(rt.authority),
+        };
+        call(&mut rt.tasks, &access)
+    }
+
+    pub fn submit(
+        &mut self,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        input: CheckedAdd,
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
+        self.with_queue(|queue, access| queue.submit(access, binding, idempotency, input, deadline))
+    }
+
+    pub fn observe(&mut self, ticket: &Ticket) -> Result<(TaskState, Option<u64>), TaskError> {
+        self.with_queue(|queue, access| queue.observe(access, ticket))
+    }
+
+    pub fn drive(&mut self, ticket: &Ticket) -> Result<TaskState, TaskError> {
+        self.with_queue(|queue, access| queue.drive(access, ticket))
+    }
+
+    pub fn cancel(&mut self, ticket: &Ticket) -> Result<(), TaskError> {
+        self.with_queue(|queue, access| queue.cancel(access, ticket))
+    }
+}

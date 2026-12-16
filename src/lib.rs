@@ -22,6 +22,7 @@ mod tests {
 pub mod bindings;
 pub mod bootstrap;
 pub mod contracts;
+pub mod local_runtime;
 pub mod native_host;
 pub mod provider_package;
 pub mod provider_wire;
