@@ -5,6 +5,18 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed ordered witness gates V2 recovery in the file-backed lab
+
+[Build 6 V2 signed witness](../build-log/BUILD-006-SIGNED-V2-WITNESS.md)
+passed all three selected tests on disposable Cloud. The V2 fixture
+uses actual pinned SSDB signed intake, typed membership, scoped custody
+and native storage. A signed body cannot be swapped; a nonmember
+cannot append or read the witness. An authorized fresh read of the
+exact marker and the fixture's separate closure allow one guarded
+native terminal write. Revoking both memberships blocks subsequent
+append/replay and witness reads. No enrolled protocol, production
+custody, live external callback or deployment was exercised.
+
 ## Latest: verified the pinned signed local SSDB ordered route
 
 [Build 6 signed local check](../build-log/BUILD-006-SIGNED-LOCAL-ORDERED-APPEND.md)
