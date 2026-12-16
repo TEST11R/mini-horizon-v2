@@ -168,6 +168,51 @@ fn quarantine_is_bounded_immutable_and_checks_current_trust() {
 }
 
 #[test]
+fn quarantine_restage_and_separate_quarantine_never_share_stage_handles() {
+    use mini_horizon_v2::provider_package::{Quarantine, StagingError};
+    use std::num::NonZeroUsize;
+
+    let (signing, trust, manifest) = fixture();
+    let signature = signing.sign(&manifest.signing_bytes().unwrap()).to_bytes();
+    let admit = || verify(manifest.clone(), &signature, ARTIFACT, v(0), &trust).unwrap();
+    let quarantine = || {
+        Quarantine::new(
+            NonZeroUsize::new(ARTIFACT.len()).unwrap(),
+            NonZeroUsize::MIN,
+        )
+    };
+    let mut first = quarantine();
+    let mut other = quarantine();
+
+    let old = first.stage(admit()).unwrap();
+    let foreign = other.stage(admit()).unwrap();
+    assert_ne!(old, foreign);
+    assert!(matches!(
+        first.reverify(&foreign, v(0), &trust),
+        Err(StagingError::Stale)
+    ));
+    assert_eq!(first.remove(&foreign), Err(StagingError::Stale));
+
+    assert_eq!(first.remove(&old), Ok(()));
+    let replaced = first.stage(admit()).unwrap();
+    assert_ne!(old, replaced);
+    assert_eq!(first.stage(admit()), Ok(replaced.clone()));
+    assert!(matches!(
+        first.reverify(&old, v(0), &trust),
+        Err(StagingError::Stale)
+    ));
+    assert_eq!(first.remove(&old), Err(StagingError::Stale));
+    assert_eq!(
+        first.reverify(&replaced, v(0), &trust).unwrap().artifact(),
+        ARTIFACT
+    );
+    assert_eq!(
+        other.reverify(&foreign, v(0), &trust).unwrap().artifact(),
+        ARTIFACT
+    );
+}
+
+#[test]
 fn canonical_detached_manifest_is_the_only_accepted_encoding() {
     use mini_horizon_v2::provider_package::MAX_MANIFEST_BYTES;
     let (key, trust, mut manifest) = fixture();
@@ -309,7 +354,7 @@ fn health_custody_requires_current_stage_generation_and_trust() {
     let restaged = quarantine
         .stage(verify(manifest, &signature, ARTIFACT, v(0), &trust).unwrap())
         .unwrap();
-    assert_eq!(restaged, stage);
+    assert_ne!(restaged, stage);
     let new_context = PackageContext {
         quarantine: &quarantine,
         core: v(0),
@@ -320,6 +365,23 @@ fn health_custody_requires_current_stage_generation_and_trust() {
         supervisor.attach(&new_context, ticket, local),
         Err(SupervisionError::Stale)
     ));
+    assert!(matches!(
+        supervisor.prepare(&new_context, &stage, expected),
+        Err(SupervisionError::Stage(StagingError::Stale))
+    ));
+    let current = supervisor
+        .prepare(&new_context, &restaged, expected)
+        .unwrap();
+    assert_eq!(supervisor.withdraw(&stage), Err(SupervisionError::Stale));
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    let mut channel = supervisor.attach(&new_context, current, local).unwrap();
+    assert_eq!(supervisor.withdraw(&restaged), Ok(()));
+    assert_eq!(
+        supervisor.probe(&new_context, &mut channel, Duration::from_secs(1)),
+        Err(SupervisionError::Stale)
+    );
+    peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
 #[cfg(target_os = "linux")]

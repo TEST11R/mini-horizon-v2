@@ -9,7 +9,6 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 const FORMAT: u16 = 1;
@@ -241,25 +240,40 @@ pub fn verify<'a>(
     })
 }
 
-/// Opaque staging identity; immutable package coordinates are not a grant.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct StageId {
+struct StageCoordinate {
     publisher: PublisherId,
     package: PackageId,
     version: Version,
 }
+
+/// An opaque handle for one quarantine installation, not just its name and
+/// version. Removing and restaging exact bytes does not revive this handle.
+#[derive(Clone, Debug)]
+pub struct StageId {
+    coordinate: StageCoordinate,
+    installation: Arc<()>,
+}
+
+impl PartialEq for StageId {
+    fn eq(&self, other: &Self) -> bool {
+        self.coordinate == other.coordinate && Arc::ptr_eq(&self.installation, &other.installation)
+    }
+}
+
+impl Eq for StageId {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StagingError {
     Full,
     Conflict,
     Missing,
+    Stale,
     Verification(PackageError),
 }
 
 struct Staged {
-    #[cfg(target_os = "linux")]
-    identity: Arc<()>,
+    installation: Arc<()>,
     manifest: PackageManifest,
     artifact: Box<[u8]>,
     signature: [u8; 64],
@@ -268,7 +282,7 @@ struct Staged {
 /// A bounded in-memory quarantine, not a package installer. No paths are
 /// accepted, no file is extracted, and nothing can be enabled or invoked.
 pub struct Quarantine {
-    packages: BTreeMap<StageId, Staged>,
+    packages: BTreeMap<StageCoordinate, Staged>,
     used: usize,
     max_bytes: usize,
     max_packages: usize,
@@ -285,17 +299,20 @@ impl Quarantine {
     }
 
     pub fn stage(&mut self, verified: VerifiedPackage<'_>) -> Result<StageId, StagingError> {
-        let id = StageId {
+        let coordinate = StageCoordinate {
             publisher: verified.manifest.publisher.clone(),
             package: verified.manifest.package.clone(),
             version: verified.manifest.package_version,
         };
-        if let Some(existing) = self.packages.get(&id) {
+        if let Some(existing) = self.packages.get(&coordinate) {
             if existing.manifest == verified.manifest
                 && existing.artifact.as_ref() == verified.artifact
                 && existing.signature == verified.signature
             {
-                return Ok(id);
+                return Ok(StageId {
+                    coordinate,
+                    installation: Arc::clone(&existing.installation),
+                });
             }
             return Err(StagingError::Conflict);
         }
@@ -306,18 +323,32 @@ impl Quarantine {
         if used > self.max_bytes || self.packages.len() >= self.max_packages {
             return Err(StagingError::Full);
         }
+        let installation = Arc::new(());
         self.packages.insert(
-            id.clone(),
+            coordinate.clone(),
             Staged {
-                #[cfg(target_os = "linux")]
-                identity: Arc::new(()),
+                installation: Arc::clone(&installation),
                 manifest: verified.manifest,
                 artifact: Box::from(verified.artifact),
                 signature: verified.signature,
             },
         );
         self.used = used;
-        Ok(id)
+        Ok(StageId {
+            coordinate,
+            installation,
+        })
+    }
+
+    fn current(&self, id: &StageId) -> Result<&Staged, StagingError> {
+        let item = self
+            .packages
+            .get(&id.coordinate)
+            .ok_or(StagingError::Missing)?;
+        if !Arc::ptr_eq(&item.installation, &id.installation) {
+            return Err(StagingError::Stale);
+        }
+        Ok(item)
     }
 
     pub fn reverify(
@@ -326,7 +357,7 @@ impl Quarantine {
         core: Version,
         trust: &dyn PublisherTrust,
     ) -> Result<VerifiedPackage<'_>, StagingError> {
-        let item = self.packages.get(id).ok_or(StagingError::Missing)?;
+        let item = self.current(id)?;
         verify(
             item.manifest.clone(),
             &item.signature,
@@ -338,7 +369,11 @@ impl Quarantine {
     }
 
     pub fn remove(&mut self, id: &StageId) -> Result<(), StagingError> {
-        let old = self.packages.remove(id).ok_or(StagingError::Missing)?;
+        self.current(id)?;
+        let old = self
+            .packages
+            .remove(&id.coordinate)
+            .ok_or(StagingError::Missing)?;
         self.used -= old.artifact.len();
         Ok(())
     }

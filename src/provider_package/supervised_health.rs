@@ -1,7 +1,7 @@
 //! Connect quarantined package evidence to a supervised health-only channel.
 //! This controller cannot spawn, qualify, enable or invoke a provider.
 
-use super::{PublisherTrust, Quarantine, StageId, StagingError};
+use super::{PublisherTrust, Quarantine, StageCoordinate, StageId, StagingError};
 use crate::contracts::Version;
 use crate::provider_wire::unix::{
     Health, ProbeError,
@@ -33,7 +33,7 @@ pub enum SupervisionError {
 
 struct Candidate {
     generation: NonZeroU64,
-    installation: Arc<()>,
+    stage: StageId,
     expected: ExpectedPeer,
 }
 
@@ -50,7 +50,7 @@ pub struct ObservedChannel {
 
 #[derive(Default)]
 pub struct ProbeSupervisor {
-    candidates: BTreeMap<StageId, Candidate>,
+    candidates: BTreeMap<StageCoordinate, Candidate>,
     next: u64,
     identity: Arc<()>,
 }
@@ -68,12 +68,9 @@ impl ProbeSupervisor {
             .quarantine
             .reverify(stage, package.core, package.trust)
             .map_err(SupervisionError::Stage)?;
-        let staged = package
-            .quarantine
-            .packages
-            .get(stage)
-            .ok_or(SupervisionError::Stage(StagingError::Missing))?;
-        if self.candidates.len() >= MAX_CANDIDATES && !self.candidates.contains_key(stage) {
+        if self.candidates.len() >= MAX_CANDIDATES
+            && !self.candidates.contains_key(&stage.coordinate)
+        {
             return Err(SupervisionError::Full);
         }
         let generation = self
@@ -82,10 +79,10 @@ impl ProbeSupervisor {
             .and_then(NonZeroU64::new)
             .ok_or(SupervisionError::Full)?;
         self.candidates.insert(
-            stage.clone(),
+            stage.coordinate.clone(),
             Candidate {
                 generation,
-                installation: Arc::clone(&staged.identity),
+                stage: stage.clone(),
                 expected,
             },
         );
@@ -104,25 +101,21 @@ impl ProbeSupervisor {
     ) -> Result<&Candidate, SupervisionError> {
         let candidate = self
             .candidates
-            .get(&ticket.stage)
+            .get(&ticket.stage.coordinate)
             .ok_or(SupervisionError::Stale)?;
         if !Arc::ptr_eq(&self.identity, &ticket.supervisor)
             || ticket.generation != candidate.generation
+            || ticket.stage != candidate.stage
         {
-            return Err(SupervisionError::Stale);
-        }
-        let staged = package
-            .quarantine
-            .packages
-            .get(&ticket.stage)
-            .ok_or(SupervisionError::Stage(StagingError::Missing))?;
-        if !Arc::ptr_eq(&staged.identity, &candidate.installation) {
             return Err(SupervisionError::Stale);
         }
         package
             .quarantine
             .reverify(&ticket.stage, package.core, package.trust)
-            .map_err(SupervisionError::Stage)?;
+            .map_err(|error| match error {
+                StagingError::Stale => SupervisionError::Stale,
+                other => SupervisionError::Stage(other),
+            })?;
         Ok(candidate)
     }
 
@@ -166,9 +159,17 @@ impl ProbeSupervisor {
         result
     }
 
-    /// Discard health custody for this candidate. It says nothing about
-    /// whether the separate supervisor has stopped the process.
-    pub fn withdraw(&mut self, stage: &StageId) {
-        self.candidates.remove(stage);
+    /// Withdraw all health observations for this exact installation only.
+    /// This says nothing about whether its supervised process has stopped.
+    pub fn withdraw(&mut self, stage: &StageId) -> Result<(), SupervisionError> {
+        if !self
+            .candidates
+            .get(&stage.coordinate)
+            .is_some_and(|c| c.stage == *stage)
+        {
+            return Err(SupervisionError::Stale);
+        }
+        self.candidates.remove(&stage.coordinate);
+        Ok(())
     }
 }
