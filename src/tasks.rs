@@ -161,7 +161,7 @@ pub struct NativeSnapshotResult {
 }
 
 #[derive(Eq, PartialEq)]
-enum TaskWork {
+enum TaskWork<Bytes> {
     Add(CheckedAdd),
     // A permanently fenced app revision keeps its task record, not its bytes.
     RetiredSnapshot,
@@ -169,15 +169,33 @@ enum TaskWork {
         read: SnapshotRead,
         mode: SnapshotReadMode,
         end_of_snapshot: bool,
-        bytes: Arc<[u8]>,
+        bytes: Bytes,
     },
 }
 
-impl TaskWork {
+impl<Bytes: AsRef<[u8]>> TaskWork<Bytes> {
     fn retained_bytes(&self) -> usize {
         match self {
             Self::Add(_) | Self::RetiredSnapshot => 0,
-            Self::Snapshot { bytes, .. } => bytes.len(),
+            Self::Snapshot { bytes, .. } => bytes.as_ref().len(),
+        }
+    }
+
+    fn borrowed(&self) -> TaskWork<&[u8]> {
+        match self {
+            Self::Add(input) => TaskWork::Add(*input),
+            Self::RetiredSnapshot => TaskWork::RetiredSnapshot,
+            Self::Snapshot {
+                read,
+                mode,
+                end_of_snapshot,
+                bytes,
+            } => TaskWork::Snapshot {
+                read: *read,
+                mode: *mode,
+                end_of_snapshot: *end_of_snapshot,
+                bytes: bytes.as_ref(),
+            },
         }
     }
 
@@ -190,9 +208,29 @@ impl TaskWork {
     }
 }
 
+impl TaskWork<&[u8]> {
+    fn into_owned(self) -> TaskWork<Arc<[u8]>> {
+        match self {
+            Self::Add(input) => TaskWork::Add(input),
+            Self::RetiredSnapshot => TaskWork::RetiredSnapshot,
+            Self::Snapshot {
+                read,
+                mode,
+                end_of_snapshot,
+                bytes,
+            } => TaskWork::Snapshot {
+                read,
+                mode,
+                end_of_snapshot,
+                bytes: Arc::from(bytes),
+            },
+        }
+    }
+}
+
 struct Task {
     binding: Binding,
-    input: TaskWork,
+    input: TaskWork<Arc<[u8]>>,
     deadline: Instant,
     state: TaskState,
     result: Option<u64>,
@@ -272,7 +310,7 @@ impl NativeQueue {
         deadline: Instant,
     ) -> Result<Ticket, TaskError> {
         access.check(&binding)?;
-        let input = Self::snapshot_input(access, read, snapshot, SnapshotReadMode::Exact)?;
+        let input = Self::snapshot_input(read, snapshot, SnapshotReadMode::Exact)?;
         self.submit_work(access, binding, idempotency, input, deadline)
     }
 
@@ -286,22 +324,20 @@ impl NativeQueue {
         deadline: Instant,
     ) -> Result<Ticket, TaskError> {
         access.check(&binding)?;
-        let input =
-            Self::snapshot_input(access, read, complete_snapshot, SnapshotReadMode::Preview)?;
+        let input = Self::snapshot_input(read, complete_snapshot, SnapshotReadMode::Preview)?;
         self.submit_work(access, binding, idempotency, input, deadline)
     }
 
     fn snapshot_input(
-        access: &Access<'_>,
         read: SnapshotRead,
         snapshot: &[u8],
         mode: SnapshotReadMode,
-    ) -> Result<TaskWork, TaskError> {
+    ) -> Result<TaskWork<&[u8]>, TaskError> {
         let limit = match mode {
             SnapshotReadMode::Exact => MAX_SNAPSHOT_SLICE,
             SnapshotReadMode::Preview => MAX_SNAPSHOT_PREVIEW,
         };
-        if access.resource.is_none() || read.length.get() > limit {
+        if read.length.get() > limit {
             return Err(TaskError::Unsupported);
         }
         let requested_end = read
@@ -319,7 +355,7 @@ impl NativeQueue {
             read,
             mode,
             end_of_snapshot: end == snapshot.len(),
-            bytes: Arc::from(slice),
+            bytes: slice,
         })
     }
 
@@ -328,7 +364,7 @@ impl NativeQueue {
         access: &Access<'_>,
         binding: Binding,
         idempotency: NonZeroU64,
-        input: TaskWork,
+        input: TaskWork<&[u8]>,
         deadline: Instant,
     ) -> Result<Ticket, TaskError> {
         let scope = binding.scope();
@@ -344,7 +380,8 @@ impl NativeQueue {
                 ..
             } => ("arcum.host.snapshot", "read-preview"),
         };
-        if scope.provider.as_str() != "arcum.host.native"
+        if (matches!(input, TaskWork::Snapshot { .. }) && access.resource.is_none())
+            || scope.provider.as_str() != "arcum.host.native"
             || scope.capability.as_str() != capability
             || scope.operation.as_str() != operation
             || scope.contract.major.get() != 1
@@ -364,7 +401,7 @@ impl NativeQueue {
             if !retained(old.deadline, Instant::now()) {
                 return Err(TaskError::Deadline);
             }
-            if old.input != input || old.binding.scope() != scope {
+            if old.input.borrowed() != input || old.binding.scope() != scope {
                 return Err(TaskError::Conflict);
             }
             return Ok(Ticket {
@@ -421,7 +458,8 @@ impl NativeQueue {
             id,
             Task {
                 binding,
-                input,
+                // Only a new, scoped and capacity-checked task owns a copy.
+                input: input.into_owned(),
                 deadline,
                 state: TaskState::Queued,
                 result: None,
@@ -769,7 +807,10 @@ fn retained(deadline: Instant, now: Instant) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeHost, ReservationError, release_expired_slot, retained};
+    use super::{
+        NativeHost, NativeQueue, ReservationError, SnapshotRead, SnapshotReadMode, TaskWork,
+        release_expired_slot, retained,
+    };
     use crate::native_host::HostCapacity;
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
@@ -810,6 +851,31 @@ mod tests {
         );
         assert_eq!(host.usage().active_reservations, 1);
         assert_eq!(host.complete(&current, deadline), Ok(()));
+    }
+
+    #[test]
+    fn snapshot_admission_borrows_the_exact_window_until_it_owns_the_task() {
+        let complete = b"headerPAYLOAD";
+        let read = SnapshotRead {
+            offset: 6,
+            length: NonZeroUsize::new(7).unwrap(),
+        };
+        let pending = NativeQueue::snapshot_input(read, complete, SnapshotReadMode::Exact).unwrap();
+        let TaskWork::Snapshot { bytes, .. } = pending else {
+            panic!("fixture has a complete exact slice");
+        };
+        assert!(std::ptr::eq(bytes, &complete[6..]));
+        let owned = pending.into_owned();
+        let TaskWork::Snapshot { bytes, .. } = &owned else {
+            panic!("the accepted task owns its slice");
+        };
+        assert_eq!(bytes.as_ref(), &complete[6..]);
+        assert!(!std::ptr::eq(bytes.as_ref(), &complete[6..]));
+        let replay = NativeQueue::snapshot_input(read, complete, SnapshotReadMode::Exact).unwrap();
+        assert!(owned.borrowed() == replay);
+        let changed =
+            NativeQueue::snapshot_input(read, b"headerCHANGED", SnapshotReadMode::Exact).unwrap();
+        assert!(owned.borrowed() != changed);
     }
 
     #[test]

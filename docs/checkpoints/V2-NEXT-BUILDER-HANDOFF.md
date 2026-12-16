@@ -5,6 +5,21 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: keep native snapshots borrowed until admission
+
+[Build 4 snapshot allocation](../build-log/BUILD-004-SNAPSHOT-ADMISSION-BYTES.md)
+passed all 68 core tests, formatting, strict Clippy and locked offline
+release on srv22075. V2 now keeps the exact slice borrowed while it
+checks scope, deadline, quota and a possible replay. It only copies
+bytes for a fresh accepted task. Exact replays still compare both
+bytes and metadata. No change to product authorization or snapshot
+integrity semantics. Source stage:
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-snapshot-borrow`.
+
+The separately pinned Terminal composition fixture remains the one
+tested below. Continue by checking the combined core/fixture and
+using real app enrollment and Ship authority for the eventual pilot.
+
 ## Latest: exercise the pinned Terminal workload cancellation contract
 
 [Build 8 cancellation lab](../build-log/BUILD-008-TERMINAL-CANCEL.md)
