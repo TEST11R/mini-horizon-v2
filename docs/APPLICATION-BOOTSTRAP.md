@@ -53,8 +53,8 @@ The manifest declares requirements, not authority. A trusted publisher signature
 2. **Validate:** schema, API version, IDs, versions, resource bounds and allowed deployment mode.
 3. **Resolve:** compute compatible provider set and dependency DAG.
 4. **Authorize:** ask canonical policy/AMF boundary to evaluate each requested operation and scope.
-5. **Plan:** produce an immutable plan with providers, bindings, quotas, placement and startup order.
-6. **Reserve:** reserve bounded resources and leases.
+5. **Plan:** produce an immutable plan with providers, bindings, quotas, source-aware worker placement and startup order. Local/system workers are zone-owned and non-exportable by default; remote workers require a current Arcum Horizon assignment and workforce lease.
+6. **Reserve:** reserve bounded resources. Keep any Horizon workforce lease distinct from Mini Horizon task-execution leases; the bootstrapper cannot issue or extend Horizon leases.
 7. **Provision:** install/start providers only when permitted; never execute unverified artifacts.
 8. **Bind:** create scoped handles for this app and tenant.
 9. **Verify:** run provider readiness checks and required dependency checks.
@@ -69,7 +69,8 @@ Return a structured report:
 - selected provider/version for each requirement;
 - resolved dependency graph;
 - granted/denied operation scopes (without secret values);
-- resource reservations;
+- resource reservations and placement decision (local/system or Horizon-leased remote), with reasons for excluded candidates;
+- workforce assignment and lease references for remote workers (never secret values), kept separate from task execution lease IDs;
 - required capability readiness;
 - optional capability degradation;
 - reasons for any blocked or denied requirement.
