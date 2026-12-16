@@ -313,3 +313,15 @@ its toolchain result before running those tests. The unchanged strict
 srv22075 confinement gate remains open and no provider may activate there
 without a passing approved isolation check. Continue the Terminal V4
 enrollment/Ship authority and protected SSDB witness gates separately.
+
+## Build 8B: Git-free pinned Terminal fixture
+
+[Build 8B](../build-log/BUILD-008B.md) passed the pinned Terminal V4
+read-only discovery/grant-denial fixture on srv22075 with Rust 1.89.0
+and no Git executable. The byte-verified export is staged under
+`/mnt/arcum-lab/mini-horizon-v2/.build-tools/ci-dot-008b/pinned-terminal`.
+Run only on the data volume with explicit Rust homes and TMPDIR; use
+`--source-export` for the exact three pinned files. The same harness
+rejected modified input before compilation. This still is not the
+real Terminal pilot, which needs authentic enrollment and live Ship
+authority tied to the exact V2 app and operation.

@@ -1,20 +1,38 @@
 #!/bin/sh
 # Lab-only composition using the pinned Terminal V4 infrastructure contract.
 set -eu
-if [ "$#" -ne 1 ]; then
-    printf '%s\n' "Usage: sh ci/check-terminal-v4-client.sh PATH_TO_PINNED_TERMINAL" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--source-export" ]; }; then
+    printf '%s\n' "Usage: sh ci/check-terminal-v4-client.sh PATH_TO_PINNED_TERMINAL [--source-export]" >&2
     exit 2
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 terminal=$(CDPATH= cd -- "$1" && pwd -P)
 pin=a7563bd182940c294979f164f079b25e31c9add6
-test "$(git -C "$terminal" rev-parse HEAD)" = "$pin"
+if [ "$#" -eq 2 ]; then
+    # The export labels its upstream revision; the pinned hashes below
+    # independently verify every file the lab consumes. This is not proof
+    # of checkout history or of files outside the three-file fixture.
+    test -f "$terminal/PINNED_REVISION" && test ! -L "$terminal/PINNED_REVISION"
+    test "$(cat "$terminal/PINNED_REVISION")" = "$pin"
+else
+    test "$(git -C "$terminal" rev-parse HEAD)" = "$pin"
+fi
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 while read -r expected path; do
     source="$terminal/$path"
     test -f "$source" && test ! -L "$source" || exit 3
-    if [ "$(git hash-object -- "$source")" != "$expected" ]; then
+    actual=$(python3 - "$source" <<'PYBLOB'
+import hashlib
+from pathlib import Path
+import sys
+
+data = Path(sys.argv[1]).read_bytes()
+header = b"blob " + str(len(data)).encode("ascii") + b"\0"
+print(hashlib.sha1(header + data).hexdigest())
+PYBLOB
+)
+    if [ "$actual" != "$expected" ]; then
         printf 'Wrong Terminal V4 source blob: %s\n' "$path" >&2
         exit 3
     fi
