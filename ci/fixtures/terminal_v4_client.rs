@@ -122,7 +122,7 @@ impl OperationAuthority for TerminalLabAuthority {
         if self.verifier.enabled.get()
             && scope.client.as_str() == "fixture.one"
             && scope.resource.as_ref() == Some(&fixture_resource(self.current.get()))
-            && scope.operation.as_str() == "checked-add"
+            && matches!(scope.operation.as_str(), "checked-add" | "read-slice")
         {
             Ok(NonZeroU64::MIN)
         } else {
@@ -461,4 +461,203 @@ fn terminal_contract_enrollment_receipt_is_exact_and_not_an_operation_grant() {
             operation: requirement.operations.first().unwrap(),
         })
         .is_err());
+}
+
+struct LabSnapshotWorkloads<'run, 'trust, 'app> {
+    runtime: std::cell::RefCell<&'run mut LocalRuntime<'trust>>,
+    manifest: &'app Manifest,
+    selected: DeviceScope,
+}
+
+impl LabSnapshotWorkloads<'_, '_, '_> {
+    fn exact_resource(&self, requested: DeviceScope) -> Result<ResourceScope, TaskError> {
+        if requested != self.selected {
+            return Err(TaskError::Binding(BindingError::Denied));
+        }
+        Ok(fixture_resource(requested))
+    }
+
+    fn read(&self, handle: &LabWorkloadHandle) -> Result<Option<std::sync::Arc<[u8]>>, TaskError> {
+        let resource = self.exact_resource(handle.device)?;
+        self.runtime
+            .borrow_mut()
+            .client(self.manifest, b"app-one")
+            .map_err(|e| TaskError::Binding(BindingError::Client(e)))?
+            .read_snapshot_result(&resource, &handle.ticket)
+    }
+}
+
+impl v1::Workloads for LabSnapshotWorkloads<'_, '_, '_> {
+    type AuthorizedWorkload = LabWorkloadRequest;
+    type Handle = LabWorkloadHandle;
+    type Error = TaskError;
+
+    fn start(&self, authorization: &LabWorkloadRequest) -> Result<LabWorkloadHandle, TaskError> {
+        use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
+        use mini_horizon_v2::tasks::SnapshotRead;
+
+        let resource = self.exact_resource(authorization.device)?;
+        let mut runtime = self.runtime.borrow_mut();
+        let requirement = &self.manifest.requirements[0];
+        let binding = runtime
+            .client(self.manifest, b"app-one")
+            .map_err(|e| TaskError::Binding(BindingError::Client(e)))?
+            .bind_resource(
+                BindRequest {
+                    capability: &requirement.capability,
+                    operation: requirement.operations.first().unwrap(),
+                },
+                resource.clone(),
+            )
+            .map_err(TaskError::Binding)?;
+        let ticket = runtime.submit_native_snapshot(
+            self.manifest,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &resource,
+                binding,
+                idempotency: NonZeroU64::MIN,
+                read: SnapshotRead {
+                    offset: 7,
+                    length: NonZeroUsize::new(5).unwrap(),
+                },
+                // Trusted test data. The adapter does not resolve any path.
+                snapshot: b"scope: HELLO!",
+                deadline: Instant::now() + Duration::from_secs(30),
+            },
+        )?;
+        Ok(LabWorkloadHandle {
+            device: authorization.device,
+            ticket,
+        })
+    }
+
+    fn cancel(&self, handle: &LabWorkloadHandle) -> Result<(), TaskError> {
+        let resource = self.exact_resource(handle.device)?;
+        self.runtime
+            .borrow_mut()
+            .client(self.manifest, b"app-one")
+            .map_err(|e| TaskError::Binding(BindingError::Client(e)))?
+            .cancel_for_resource(&resource, &handle.ticket)
+    }
+}
+
+#[test]
+fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
+    use arcum_infra::v1::Workloads;
+
+    let current = DeviceScope {
+        ship: NonZeroU128::MIN,
+        resource: NonZeroU128::MIN,
+        device: NonZeroU128::MIN,
+        generation: NonZeroU64::MIN,
+    };
+    let authority = TerminalLabAuthority {
+        verifier: FixtureAuthority::enabled(),
+        current: Cell::new(current),
+    };
+    let host = NativeHost::new(
+        HostCapacity {
+            parallelism: Some(NonZeroUsize::MIN),
+            memory_bytes: Some(1024),
+            storage_bytes: None,
+        },
+        NonZeroUsize::MIN,
+    );
+    let mut runtime =
+        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::MIN);
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
+    let operation = OperationId::new("read-slice").unwrap();
+    let supports = SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap();
+    let mut manifest = manifest("fixture.one");
+    manifest.requirements = vec![Requirement {
+        capability: capability.clone(),
+        versions: supports,
+        required: true,
+        operations: [operation.clone()].into(),
+    }];
+    let (catalogue, bindings) = runtime.configure();
+    catalogue
+        .register_capability(
+            &tenant,
+            CapabilityDescriptor {
+                id: capability.clone(),
+                contract_version: version(),
+                dependencies: Default::default(),
+            },
+        )
+        .unwrap();
+    catalogue
+        .register_provider(
+            &tenant,
+            ProviderDescriptor {
+                id: provider.clone(),
+                implementation_version: version(),
+                capability: capability.clone(),
+                supports,
+            },
+        )
+        .unwrap();
+    bindings
+        .register(&tenant, &provider, [operation.clone()].into())
+        .unwrap();
+    bindings
+        .observe(&tenant, &provider, NonZeroU64::MIN, true, true)
+        .unwrap();
+    bindings
+        .transition(&tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
+        .unwrap();
+    bindings
+        .require_resource(&tenant, &capability, &operation)
+        .unwrap();
+    runtime.enroll_client(b"app-one", manifest.clone()).unwrap();
+
+    let handle = {
+        let adapter = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+        };
+        let wrong = DeviceScope {
+            device: NonZeroU128::new(2).unwrap(),
+            ..current
+        };
+        assert!(matches!(
+            adapter.start(&LabWorkloadRequest { device: wrong }),
+            Err(TaskError::Binding(BindingError::Denied))
+        ));
+        let exact = adapter
+            .start(&LabWorkloadRequest { device: current })
+            .unwrap();
+        assert_eq!(adapter.read(&exact), Ok(None));
+        exact
+    };
+    let resource = fixture_resource(current);
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&manifest, b"app-one", &resource, &handle.ticket)
+        .unwrap()
+    else {
+        panic!("native snapshot did not start");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&manifest, b"app-one", &resource, &attempt),
+        Ok(TaskState::Completed)
+    );
+    let adapter = LabSnapshotWorkloads {
+        runtime: std::cell::RefCell::new(&mut runtime),
+        manifest: &manifest,
+        selected: current,
+    };
+    assert_eq!(adapter.read(&handle).unwrap().unwrap().as_ref(), b"HELLO");
+    authority.verifier.enabled.set(false);
+    assert_eq!(
+        adapter.read(&handle),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert!(matches!(
+        Compatibility::select(RuntimePath::MiniHorizon, v1::VERSION, adapter),
+        Err(RuntimeUnavailable::MiniHorizonUnqualified)
+    ));
 }

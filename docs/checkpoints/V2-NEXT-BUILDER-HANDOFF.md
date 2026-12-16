@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal workload receives exact lab bytes
+
+[Build 8 snapshot lab](../build-log/BUILD-008-NATIVE-SNAPSHOT.md)
+passed five selected pinned Terminal contract tests on srv22075.
+The real Terminal v1 `Workloads` interface feeds the exact typed
+lab device into the native scoped snapshot task. The trusted lab
+supplies seeded bytes, the expected slice matches, the neighboring
+device fails, and revocation blocks delivery. This is not a
+filesystem provider or live Terminal access.
+
+Actual staging:
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-snapshot-read`.
+Continue the production seam only with authentic app/publisher
+enrollment, current exact Ship authority, a lawfully captured
+snapshot tied to it, and the qualified provider/operational path.
+Do not enable the selector from the lab.
+
 ## Latest: scoped native byte results
 
 [Build 4 snapshot reads](../build-log/BUILD-004-NATIVE-SNAPSHOT-READ.md)
