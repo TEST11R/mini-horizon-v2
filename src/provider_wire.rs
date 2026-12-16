@@ -147,3 +147,7 @@ impl ReplyFence {
         Ok(())
     }
 }
+
+/// Transport for a preconnected private Unix socket. Not a provider launcher.
+#[cfg(unix)]
+pub mod unix;

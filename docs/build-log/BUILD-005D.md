@@ -24,3 +24,5 @@ intended namespaces. Do not retry by sharing the host network.
 `sh ci/check.sh` exited zero on Rust 1.85.0: formatting, Clippy, 24 tests
 (zero failed/ignored) and release build. The opt-in isolation failure is
 separate from these local checks and is not a pass.
+
+Published: `a34318360568b1b33e30cad52187e99251189d7a`.
