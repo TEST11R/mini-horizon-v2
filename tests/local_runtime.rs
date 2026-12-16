@@ -15,7 +15,18 @@ use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
-struct FixtureAuthority(Cell<bool>);
+struct FixtureAuthority {
+    enabled: Cell<bool>,
+    on_check: Cell<Option<(usize, Instant)>>,
+}
+impl FixtureAuthority {
+    fn enabled() -> Self {
+        Self {
+            enabled: Cell::new(true),
+            on_check: Cell::new(None),
+        }
+    }
+}
 impl AppVerifier for FixtureAuthority {
     fn verify(&self, evidence: &[u8], _: &Manifest) -> Result<VerifiedApp, BootstrapError> {
         let id = match evidence {
@@ -32,7 +43,19 @@ impl AppVerifier for FixtureAuthority {
 }
 impl OperationAuthority for FixtureAuthority {
     fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
-        if self.0.get() && scope.operation.as_str() == "checked-add" {
+        if let Some((checks, deadline)) = self.on_check.get() {
+            if checks == 1 {
+                self.on_check.set(None);
+                // This models an authorization reply that arrives at or
+                // after a task's deadline, not an authority denial.
+                while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(wait.saturating_add(Duration::from_millis(1)));
+                }
+            } else {
+                self.on_check.set(Some((checks - 1, deadline)));
+            }
+        }
+        if self.enabled.get() && scope.operation.as_str() == "checked-add" {
             Ok(NonZeroU64::MIN)
         } else {
             Err(BindingError::Denied)
@@ -145,7 +168,7 @@ fn submit(
 
 #[test]
 fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
-    let auth = FixtureAuthority(Cell::new(true));
+    let auth = FixtureAuthority::enabled();
     let (mut runtime, one, two) = setup(&auth);
     let requirement = &one.requirements[0];
     let operation = requirement.operations.first().unwrap();
@@ -218,7 +241,7 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
     let Start::Started(revoked) = runtime.start_native(&one, b"app-one", &second).unwrap() else {
         panic!("native task did not reserve");
     };
-    auth.0.set(false);
+    auth.enabled.set(false);
     assert_eq!(
         runtime.finish_native(&one, b"app-one", &revoked),
         Err(TaskError::Binding(BindingError::Denied))
@@ -228,7 +251,7 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
         runtime.abandon_native(&revoked),
         Err(TaskError::StaleAttempt)
     );
-    auth.0.set(true);
+    auth.enabled.set(true);
     let mut original = runtime.client(&one, b"app-one").unwrap();
     assert_eq!(original.observe(&second), Ok((TaskState::Cancelled, None)));
     let binding = original.bind(request()).unwrap();
@@ -255,7 +278,7 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
 
 #[test]
 fn retiring_a_client_drains_only_that_deployment_and_preserves_other_client_progress() {
-    let auth = FixtureAuthority(Cell::new(true));
+    let auth = FixtureAuthority::enabled();
     let (mut runtime, one, two) = setup(&auth);
     let active = submit(&mut runtime, &one, b"app-one", 1, 8);
     let queued = submit(&mut runtime, &one, b"app-one", 2, 5);
@@ -283,7 +306,7 @@ fn retiring_a_client_drains_only_that_deployment_and_preserves_other_client_prog
 
     // Retirement uses authenticated lifecycle authority, even if the
     // operation grant was withdrawn while work was running.
-    auth.0.set(false);
+    auth.enabled.set(false);
     let retired = runtime
         .retire_client(&one, b"app-one", NonZeroU64::MIN)
         .unwrap();
@@ -304,7 +327,7 @@ fn retiring_a_client_drains_only_that_deployment_and_preserves_other_client_prog
         Err(TaskError::StaleAttempt)
     );
 
-    auth.0.set(true);
+    auth.enabled.set(true);
     let Start::Started(other_attempt) = runtime.start_native(&two, b"app-two", &other).unwrap()
     else {
         panic!("retirement did not release the slot to the other deployment");
@@ -352,7 +375,7 @@ fn retiring_a_client_drains_only_that_deployment_and_preserves_other_client_prog
 
 #[test]
 fn replacing_a_live_deployment_does_not_inherit_its_receipts_or_idempotency_keys() {
-    let auth = FixtureAuthority(Cell::new(true));
+    let auth = FixtureAuthority::enabled();
     let (mut runtime, one, _) = setup(&auth);
     let old_done = submit(&mut runtime, &one, b"app-one", 1, 21);
     let Start::Started(done) = runtime.start_native(&one, b"app-one", &old_done).unwrap() else {
@@ -397,5 +420,64 @@ fn replacing_a_live_deployment_does_not_inherit_its_receipts_or_idempotency_keys
     assert_eq!(
         client.observe(&old_done),
         Err(TaskError::Binding(BindingError::Stale))
+    );
+}
+
+#[test]
+fn late_final_authority_reply_cannot_publish_a_native_result() {
+    let auth = FixtureAuthority::enabled();
+    let (mut runtime, one, two) = setup(&auth);
+    let requirement = &one.requirements[0];
+    let mut app = runtime.client(&one, b"app-one").unwrap();
+    let binding = app
+        .bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let task = app
+        .submit(
+            binding,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 1, right: 9 },
+            deadline,
+        )
+        .unwrap();
+    let Start::Started(attempt) = runtime.start_native(&one, b"app-one", &task).unwrap() else {
+        panic!("fixture must start while the deadline is live");
+    };
+    // Deliberately let only the last authority check cross the deadline.
+    // Checking the clock before that callback incorrectly publishes a sum.
+    auth.on_check.set(Some((2, deadline)));
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &attempt),
+        Ok(TaskState::Expired)
+    );
+    assert!(auth.on_check.get().is_none());
+    let mut app = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(
+        app.snapshot(&task),
+        Ok(TaskSnapshot {
+            revision: 3,
+            state: TaskState::Expired,
+            result: None
+        })
+    );
+    assert_eq!(
+        app.progress(&task),
+        Ok(vec![
+            TaskEvent::Queued,
+            TaskEvent::Started,
+            TaskEvent::Terminal(TaskState::Expired)
+        ])
+    );
+    let other = submit(&mut runtime, &two, b"app-two", 1, 2);
+    let Start::Started(available) = runtime.start_native(&two, b"app-two", &other).unwrap() else {
+        panic!("expiry did not reclaim the native slot");
+    };
+    assert_eq!(
+        runtime.finish_native(&two, b"app-two", &available),
+        Ok(TaskState::Completed)
     );
 }

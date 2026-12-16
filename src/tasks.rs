@@ -172,7 +172,6 @@ impl NativeQueue {
         {
             return Err(TaskError::Unsupported);
         }
-        let now = Instant::now();
         let key = SubmissionKey {
             tenant: scope.tenant.clone(),
             client: scope.client.clone(),
@@ -182,7 +181,7 @@ impl NativeQueue {
         if let Some(id) = self.ids.get(&key) {
             let old = self.tasks.get(id).ok_or(TaskError::Missing)?;
             access.check(&old.binding)?;
-            if !retained(old.deadline, now) {
+            if !retained(old.deadline, Instant::now()) {
                 return Err(TaskError::Deadline);
             }
             if old.input != input || old.binding.scope() != scope {
@@ -193,6 +192,7 @@ impl NativeQueue {
                 runtime: Arc::clone(&self.runtime),
             });
         }
+        let now = Instant::now();
         if deadline <= now || deadline.duration_since(now) > MAX_LIFETIME {
             return Err(TaskError::Deadline);
         }
@@ -403,23 +403,26 @@ impl NativeQueue {
         if task.state != TaskState::Running {
             return Err(TaskError::StaleAttempt);
         }
-        let reservation = task.reservation.take().ok_or(TaskError::StaleAttempt)?;
-        let result = task.input.left.checked_add(task.input.right);
-        match self.host.complete(&reservation, Instant::now()) {
-            Ok(()) => {}
-            Err(ReservationError::Deadline) => {
-                task.finish(TaskState::Expired, None);
-                return Ok(task.state);
-            }
-            Err(error) => {
-                task.finish(TaskState::Failed, None);
-                return Err(TaskError::Native(error));
-            }
-        }
+        let reservation = task.reservation.as_ref().ok_or(TaskError::StaleAttempt)?;
+        // Authority is an embedding callback and can take time. Do not
+        // release a successful permit or evaluate input until it returns
+        // and the very same reservation still has time left.
         if let Err(error) = access.check(&task.binding) {
+            self.host.cancel(reservation).map_err(TaskError::Native)?;
+            task.reservation = None;
             task.finish(TaskState::Failed, None);
             return Err(error);
         }
+        match self.host.complete(reservation, Instant::now()) {
+            Ok(()) => task.reservation = None,
+            Err(ReservationError::Deadline) => {
+                task.reservation = None;
+                task.finish(TaskState::Expired, None);
+                return Ok(task.state);
+            }
+            Err(error) => return Err(TaskError::Native(error)),
+        }
+        let result = task.input.left.checked_add(task.input.right);
         let outcome = if result.is_some() {
             TaskState::Completed
         } else {
