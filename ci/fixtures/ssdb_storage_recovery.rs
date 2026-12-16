@@ -587,3 +587,150 @@ fn actual_historical_backup_does_not_admit_post_checkpoint_task_again() {
     assert_eq!(unchanged.generation(), checkpoint_generation);
     assert_eq!(unchanged.get(row_key).unwrap().unwrap().value(), &queued);
 }
+
+#[test]
+fn competing_guarded_native_writes_commit_only_one_exact_receipt() {
+    use std::sync::Barrier;
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("competing");
+    let identity = Identity {
+        building: [61; 16],
+        flat: [63; 16],
+    };
+    let scope = Scope::initial(identity);
+    let key = FlatKey::generate().unwrap();
+    provision(&path, identity, &key).unwrap();
+    let row_key = b"competing-task";
+    assert_eq!(
+        commit_once(
+            &path,
+            scope,
+            &key,
+            RequestId([70; 16]),
+            &[Mutation::Put {
+                key: row_key,
+                value: b"dispatched",
+            }],
+        )
+        .unwrap(),
+        1
+    );
+
+    let receipt_observation = Flat::open_scoped(&path, scope, &key).unwrap();
+    let original_revision = number(receipt_observation.get(row_key).unwrap().unwrap().version());
+    receipt_observation.abort();
+    let dispatch = DispatchIdentity {
+        scope: TaskKey {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: ClientId::new("fixture.app").unwrap(),
+            task: number(8),
+        },
+        attempt: number(2),
+        dispatch_digest: [73; 32],
+    };
+    let basis = CurrentDispatchRow {
+        dispatch: dispatch.clone(),
+        epoch: scope.epoch,
+        row_revision: original_revision,
+        state: RecordedState::Dispatched,
+    };
+    let intent_receipt = CommittedReceipt {
+        dispatch: dispatch.clone(),
+        row_revision: original_revision,
+        epoch: scope.epoch,
+    };
+    let closure = IndependentClosure {
+        dispatch: dispatch.clone(),
+    };
+    let proposal =
+        guard_terminal_update(&dispatch, &basis, Some(&intent_receipt), Some(&closure)).unwrap();
+    let (_, epoch, expected) = proposal.condition();
+    assert_eq!(epoch, scope.epoch);
+
+    let candidates = [
+        (RequestId([71; 16]), b"terminal-a".as_slice()),
+        (RequestId([72; 16]), b"terminal-b".as_slice()),
+    ];
+    let try_exact = |(request, value)| {
+        commit_once(
+            &path,
+            scope,
+            &key,
+            request,
+            &[Mutation::CompareAndSet {
+                key: row_key,
+                expected_version: Some(expected.get()),
+                value,
+            }],
+        )
+    };
+    let gate = Barrier::new(2);
+    let results = std::thread::scope(|threads| {
+        let a = threads.spawn(|| {
+            gate.wait();
+            try_exact(candidates[0])
+        });
+        let b = threads.spawn(|| {
+            gate.wait();
+            try_exact(candidates[1])
+        });
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+
+    // The contender can observe a held native lock or, if it arrives after
+    // publication, the stale row revision. It cannot observe a second commit.
+    assert_eq!(results.iter().filter(|r| matches!(r, Ok(2))).count(), 1);
+    let winning_index = results.iter().position(|r| matches!(r, Ok(2))).unwrap();
+    let losing_index = 1 - winning_index;
+    assert!(
+        matches!(results[losing_index], Err(Error::Busy | Error::Conflict)),
+        "unexpected second writer outcome: {:?}",
+        results[losing_index]
+    );
+
+    let winner = candidates[winning_index];
+    let loser = candidates[losing_index];
+    assert_eq!(ssdb_storage::recover_scoped(&path, scope, &key).unwrap(), 2);
+    assert_eq!(try_exact(winner).unwrap(), 2);
+    assert!(matches!(try_exact(loser), Err(Error::Conflict)));
+    assert!(matches!(
+        try_exact((winner.0, loser.1)),
+        Err(Error::RequestConflict)
+    ));
+
+    let fresh = Flat::open_scoped(&path, scope, &key).unwrap();
+    let row = fresh.get(row_key).unwrap().unwrap();
+    assert_eq!(row.value(), winner.1);
+    assert_eq!(fresh.generation(), 2);
+    let observed = CurrentDispatchRow {
+        dispatch: dispatch.clone(),
+        epoch: scope.epoch,
+        row_revision: number(row.version()),
+        state: RecordedState::Terminal,
+    };
+    fresh.abort();
+
+    let winning_write = TerminalUpdateWrite {
+        proposal: proposal.clone(),
+        request_id: winner.0.0,
+    };
+    let losing_write = TerminalUpdateWrite {
+        proposal,
+        request_id: loser.0.0,
+    };
+    let winning_receipt = TerminalUpdateReceipt {
+        write: winning_write.clone(),
+        written_revision: number(2),
+    };
+    assert_eq!(
+        confirm_terminal_update(&winning_write, Some(&winning_receipt), &observed, [75; 16])
+            .unwrap()
+            .condition(),
+        (&dispatch, scope.epoch, number(2))
+    );
+    assert_eq!(
+        confirm_terminal_update(&losing_write, Some(&winning_receipt), &observed, [75; 16]),
+        Err(TerminalConfirmationError::WrongWrite)
+    );
+}

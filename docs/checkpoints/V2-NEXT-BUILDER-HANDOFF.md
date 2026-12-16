@@ -5,6 +5,18 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: one native SSDB receipt for two competing writers
+
+[Build 6 concurrent write fixture](../build-log/BUILD-006-COMPETING-NATIVE-WRITERS.md)
+passed all 24 selected native and crash tests on disposable Cloud,
+plus 32 standalone repetitions of the new race. Two guarded writes
+begin from the same exact encrypted file version. Only one can
+commit and present the matching receipt; the losing write cannot
+reuse the winner's receipt or overwrite the row. The storage
+engine, contention and fresh reads are real. Upstream effect
+closure in this fixture is synthetic, and the live wire witness
+remains unavailable. No live data or isolation rule was touched.
+
 ## Latest: reusable full Terminal check and real SSDB file crash coverage
 
 [Build 8 full Terminal check](../build-log/BUILD-008-ALL-TERMINAL-TESTS.md)
