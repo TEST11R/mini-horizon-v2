@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: verified native terminal metadata receipt
+
+[Build 6 native terminal receipt](../build-log/BUILD-006-NATIVE-TERMINAL-RECEIPT.md)
+passed 19 locked offline file-backed SSDB tests. The native exact CAS
+receipt confirms one matching fresh terminal row; a later identical
+value at a different revision fails the old receipt. Fixture was
+authored on srv22075 at
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-native-terminal-receipt`,
+and executed in the permitted disposable cloud fallback.
+
+This uses native keyed Flat storage and the pinned contract, not an
+enrolled-client network receipt, protected witness authority, or
+permission to disclose a result. The separate live service and
+strict provider isolation tests remain open. The real Terminal
+enrollment/Ship lab must still use canonical product authority.
+
 ## Latest: actual file-backed SSDB restore passed
 
 [Build 6 native encrypted restore](../build-log/BUILD-006-NATIVE-BACKUP-QUEUE.md)

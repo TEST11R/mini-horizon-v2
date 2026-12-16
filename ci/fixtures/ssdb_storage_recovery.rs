@@ -10,7 +10,8 @@ use contracts::{ClientId, TenantId};
 use recovery::{
     CommittedReceipt, CurrentDispatchRow, DispatchIdentity, FenceConfirmationError,
     IndependentClosure, QueuedFenceError, QueuedFenceReceipt, QueuedFenceWrite, RecordedState,
-    RecoveredRow, TaskKey, confirm_queued_fence, guard_terminal_update, plan_scope,
+    RecoveredRow, TaskKey, TerminalConfirmationError, TerminalUpdateReceipt, TerminalUpdateWrite,
+    confirm_queued_fence, confirm_terminal_update, guard_terminal_update, plan_scope,
 };
 use ssdb_storage::{
     Error, Flat, FlatKey, Identity, Mutation, RequestId, RestoreSource, RestoreTarget, Scope,
@@ -205,20 +206,20 @@ fn guarded_terminal_write_replays_only_its_receipt_after_native_reopen() {
     let (_, epoch, revision) = terminal.condition();
     assert_eq!(epoch, scope.epoch);
     let request = RequestId([12; 16]);
+    let write = TerminalUpdateWrite {
+        proposal: terminal,
+        request_id: request.0,
+    };
     let mutation = [Mutation::CompareAndSet {
         key: row_key,
         expected_version: Some(revision.get()),
         value: b"terminal",
     }];
-    assert_eq!(
-        commit_once(&path, scope, &key, request, &mutation).unwrap(),
-        2
-    );
+    let committed = commit_once(&path, scope, &key, request, &mutation).unwrap();
+    assert_eq!(committed, 2);
     assert_eq!(ssdb_storage::recover_scoped(&path, scope, &key).unwrap(), 2);
-    assert_eq!(
-        commit_once(&path, scope, &key, request, &mutation).unwrap(),
-        2
-    );
+    let exact_replay = commit_once(&path, scope, &key, request, &mutation).unwrap();
+    assert_eq!(exact_replay, committed);
 
     let altered = [Mutation::CompareAndSet {
         key: row_key,
@@ -229,9 +230,50 @@ fn guarded_terminal_write_replays_only_its_receipt_after_native_reopen() {
         commit_once(&path, scope, &key, request, &altered),
         Err(Error::RequestConflict)
     ));
-    let reopened = Flat::open_scoped(&path, scope, &key).unwrap();
-    assert_eq!(reopened.generation(), 2);
-    assert_eq!(reopened.get(row_key).unwrap().unwrap().value(), b"terminal");
+    // The pinned native Flat contract binds commit_once to the exact
+    // mutation, and this single-row CAS writes its committed generation
+    // as the row revision. The enrolled wire API still lacks this proof.
+    let native_receipt = TerminalUpdateReceipt {
+        write: write.clone(),
+        written_revision: number(exact_replay),
+    };
+    let observed = || {
+        let reopened = Flat::open_scoped(&path, scope, &key).unwrap();
+        let row = reopened.get(row_key).unwrap().unwrap();
+        assert_eq!(row.value(), b"terminal");
+        let observation = CurrentDispatchRow {
+            dispatch: exact.clone(),
+            epoch: scope.epoch,
+            row_revision: number(row.version()),
+            state: RecordedState::Terminal,
+        };
+        reopened.abort();
+        observation
+    };
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&native_receipt), &observed(), [14; 16])
+            .unwrap()
+            .condition(),
+        (&exact, scope.epoch, number(2))
+    );
+    assert_eq!(
+        commit_once(
+            &path,
+            scope,
+            &key,
+            RequestId([13; 16]),
+            &[Mutation::Put {
+                key: row_key,
+                value: b"terminal"
+            }],
+        )
+        .unwrap(),
+        3
+    );
+    assert_eq!(
+        confirm_terminal_update(&write, Some(&native_receipt), &observed(), [15; 16]),
+        Err(TerminalConfirmationError::RowChanged)
+    );
 }
 
 #[test]
