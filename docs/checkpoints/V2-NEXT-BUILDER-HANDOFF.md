@@ -352,3 +352,12 @@ starts validation when they arrive; consult the existing job logs before
 attempting another build. Duplicate/wrong pins and link traversal must
 fail before the affected file is copied. A socket-only SSDB run does not
 qualify strict provider isolation or a real Terminal pilot.
+
+Build 6AA follow-up: all 190 pinned SSDB files passed hash verification,
+both upstream parity tests passed and the 5S-updated integration fixture
+compiled offline with Rust 1.89.0 and Git disabled. That compatibility
+check was supplementary and compile-only; development and the 54-test
+baseline remain on srv22075. The VPS transfer was blocked before
+service startup. Do not bypass its safeguard or loop on the same
+transfer. Continue a separate substantive product slice while an
+approved source delivery path is unavailable.
