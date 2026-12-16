@@ -1,0 +1,124 @@
+use mini_horizon_v2::contracts::{
+    CapabilityDescriptor, CapabilityId, ClientDescriptor, ClientId, DescriptorError,
+    ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
+};
+use mini_horizon_v2::registry::{Catalogues, RegistryError};
+use std::num::{NonZeroU32, NonZeroU64};
+
+fn ver(major: u32, minor: u32) -> Version {
+    Version {
+        major: NonZeroU32::new(major).unwrap(),
+        minor,
+        patch: 0,
+    }
+}
+
+fn client() -> ClientDescriptor {
+    ClientDescriptor {
+        id: ClientId::new("test.client").unwrap(),
+        publisher: PublisherId::new("test.publisher").unwrap(),
+        manifest_version: ver(1, 0),
+    }
+}
+
+fn provider(id: &str, capability: &CapabilityId, major: u32) -> ProviderDescriptor {
+    ProviderDescriptor {
+        id: ProviderId::new(id).unwrap(),
+        implementation_version: ver(1, 0),
+        capability: capability.clone(),
+        supports: SupportedVersions::new(ver(major, 0).major, 0, 2).unwrap(),
+    }
+}
+
+#[test]
+fn rejects_malformed_ids_and_reversed_ranges() {
+    for bad in ["", "A", "a..b", "a-", "9a", "a/b", "a b", "é"] {
+        assert_eq!(ClientId::new(bad), Err(DescriptorError::InvalidId), "{bad}");
+    }
+    assert_eq!(
+        ClientId::new(&"x".repeat(129)),
+        Err(DescriptorError::InvalidId)
+    );
+    assert_eq!(
+        SupportedVersions::new(ver(1, 0).major, 2, 1),
+        Err(DescriptorError::InvalidVersionRange)
+    );
+}
+
+#[test]
+fn client_registration_is_scoped_and_duplicates_are_rejected() {
+    let mut catalogues = Catalogues::default();
+    let a = TenantId::new("a").unwrap();
+    let b = TenantId::new("b").unwrap();
+    let d = client();
+    catalogues.register_client(&a, d.clone()).unwrap();
+    assert!(catalogues.client(&b, &d.id).is_none());
+    assert_eq!(
+        catalogues.register_client(&a, d.clone()),
+        Err(RegistryError::Duplicate)
+    );
+    assert!(catalogues.register_client(&b, d).is_ok());
+}
+
+#[test]
+fn stale_client_revision_cannot_overwrite_current_metadata() {
+    let mut catalogues = Catalogues::default();
+    let tenant = TenantId::new("a").unwrap();
+    let original = client();
+    catalogues
+        .register_client(&tenant, original.clone())
+        .unwrap();
+    let mut new = original.clone();
+    new.manifest_version = ver(1, 1);
+    let revision = catalogues
+        .update_client(&tenant, NonZeroU64::MIN, new.clone())
+        .unwrap();
+    assert_eq!(revision.get(), 2);
+    assert_eq!(
+        catalogues.update_client(&tenant, NonZeroU64::MIN, original),
+        Err(RegistryError::StaleRevision)
+    );
+    assert_eq!(catalogues.client(&tenant, &new.id).unwrap().descriptor, new);
+}
+
+#[test]
+fn provider_discovery_checks_catalogue_scope_and_compatibility() {
+    let mut catalogues = Catalogues::default();
+    let a = TenantId::new("a").unwrap();
+    let b = TenantId::new("b").unwrap();
+    let id = CapabilityId::new("test.echo").unwrap();
+    catalogues
+        .register_capability(
+            &a,
+            CapabilityDescriptor {
+                id: id.clone(),
+                contract_version: ver(1, 2),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        catalogues.register_provider(&b, provider("p.cross", &id, 1)),
+        Err(RegistryError::Missing)
+    );
+    assert_eq!(
+        catalogues.register_provider(&a, provider("p.incompatible", &id, 2)),
+        Err(RegistryError::IncompatibleContract)
+    );
+    for name in ["p.z", "p.a"] {
+        catalogues
+            .register_provider(&a, provider(name, &id, 1))
+            .unwrap();
+    }
+    assert_eq!(
+        catalogues.register_provider(&a, provider("p.a", &id, 1)),
+        Err(RegistryError::Duplicate)
+    );
+    assert_eq!(catalogues.providers_for(&b, &id).count(), 0);
+    assert_eq!(
+        catalogues
+            .providers_for(&a, &id)
+            .map(|p| p.descriptor.id.as_str())
+            .collect::<Vec<_>>(),
+        ["p.a", "p.z"]
+    );
+}

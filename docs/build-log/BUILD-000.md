@@ -26,3 +26,7 @@ recorded only after observing the result for the published commit. The
 [foundation ADR](../adr/0001-foundation.md) records frozen local decisions and
 blocked external contracts. Build 1 adds typed descriptors and separate
 revisioned in-memory registries; no external authority or execution.
+
+Published: `3fa67185a313b573e7f0dfd3365424d6371e1981`.
+[GitHub push run 49804517374](https://github.com/TEST11R/mini-horizon-v2/actions/runs/49804517374)
+completed successfully for that commit.

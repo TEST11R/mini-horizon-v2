@@ -18,3 +18,6 @@ mod tests {
         assert_eq!(Placement::default(), Placement::NativeHost);
     }
 }
+
+pub mod contracts;
+pub mod registry;

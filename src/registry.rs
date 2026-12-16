@@ -1,0 +1,144 @@
+//! Deterministic in-memory registration metadata.
+//!
+//! This is not an authentication or authorization boundary. The caller must
+//! obtain the tenant scope from an authenticated binding before exposing it.
+
+use crate::contracts::{
+    CapabilityDescriptor, CapabilityId, ClientDescriptor, ClientId, ProviderDescriptor, ProviderId,
+    TenantId,
+};
+use std::collections::{BTreeMap, btree_map::Entry};
+use std::num::NonZeroU64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegistryError {
+    Duplicate,
+    Missing,
+    StaleRevision,
+    IncompatibleContract,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Record<D> {
+    pub revision: NonZeroU64,
+    pub descriptor: D,
+}
+
+type Registry<K, D> = BTreeMap<(TenantId, K), Record<D>>;
+
+#[derive(Default)]
+pub struct Catalogues {
+    clients: Registry<ClientId, ClientDescriptor>,
+    capabilities: Registry<CapabilityId, CapabilityDescriptor>,
+    providers: Registry<ProviderId, ProviderDescriptor>,
+}
+
+fn register<K: Ord, D>(
+    map: &mut Registry<K, D>,
+    key: (TenantId, K),
+    descriptor: D,
+) -> Result<(), RegistryError> {
+    match map.entry(key) {
+        Entry::Occupied(_) => Err(RegistryError::Duplicate),
+        Entry::Vacant(slot) => {
+            slot.insert(Record {
+                revision: NonZeroU64::MIN,
+                descriptor,
+            });
+            Ok(())
+        }
+    }
+}
+
+impl Catalogues {
+    pub fn register_client(
+        &mut self,
+        tenant: &TenantId,
+        descriptor: ClientDescriptor,
+    ) -> Result<(), RegistryError> {
+        register(
+            &mut self.clients,
+            (tenant.clone(), descriptor.id.clone()),
+            descriptor,
+        )
+    }
+
+    pub fn client(&self, tenant: &TenantId, id: &ClientId) -> Option<&Record<ClientDescriptor>> {
+        self.clients.get(&(tenant.clone(), id.clone()))
+    }
+
+    /// Atomically compare the current revision and increment it before
+    /// replacing metadata. This creates no new identity or app grant.
+    pub fn update_client(
+        &mut self,
+        tenant: &TenantId,
+        expected: NonZeroU64,
+        descriptor: ClientDescriptor,
+    ) -> Result<NonZeroU64, RegistryError> {
+        let record = self
+            .clients
+            .get_mut(&(tenant.clone(), descriptor.id.clone()))
+            .ok_or(RegistryError::Missing)?;
+        if record.revision != expected {
+            return Err(RegistryError::StaleRevision);
+        }
+        let revision = NonZeroU64::new(
+            expected
+                .get()
+                .checked_add(1)
+                .ok_or(RegistryError::StaleRevision)?,
+        )
+        .ok_or(RegistryError::StaleRevision)?;
+        *record = Record {
+            revision,
+            descriptor,
+        };
+        Ok(revision)
+    }
+
+    pub fn register_capability(
+        &mut self,
+        tenant: &TenantId,
+        descriptor: CapabilityDescriptor,
+    ) -> Result<(), RegistryError> {
+        register(
+            &mut self.capabilities,
+            (tenant.clone(), descriptor.id.clone()),
+            descriptor,
+        )
+    }
+
+    pub fn register_provider(
+        &mut self,
+        tenant: &TenantId,
+        descriptor: ProviderDescriptor,
+    ) -> Result<(), RegistryError> {
+        let capability = self
+            .capabilities
+            .get(&(tenant.clone(), descriptor.capability.clone()))
+            .ok_or(RegistryError::Missing)?;
+        if !descriptor
+            .supports
+            .supports(capability.descriptor.contract_version)
+        {
+            return Err(RegistryError::IncompatibleContract);
+        }
+        register(
+            &mut self.providers,
+            (tenant.clone(), descriptor.id.clone()),
+            descriptor,
+        )
+    }
+
+    pub fn providers_for<'a>(
+        &'a self,
+        tenant: &'a TenantId,
+        capability: &'a CapabilityId,
+    ) -> impl Iterator<Item = &'a Record<ProviderDescriptor>> + 'a {
+        self.providers
+            .iter()
+            .filter_map(move |((scope, _), record)| {
+                (scope == tenant && &record.descriptor.capability == capability).then_some(record)
+            })
+    }
+}
