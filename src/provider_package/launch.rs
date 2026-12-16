@@ -2,7 +2,7 @@
 
 use super::supervised_health::PackageContext;
 use super::{PackageManifest, StageId, StagingError};
-use crate::contracts::{NativeHostId, TenantId};
+use crate::contracts::{InstallationId, NativeHostId, TenantId};
 use std::fs::File;
 use std::io;
 use std::num::{NonZeroU64, NonZeroU128};
@@ -20,14 +20,22 @@ pub enum LaunchRefusal {
     Denied,
 }
 
+/// An authenticated decision also supplies the persistent identity bound to
+/// the exact stage by the trusted embedding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LaunchApproval {
+    pub installation: InstallationId,
+    pub revision: NonZeroU64,
+}
+
 /// The trusted embedding makes an explicit decision for the exact local
 /// launch. The revision must change on any replacement or revocation.
 pub trait LaunchAuthority {
-    fn launch_revision(
+    fn approve_launch(
         &self,
         scope: &LaunchScope<'_>,
         manifest: &PackageManifest,
-    ) -> Result<NonZeroU64, LaunchRefusal>;
+    ) -> Result<LaunchApproval, LaunchRefusal>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,14 +45,14 @@ pub enum LaunchAuditFailure {
 }
 
 /// Commit a launch intent and return its durable identity. The record
-/// describes the observed authorization revision, before a possible spawn.
+/// describes the persistent installation and approval before a possible spawn.
 /// A sink must report unconfirmed writes without granting a handoff.
 pub trait LaunchAudit {
     fn record_intent(
         &self,
         scope: &LaunchScope<'_>,
         manifest: &PackageManifest,
-        authority_revision: NonZeroU64,
+        approval: &LaunchApproval,
     ) -> Result<NonZeroU128, LaunchAuditFailure>;
 }
 
@@ -66,7 +74,7 @@ pub fn with_authorized_image<T>(
     scope: &LaunchScope<'_>,
     authority: Option<&dyn LaunchAuthority>,
     audit: Option<&dyn LaunchAudit>,
-    use_image: impl FnOnce(File, NonZeroU64, NonZeroU128) -> T,
+    use_image: impl FnOnce(File, LaunchApproval, NonZeroU128) -> T,
 ) -> Result<T, LaunchError> {
     let authority = authority.ok_or(LaunchError::Authority(LaunchRefusal::Unavailable))?;
     let audit = audit.ok_or(LaunchError::Audit(LaunchAuditFailure::Unavailable))?;
@@ -74,21 +82,21 @@ pub fn with_authorized_image<T>(
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
         .map_err(LaunchError::Stage)?;
-    let revision = authority
-        .launch_revision(scope, verified.manifest())
+    let approval = authority
+        .approve_launch(scope, verified.manifest())
         .map_err(LaunchError::Authority)?;
     let image = verified.seal_artifact().map_err(LaunchError::Custody)?;
     let intent = audit
-        .record_intent(scope, verified.manifest(), revision)
+        .record_intent(scope, verified.manifest(), &approval)
         .map_err(LaunchError::Audit)?;
     let verified = package
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
         .map_err(LaunchError::Stage)?;
     let current = authority
-        .launch_revision(scope, verified.manifest())
+        .approve_launch(scope, verified.manifest())
         .map_err(LaunchError::Authority)?;
-    if revision != current {
+    if approval != current {
         return Err(LaunchError::AuthorityChanged);
     }
     Ok(use_image(image, current, intent))

@@ -16,12 +16,12 @@ mod linux {
 
     use ed25519_dalek::{Signer, SigningKey};
     use mini_horizon_v2::contracts::{
-        CapabilityId, NativeHostId, OperationId, PackageId, ProviderId, PublisherId,
-        PublisherKeyId, SupportedVersions, TenantId, Version,
+        CapabilityId, InstallationId, NativeHostId, OperationId, PackageId, ProviderId,
+        PublisherId, PublisherKeyId, SupportedVersions, TenantId, Version,
     };
     use mini_horizon_v2::provider_package::launch::{
-        LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError, LaunchRefusal, LaunchScope,
-        with_authorized_image,
+        LaunchApproval, LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError,
+        LaunchRefusal, LaunchScope, with_authorized_image,
     };
     use mini_horizon_v2::provider_package::supervised_health::{
         PackageContext, ProbeSupervisor, SupervisionError,
@@ -145,23 +145,32 @@ mod linux {
         manifest: &'a PackageManifest,
         checks: std::cell::Cell<u64>,
         stable: bool,
+        substitute_installation: bool,
     }
 
     impl LaunchAuthority for LabLaunchAuthority<'_> {
-        fn launch_revision(
+        fn approve_launch(
             &self,
             scope: &LaunchScope<'_>,
             manifest: &PackageManifest,
-        ) -> Result<NonZeroU64, LaunchRefusal> {
+        ) -> Result<LaunchApproval, LaunchRefusal> {
             if scope != self.scope || manifest != self.manifest {
                 return Err(LaunchRefusal::Denied);
             }
             let checks = self.checks.get() + 1;
             self.checks.set(checks);
-            Ok(if self.stable {
-                NonZeroU64::MIN
+            let id = if self.substitute_installation && checks == 2 {
+                "lab.replacement"
             } else {
-                NonZeroU64::new(checks).unwrap()
+                "lab.installation"
+            };
+            Ok(LaunchApproval {
+                installation: InstallationId::new(id).unwrap(),
+                revision: if self.stable {
+                    NonZeroU64::MIN
+                } else {
+                    NonZeroU64::new(checks).unwrap()
+                },
             })
         }
     }
@@ -179,14 +188,15 @@ mod linux {
             &self,
             scope: &LaunchScope<'_>,
             manifest: &PackageManifest,
-            revision: NonZeroU64,
+            approval: &LaunchApproval,
         ) -> Result<NonZeroU128, LaunchAuditFailure> {
             assert_eq!(scope, self.scope);
             assert_eq!(manifest, self.manifest);
             if self.fail {
                 return Err(LaunchAuditFailure::Unconfirmed);
             }
-            assert_eq!(revision, NonZeroU64::MIN);
+            assert_eq!(approval.revision, NonZeroU64::MIN);
+            assert_eq!(approval.installation.as_str(), "lab.installation");
             let next = self.submitted.get() + 1;
             self.submitted.set(next);
             Ok(NonZeroU128::new(next).unwrap())
@@ -230,6 +240,7 @@ mod linux {
             manifest: &package.manifest,
             checks: std::cell::Cell::new(0),
             stable: false,
+            substitute_installation: false,
         };
         assert!(matches!(
             with_authorized_image(&context, &scope, None, Some(&audit), |_, _, _| panic!(
@@ -283,14 +294,29 @@ mod linux {
         assert_eq!(audit.submitted.get(), 1);
         audit.fail = false;
         authority.stable = true;
+        authority.checks.set(0);
+        authority.substitute_installation = true;
+        assert!(matches!(
+            with_authorized_image(
+                &context,
+                &scope,
+                Some(&authority),
+                Some(&audit),
+                |_, _, _| { panic!("substituted installation handed off") },
+            ),
+            Err(LaunchError::AuthorityChanged)
+        ));
+        assert_eq!(audit.submitted.get(), 2);
+        authority.substitute_installation = false;
         let (mut child, pid) = with_authorized_image(
             &context,
             &scope,
             Some(&authority),
             Some(&audit),
-            |image, revision, intent| {
-                assert_eq!(intent.get(), 2);
-                assert_eq!(revision, NonZeroU64::MIN);
+            |image, approval, intent| {
+                assert_eq!(intent.get(), 3);
+                assert_eq!(approval.revision, NonZeroU64::MIN);
+                assert_eq!(approval.installation.as_str(), "lab.installation");
                 let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
                 assert_eq!(image.metadata().unwrap().permissions().mode() & 0o111, 0);
                 assert_eq!(

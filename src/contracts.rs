@@ -50,6 +50,7 @@ logical_ids!(
     OperationId,
     PackageId,
     NativeHostId,
+    InstallationId,
     PublisherKeyId
 );
 

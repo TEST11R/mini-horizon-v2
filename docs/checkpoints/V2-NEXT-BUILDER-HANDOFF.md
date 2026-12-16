@@ -165,3 +165,12 @@ a conflicting insert could not replace the intent and an adjacent
 enrollment could not read it. Use this evidence when wiring the runtime
 audit adapter. Durable installation identity and authoritative launch
 outcome receipts remain open.
+
+## Build 5Q update
+
+[Build 5Q](../build-log/BUILD-005Q.md) carries the installation ID and
+authority revision together through launch intent and backend handoff.
+Substituting the ID during audit denies launch even at the same
+revision. The production authority still must resolve the persistent
+installation record, and SSDB audit adapter and outcome integration
+remain open.
