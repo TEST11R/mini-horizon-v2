@@ -93,6 +93,7 @@ fn provider_discovery_checks_catalogue_scope_and_compatibility() {
             CapabilityDescriptor {
                 id: id.clone(),
                 contract_version: ver(1, 2),
+                dependencies: Default::default(),
             },
         )
         .unwrap();

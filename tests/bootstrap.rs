@@ -64,6 +64,7 @@ fn install(c: &mut Catalogues, tenant: &TenantId, cap: &Requirement) {
         CapabilityDescriptor {
             id: cap.capability.clone(),
             contract_version: version(),
+            dependencies: Default::default(),
         },
     )
     .unwrap();
@@ -376,6 +377,7 @@ mod binding_cases {
             CapabilityDescriptor {
                 id: cap.capability.clone(),
                 contract_version: version(),
+                dependencies: Default::default(),
             },
         )
         .unwrap();
@@ -675,4 +677,100 @@ mod binding_cases {
         ));
         assert_eq!(&*authority.calls.borrow(), &[high]);
     }
+}
+
+#[test]
+fn dependency_order_is_deterministic_and_never_creates_app_authority() {
+    let (verifier, mut manifest) = fixture();
+    let root = requirement("a.root", true);
+    let shared = requirement("z.shared", true);
+    let second = requirement("b.other", true);
+    manifest.requirements = vec![second.clone(), root.clone()];
+    let tenant = &verifier.0.tenant;
+    let mut c = Catalogues::default();
+    let mut apps = ApplicationClients::default();
+    apps.register(&mut c, Some(&verifier), b"fixture", manifest.clone())
+        .unwrap();
+    for (r, provider) in [(&root, "test.root"), (&second, "test.other")] {
+        c.register_capability(
+            tenant,
+            CapabilityDescriptor {
+                id: r.capability.clone(),
+                contract_version: version(),
+                dependencies: [(shared.capability.clone(), shared.versions)].into(),
+            },
+        )
+        .unwrap();
+        c.register_provider(
+            tenant,
+            ProviderDescriptor {
+                id: ProviderId::new(provider).unwrap(),
+                implementation_version: version(),
+                capability: r.capability.clone(),
+                supports: r.versions,
+            },
+        )
+        .unwrap();
+    }
+    let blocked = apps
+        .plan(&c, Some(&verifier), b"fixture", &manifest)
+        .unwrap();
+    assert_eq!(blocked.state, PlanState::Blocked);
+    assert_eq!(
+        blocked.selections[&root.capability],
+        Selection::DependencyUnavailable(shared.capability.clone())
+    );
+    install(&mut c, tenant, &shared);
+    let plan = apps
+        .plan(&c, Some(&verifier), b"fixture", &manifest)
+        .unwrap();
+    assert_eq!(plan.state, PlanState::NeedsBindings);
+    assert_eq!(
+        plan.startup_order,
+        [shared.capability, root.capability, second.capability]
+    );
+    assert_eq!(plan.selections.len(), 2);
+}
+
+#[test]
+fn cyclic_capability_dependencies_refuse_a_startup_order() {
+    let (verifier, mut manifest) = fixture();
+    let root = requirement("cycle.a", true);
+    let other = requirement("cycle.b", true);
+    manifest.requirements = vec![root.clone()];
+    let tenant = &verifier.0.tenant;
+    let mut c = Catalogues::default();
+    let mut apps = ApplicationClients::default();
+    apps.register(&mut c, Some(&verifier), b"fixture", manifest.clone())
+        .unwrap();
+    for (this, dep, provider) in [(&root, &other, "test.a"), (&other, &root, "test.b")] {
+        c.register_capability(
+            tenant,
+            CapabilityDescriptor {
+                id: this.capability.clone(),
+                contract_version: version(),
+                dependencies: [(dep.capability.clone(), dep.versions)].into(),
+            },
+        )
+        .unwrap();
+        c.register_provider(
+            tenant,
+            ProviderDescriptor {
+                id: ProviderId::new(provider).unwrap(),
+                implementation_version: version(),
+                capability: this.capability.clone(),
+                supports: this.versions,
+            },
+        )
+        .unwrap();
+    }
+    let plan = apps
+        .plan(&c, Some(&verifier), b"fixture", &manifest)
+        .unwrap();
+    assert_eq!(plan.state, PlanState::Blocked);
+    assert_eq!(
+        plan.selections[&root.capability],
+        Selection::DependencyCycle(root.capability)
+    );
+    assert!(plan.startup_order.is_empty());
 }

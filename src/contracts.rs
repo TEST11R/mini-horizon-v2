@@ -1,6 +1,7 @@
 //! Bounded, typed V2 descriptors for the in-memory milestone.
 //! These types are not a serialized ABI and do not confer authority.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -100,6 +101,7 @@ pub struct ClientDescriptor {
 pub struct CapabilityDescriptor {
     pub id: CapabilityId,
     pub contract_version: Version,
+    pub dependencies: BTreeMap<CapabilityId, SupportedVersions>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

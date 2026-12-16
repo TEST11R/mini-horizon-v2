@@ -16,3 +16,5 @@ Rust 1.85.0 `sh -x ci/check.sh`: format, Clippy with warnings denied,
 a healthy lower-version provider works when the newest is not enabled,
 then proves no alternate grant is requested when the now-eligible newest
 provider is explicitly denied. Policy is a test double, not production Auth.
+
+Published: `6133b6b87bc31f90d1a953b746d3d3e3fd1223be`.

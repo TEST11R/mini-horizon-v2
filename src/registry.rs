@@ -17,6 +17,7 @@ pub enum RegistryError {
     Missing,
     StaleRevision,
     IncompatibleContract,
+    LimitReached,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +103,9 @@ impl Catalogues {
         tenant: &TenantId,
         descriptor: CapabilityDescriptor,
     ) -> Result<(), RegistryError> {
+        if descriptor.dependencies.len() > 32 {
+            return Err(RegistryError::LimitReached);
+        }
         register(
             &mut self.capabilities,
             (tenant.clone(), descriptor.id.clone()),

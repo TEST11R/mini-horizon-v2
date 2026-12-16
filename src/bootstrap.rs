@@ -9,6 +9,8 @@ use crate::registry::{Catalogues, RegistryError, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_REQUIREMENTS: usize = 64;
+const MAX_DEPENDENCY_DEPTH: usize = 32;
+const MAX_DEPENDENCY_NODES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedApp {
@@ -66,12 +68,17 @@ pub enum Selection {
     MissingCapability,
     IncompatibleVersion,
     MissingProvider,
+    DependencyUnavailable(CapabilityId),
+    DependencyCycle(CapabilityId),
+    DependencyLimit,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Plan {
     pub state: PlanState,
     pub selections: BTreeMap<CapabilityId, Selection>,
+    /// Dependencies precede their dependants; this order grants no bindings.
+    pub startup_order: Vec<CapabilityId>,
 }
 
 #[derive(Default)]
@@ -159,33 +166,95 @@ impl ApplicationClients {
     ) -> Plan {
         let mut state = PlanState::NeedsBindings;
         let mut selections = BTreeMap::new();
-        for requirement in &manifest.requirements {
-            let selection = match catalogues.capability(&app.tenant, &requirement.capability) {
-                None => Selection::MissingCapability,
-                Some(record) => {
-                    let contract = record.descriptor.contract_version;
-                    if !requirement.versions.supports(contract) {
-                        Selection::IncompatibleVersion
-                    } else {
-                        catalogues
-                            .providers_for(&app.tenant, &requirement.capability)
-                            .max_by(|a, b| prefer_provider(&a.descriptor, &b.descriptor))
-                            .map_or(Selection::MissingProvider, |record| Selection::Candidate {
-                                provider: record.descriptor.id.clone(),
-                                contract,
-                            })
+        let mut startup_order = Vec::new();
+        let mut planned = BTreeSet::new();
+        let mut requirements: Vec<_> = manifest.requirements.iter().collect();
+        requirements.sort_by(|a, b| a.capability.cmp(&b.capability));
+        for requirement in requirements {
+            let mut walk = DependencyWalk {
+                catalogues,
+                tenant: &app.tenant,
+                active: BTreeSet::new(),
+                visited: BTreeSet::new(),
+                order: Vec::new(),
+            };
+            let selection = walk.visit(&requirement.capability, requirement.versions, 0);
+            if matches!(selection, Selection::Candidate { .. }) {
+                for capability in walk.order {
+                    if planned.insert(capability.clone()) {
+                        startup_order.push(capability);
                     }
                 }
-            };
-            if !matches!(selection, Selection::Candidate { .. }) {
-                if requirement.required {
-                    state = PlanState::Blocked;
-                } else if state != PlanState::Blocked {
-                    state = PlanState::Degraded;
-                }
+            } else if requirement.required {
+                state = PlanState::Blocked;
+            } else if state != PlanState::Blocked {
+                state = PlanState::Degraded;
             }
             selections.insert(requirement.capability.clone(), selection);
         }
-        Plan { state, selections }
+        Plan {
+            state,
+            selections,
+            startup_order,
+        }
+    }
+}
+
+struct DependencyWalk<'a> {
+    catalogues: &'a Catalogues,
+    tenant: &'a TenantId,
+    active: BTreeSet<CapabilityId>,
+    visited: BTreeSet<CapabilityId>,
+    order: Vec<CapabilityId>,
+}
+
+impl DependencyWalk<'_> {
+    fn visit(&mut self, id: &CapabilityId, versions: SupportedVersions, depth: usize) -> Selection {
+        if depth >= MAX_DEPENDENCY_DEPTH {
+            return Selection::DependencyLimit;
+        }
+        if self.active.contains(id) {
+            return Selection::DependencyCycle(id.clone());
+        }
+        let Some(row) = self.catalogues.capability(self.tenant, id) else {
+            return Selection::MissingCapability;
+        };
+        let contract = row.descriptor.contract_version;
+        if !versions.supports(contract) {
+            return Selection::IncompatibleVersion;
+        }
+        let Some(provider) = self
+            .catalogues
+            .providers_for(self.tenant, id)
+            .max_by(|a, b| prefer_provider(&a.descriptor, &b.descriptor))
+            .map(|r| r.descriptor.id.clone())
+        else {
+            return Selection::MissingProvider;
+        };
+        let selected = Selection::Candidate { provider, contract };
+        // A shared dependency may be visited via another version constraint;
+        // compatibility above must be checked for every incoming edge.
+        if self.visited.contains(id) {
+            return selected;
+        }
+        if self.visited.len() + self.active.len() >= MAX_DEPENDENCY_NODES {
+            return Selection::DependencyLimit;
+        }
+        self.active.insert(id.clone());
+        for (dependency, constraint) in &row.descriptor.dependencies {
+            match self.visit(dependency, *constraint, depth + 1) {
+                Selection::Candidate { .. } => {}
+                Selection::MissingCapability
+                | Selection::IncompatibleVersion
+                | Selection::MissingProvider => {
+                    return Selection::DependencyUnavailable(dependency.clone());
+                }
+                reason => return reason,
+            }
+        }
+        self.active.remove(id);
+        self.visited.insert(id.clone());
+        self.order.push(id.clone());
+        selected
     }
 }
