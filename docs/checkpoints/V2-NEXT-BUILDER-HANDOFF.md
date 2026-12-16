@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed short and empty replies stay distinct from exact reads
+
+[Build 8 signed preview](../build-log/BUILD-008-TERMINAL-SIGNED-PREVIEW.md)
+tests actual Terminal signed short and empty responses under the separate V2
+preview operation. Neither response claims EOF or carries a verified file
+identity. The exact pinned four-byte case is retained. No production routes,
+publisher trust, or credentials were used.
+
+Next: use the established Terminal product-domain harness to check the actual
+current membership or delegation and exact device-grant contracts together.
+A live pilot still needs genuine publisher/app enrollment, current Ship and
+device authority, a real authorized FileStat/read, and independently observed
+operation closure. Keep the production selector disabled until those pass.
+
 ## Latest: actual Terminal signed reply passes the portable V2 check
 
 [Build 8 signed-reply evidence](../build-log/BUILD-008-TERMINAL-SIGNED-REPLY-CORE.md)

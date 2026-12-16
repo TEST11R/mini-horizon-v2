@@ -13,7 +13,8 @@ use mini_horizon_v2::contracts::{
     ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
 };
 use mini_horizon_v2::local_runtime::{
-    LocalRuntime, NativeCapturedExactSubmission, NativeCapturedWindowSubmission,
+    LocalRuntime, NativeCapturedExactSubmission, NativeCapturedPreviewSubmission,
+    NativeCapturedWindowSubmission,
 };
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
 use mini_horizon_v2::tasks::{SnapshotRead, SnapshotReadMode, Start, TaskState};
@@ -26,6 +27,7 @@ struct LabRuntimeAuthority {
     verified: VerifiedApp,
     resource: ResourceScope,
     manifest: Manifest,
+    operation: &'static str,
 }
 
 impl AppVerifier for LabRuntimeAuthority {
@@ -44,7 +46,7 @@ impl OperationAuthority for LabRuntimeAuthority {
     fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
         if scope.client == self.verified.client
             && scope.tenant == self.verified.tenant
-            && scope.operation.as_str() == "read-slice"
+            && scope.operation.as_str() == self.operation
             && scope.resource.as_ref() == Some(&self.resource)
         {
             Ok(NonZeroU64::MIN)
@@ -65,7 +67,7 @@ fn verified_window<'a>(
     current: &CurrentAuthority,
     device_key: &[u8; 32],
     now: u64,
-) -> Option<(SnapshotRead, [u8; 32], &'a [u8])> {
+) -> Option<(SnapshotRead, Option<[u8; 32]>, &'a [u8])> {
     verify_exact_lease(&dispatch.lease, lease_signature, current, now).ok()?;
     arcum_domain::verify_execution_outcome(
         &current.issuer_public_key,
@@ -80,7 +82,7 @@ fn verified_window<'a>(
     let ReadRequest::FileRead {
         offset,
         length,
-        expected_identity: Some(identity),
+        expected_identity,
         ..
     } = dispatch.operation
     else {
@@ -91,23 +93,32 @@ fn verified_window<'a>(
             offset: usize::try_from(offset).ok()?,
             length: NonZeroUsize::new(usize::try_from(length).ok()?)?,
         },
-        identity,
+        expected_identity,
         &reply.output,
     ))
 }
 
 #[test]
 fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispatch() {
+    signed_result_enters_native_custody(Some([73; 32]), b"WXYZ");
+}
+
+#[test]
+fn terminal_signed_short_and_empty_replies_are_previews_without_eof_claim() {
+    signed_result_enters_native_custody(None, b"XY");
+    signed_result_enters_native_custody(None, b"");
+}
+
+fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: &[u8]) {
     let id = |n| Uuid::from_u128(n);
     let issuer = SigningKey::from_bytes(&[61; 32]);
     let device = SigningKey::from_bytes(&[62; 32]);
     let device_key = device.verifying_key().to_bytes();
-    let file_identity = [73; 32];
     let operation = ReadRequest::FileRead {
         path: "fixture-only.txt".into(),
         offset: 4096,
         length: 4,
-        expected_identity: Some(file_identity),
+        expected_identity: file_identity,
     };
     let binding = Binding {
         ship: id(1),
@@ -156,9 +167,10 @@ fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispat
     };
     let lease_signature = issuer.sign(&dispatch.lease.signing_bytes()).to_bytes();
     let dispatch_signature = issuer.sign(&dispatch.signing_bytes().unwrap()).to_bytes();
-    let output = b"WXYZ";
-    assert!(Receipt::new(&dispatch, ResultState::Succeeded, b"shortmismatch", 104).is_err());
-    assert!(Receipt::new(&dispatch, ResultState::Succeeded, b"XYZ", 104).is_err());
+    assert!(Receipt::new(&dispatch, ResultState::Succeeded, b"oversized", 104).is_err());
+    if file_identity.is_some() {
+        assert!(Receipt::new(&dispatch, ResultState::Succeeded, b"XYZ", 104).is_err());
+    }
     let receipt = Receipt::new(&dispatch, ResultState::Succeeded, output, 104).unwrap();
     let reply = SignedReply {
         output: output.to_vec(),
@@ -194,7 +206,11 @@ fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispat
     assert!(verify(&dispatch, &decoded, &revoked, 105).is_none());
     assert!(verify(&dispatch, &decoded, &current, 130).is_none());
     let mut tampered = decoded.clone();
-    tampered.output[0] ^= 1;
+    if let Some(first) = tampered.output.first_mut() {
+        *first ^= 1;
+    } else {
+        tampered.output.push(b'X');
+    }
     assert!(verify(&dispatch, &tampered, &current, 105).is_none());
     let (read, verified_pin, bytes) = verify(&dispatch, &decoded, &current, 105).unwrap();
 
@@ -202,7 +218,12 @@ fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispat
     let app = ClientId::new("fixture.terminal").unwrap();
     let publisher = PublisherId::new("fixture.publisher").unwrap();
     let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
-    let operation = OperationId::new("read-slice").unwrap();
+    let read_operation = if file_identity.is_some() {
+        "read-slice"
+    } else {
+        "read-preview"
+    };
+    let operation = OperationId::new(read_operation).unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
     let version = Version {
         major: NonZeroU32::MIN,
@@ -239,6 +260,7 @@ fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispat
         },
         resource: resource.clone(),
         manifest: manifest.clone(),
+        operation: read_operation,
     };
     let mut runtime = LocalRuntime::with_native_host(
         &authority,
@@ -304,29 +326,44 @@ fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispat
         .unwrap()
         .bind_resource(request, resource.clone())
         .unwrap();
-    let ticket = runtime
-        .submit_native_captured_exact(
-            &manifest,
-            evidence,
-            NativeCapturedExactSubmission {
-                window: NativeCapturedWindowSubmission {
-                    resource: &resource,
-                    binding,
-                    idempotency: NonZeroU64::MIN,
-                    read,
-                    bytes,
-                    deadline: Instant::now() + Duration::from_secs(5),
-                },
-                expected_file_identity: file_identity,
-                verified_file_identity: verified_pin,
+    let window = NativeCapturedWindowSubmission {
+        resource: &resource,
+        binding,
+        idempotency: NonZeroU64::MIN,
+        read,
+        bytes,
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let (ticket, expected_mode) = match (file_identity, verified_pin) {
+        (Some(expected_file_identity), Some(verified_file_identity)) => (
+            runtime
+                .submit_native_captured_exact(
+                    &manifest,
+                    evidence,
+                    NativeCapturedExactSubmission {
+                        window,
+                        expected_file_identity,
+                        verified_file_identity,
+                    },
+                )
+                .unwrap(),
+            SnapshotReadMode::CapturedExact {
+                file_identity: expected_file_identity,
             },
-        )
-        .unwrap();
+        ),
+        (None, None) => (
+            runtime
+                .submit_native_captured_preview(&manifest, evidence, window)
+                .unwrap(),
+            SnapshotReadMode::CapturedPreview,
+        ),
+        _ => panic!("capture class must match the signed request"),
+    };
     let Start::Started(attempt) = runtime
         .start_native_for_resource(&manifest, evidence, &resource, &ticket)
         .unwrap()
     else {
-        panic!("the preverified exact capture must enter native custody");
+        panic!("the preverified capture must enter native custody");
     };
     assert_eq!(
         runtime.finish_native_for_resource(&manifest, evidence, &resource, &attempt),
@@ -339,9 +376,9 @@ fn terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispat
         .unwrap()
         .unwrap();
     assert_eq!(result.bytes.as_ref(), output);
-    assert_eq!(
-        result.receipt.mode,
-        SnapshotReadMode::CapturedExact { file_identity }
-    );
+    assert_eq!(result.receipt.mode, expected_mode);
     assert_eq!(result.receipt.offset, 4096);
+    assert_eq!(result.receipt.requested_length, 4);
+    assert_eq!(result.receipt.length, output.len());
+    assert!(!result.receipt.end_of_snapshot);
 }

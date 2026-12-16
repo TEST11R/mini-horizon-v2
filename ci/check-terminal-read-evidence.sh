@@ -40,10 +40,12 @@ with open(sys.argv[1]) as output:
 print(executable)
 PYTEST
 )
-name=terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispatch
-"$test_binary" "$name" --exact > "$lab/test.log" 2>&1 || {
+"$test_binary" > "$lab/test.log" 2>&1 || {
     cat "$lab/test.log" >&2
     exit 1
 }
 cat "$lab/test.log"
-grep -F "test $name ... ok" "$lab/test.log" >/dev/null
+for name in terminal_signed_exact_reply_enters_native_custody_only_for_its_current_dispatch \
+    terminal_signed_short_and_empty_replies_are_previews_without_eof_claim; do
+    grep -F "test $name ... ok" "$lab/test.log" >/dev/null
+done
