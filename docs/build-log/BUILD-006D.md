@@ -23,3 +23,5 @@ same host exited 1 before its static fixture ran:
 `loopback: Failed RTM_NEWADDR: Operation not permitted`. Script, package
 and socket scratch were removed; no system package or live service changed.
 The successful socket smoke does not qualify isolation or unblock launch.
+
+Published: `604a0a379ef50f401196d78bbcde730ceb2e9544`.

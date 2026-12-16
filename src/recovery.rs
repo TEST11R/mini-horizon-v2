@@ -178,3 +178,63 @@ pub fn reconcile_dispatch(
         },
     })
 }
+
+/// The current row, read from the newly enrolled scope, never from the old
+/// snapshot. The embedding must authenticate this read.
+pub struct CurrentDispatchRow {
+    pub dispatch: DispatchIdentity,
+    pub epoch: NonZeroU64,
+    pub row_revision: NonZeroU64,
+    pub state: RecordedState,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalGuardError {
+    Evidence(EvidenceMismatch),
+    MissingEvidence,
+    RetiredAttempt,
+    RowChanged,
+}
+
+/// Compare-only proposal. A real adapter still has to submit an atomic
+/// compare-and-commit with this exact revision in the current scoped epoch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalUpdate {
+    dispatch: DispatchIdentity,
+    epoch: NonZeroU64,
+    expected_revision: NonZeroU64,
+}
+
+impl TerminalUpdate {
+    pub fn condition(&self) -> (&DispatchIdentity, NonZeroU64, NonZeroU64) {
+        (&self.dispatch, self.epoch, self.expected_revision)
+    }
+}
+
+pub fn guard_terminal_update(
+    exact: &DispatchIdentity,
+    current: &CurrentDispatchRow,
+    receipt: Option<&CommittedReceipt>,
+    closure: Option<&IndependentClosure>,
+) -> Result<TerminalUpdate, TerminalGuardError> {
+    if &current.dispatch != exact || current.state != RecordedState::Dispatched {
+        return Err(TerminalGuardError::RetiredAttempt);
+    }
+    let decision = reconcile_dispatch(exact, current.epoch, receipt, closure)
+        .map_err(TerminalGuardError::Evidence)?;
+    let ReceiptDecision::TerminalMetadataOnly {
+        epoch,
+        expected_revision,
+    } = decision
+    else {
+        return Err(TerminalGuardError::MissingEvidence);
+    };
+    if expected_revision != current.row_revision {
+        return Err(TerminalGuardError::RowChanged);
+    }
+    Ok(TerminalUpdate {
+        dispatch: exact.clone(),
+        epoch,
+        expected_revision,
+    })
+}

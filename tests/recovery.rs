@@ -169,3 +169,56 @@ fn receipt_and_independent_closure_are_required_for_exact_dispatch() {
         Err(EvidenceMismatch::Dispatch)
     );
 }
+
+#[test]
+fn exact_evidence_cannot_overwrite_a_changed_current_row() {
+    use mini_horizon_v2::recovery::{
+        CommittedReceipt, CurrentDispatchRow, DispatchIdentity, IndependentClosure,
+        TerminalGuardError, guard_terminal_update,
+    };
+    let exact = DispatchIdentity {
+        scope: sample(1, RecordedState::Dispatched).key,
+        attempt: n(4),
+        dispatch_digest: [23; 32],
+    };
+    let mut current = CurrentDispatchRow {
+        dispatch: exact.clone(),
+        epoch: n(3),
+        row_revision: n(7),
+        state: RecordedState::Dispatched,
+    };
+    let receipt = CommittedReceipt {
+        dispatch: exact.clone(),
+        row_revision: n(7),
+        epoch: n(3),
+    };
+    let closure = IndependentClosure {
+        dispatch: exact.clone(),
+    };
+    assert_eq!(
+        guard_terminal_update(&exact, &current, Some(&receipt), None),
+        Err(TerminalGuardError::MissingEvidence)
+    );
+    assert_eq!(
+        guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure))
+            .unwrap()
+            .condition(),
+        (&exact, n(3), n(7))
+    );
+    current.row_revision = n(8);
+    assert_eq!(
+        guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure)),
+        Err(TerminalGuardError::RowChanged)
+    );
+    current.state = RecordedState::Terminal;
+    assert_eq!(
+        guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure)),
+        Err(TerminalGuardError::RetiredAttempt)
+    );
+    current.state = RecordedState::Dispatched;
+    current.dispatch.attempt = n(5);
+    assert_eq!(
+        guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure)),
+        Err(TerminalGuardError::RetiredAttempt)
+    );
+}
