@@ -20,16 +20,35 @@ while read -r expected name; do
     cp -- "$source_file" "$lab/$name"
 done < "$here/fixtures/ssdb-service-8cf908c.blobs"
 cp -- "$here/fixtures/ssdb_service_smoke.rs" "$lab/crates/ssdb-reception/tests/v2_service_smoke.rs"
-support="$lab/crates/ssdb-reception/tests/v2_support"
-mkdir -p "$support"
-cp -- "$here/../src/contracts.rs" "$here/../src/recovery.rs" "$support/"
+# Compile V2 with its own lock. Link it only into the integration test.
+cargo +1.89.0 build --locked --offline --lib \
+    --manifest-path "$here/../Cargo.toml" --target-dir "$lab/horizon-target"
 cd "$lab"
 cargo +1.89.0 build --locked --offline -p ssdb-desk -p ssdb-guardian
 cargo +1.89.0 test --locked --offline -p ssdb-reception --test app_flow libssdb_frames_and_proofs_match_the_engine -- --exact
 cargo +1.89.0 test --locked --offline -p ssdb-reception --test client_v1 typed_payload_fixtures_decode_without_server_encoder -- --exact
-cargo +1.89.0 test --locked --offline -p ssdb-reception --test v2_service_smoke --no-run
+cargo +1.89.0 rustc --locked --offline --message-format=json-render-diagnostics \
+    -p ssdb-reception --test v2_service_smoke -- \
+    -L "dependency=$lab/horizon-target/debug/deps" \
+    --extern "mini_horizon_v2=$lab/horizon-target/debug/libmini_horizon_v2.rlib" \
+    > "$lab/smoke-build.jsonl"
 if [ "${2:-}" = "--live" ]; then
-    cargo +1.89.0 test --locked --offline -p ssdb-reception --test v2_service_smoke -- --nocapture
+    smoke=$(python3 - "$lab/smoke-build.jsonl" <<'PYTEST'
+import json
+import sys
+
+with open(sys.argv[1]) as output:
+    executable, = [
+        event["executable"]
+        for event in map(json.loads, output)
+        if event.get("reason") == "compiler-artifact"
+        and event["target"]["name"] == "v2_service_smoke"
+        and event.get("executable")
+    ]
+print(executable)
+PYTEST
+)
+    "$smoke" --nocapture
 else
     printf '%s\n' 'No service started. Use --live only on an authorized disposable socket-capable host.'
 fi

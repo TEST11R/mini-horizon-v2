@@ -6,17 +6,26 @@ use libssdb::client::{
 use ssdb_reception::deploy;
 use std::num::NonZeroU64;
 
-#[allow(dead_code)]
-#[path = "v2_support/contracts.rs"]
-mod contracts;
-#[allow(dead_code)]
-#[path = "v2_support/recovery.rs"]
-mod recovery;
-use contracts::{ClientId, TenantId};
-use recovery::{
+use ed25519_dalek::{Signer, SigningKey};
+use mini_horizon_v2::contracts::{
+    CapabilityId, ClientId, InstallationId, NativeHostId, OperationId, PackageId, ProviderId,
+    PublisherId, PublisherKeyId, SupportedVersions, TenantId, Version,
+};
+use mini_horizon_v2::provider_package::{
+    PackageManifest, PublisherTrust, Quarantine,
+    launch::{
+        LaunchApproval, LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError,
+        LaunchRefusal, LaunchScope, with_authorized_image,
+    },
+    supervised_health::PackageContext,
+    verify,
+};
+use mini_horizon_v2::recovery::{
     FenceConfirmationError, QueuedFenceError, QueuedFenceWrite, RecordedState, RecoveredRow,
     TaskKey, confirm_queued_fence, plan_scope,
 };
+use sha2::{Digest, Sha256};
+use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -300,12 +309,83 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
     });
 }
 
+struct AuditTrust {
+    manifest: PackageManifest,
+    key: [u8; 32],
+}
+
+impl PublisherTrust for AuditTrust {
+    fn public_key(&self, manifest: &PackageManifest) -> Option<[u8; 32]> {
+        (manifest == &self.manifest).then_some(self.key)
+    }
+}
+
+struct AuditAuthority<'a> {
+    scope: &'a LaunchScope<'a>,
+    manifest: &'a PackageManifest,
+    approval: LaunchApproval,
+}
+
+impl LaunchAuthority for AuditAuthority<'_> {
+    fn approve_launch(
+        &self,
+        scope: &LaunchScope<'_>,
+        manifest: &PackageManifest,
+    ) -> Result<LaunchApproval, LaunchRefusal> {
+        if scope != self.scope || manifest != self.manifest {
+            return Err(LaunchRefusal::Denied);
+        }
+        Ok(self.approval.clone())
+    }
+}
+
+struct LiveAudit<'a> {
+    session: &'a Session,
+    row: u64,
+    request: std::cell::Cell<Option<[u8; 16]>>,
+}
+
+impl LaunchAudit for LiveAudit<'_> {
+    fn record_intent(
+        &self,
+        scope: &LaunchScope<'_>,
+        manifest: &PackageManifest,
+        approval: &LaunchApproval,
+    ) -> Result<NonZeroU128, LaunchAuditFailure> {
+        let request = self.request.take().ok_or(LaunchAuditFailure::Unconfirmed)?;
+        let manifest_bytes = manifest
+            .signing_bytes()
+            .map_err(|_| LaunchAuditFailure::Unconfirmed)?;
+        let intent = format!(
+            "intent:{}/{}/{}/{:x}",
+            scope.tenant.as_str(),
+            scope.host.as_str(),
+            approval.installation.as_str(),
+            Sha256::digest(manifest_bytes)
+        );
+        let revision =
+            i64::try_from(approval.revision.get()).map_err(|_| LaunchAuditFailure::Unconfirmed)?;
+        let generation = self
+            .session
+            .insert(
+                request,
+                self.row,
+                &[ScalarRef::Text(&intent), ScalarRef::Integer(revision)],
+            )
+            .map_err(|_| LaunchAuditFailure::Unconfirmed)?;
+        if generation == 0 {
+            return Err(LaunchAuditFailure::Unconfirmed);
+        }
+        NonZeroU128::new(self.row.into()).ok_or(LaunchAuditFailure::Unconfirmed)
+    }
+}
+
 #[test]
 fn launch_intent_and_outcome_have_separate_durable_rows() {
     // These two columns and event values belong only to this disposable lab.
     const INTENT_ROW: u64 = 31;
     const OUTCOME_ROW: u64 = 32;
-    const INTENT: &str = "intent:tenant-a/host-a/install-a";
+    const INTENT_PREFIX: &str = "intent:tenant-a/host-a/install-a";
     const OUTCOME: &str = "outcome:fixture-abandoned-before-spawn";
     const AUTHORITY_REVISION: i64 = 7;
 
@@ -325,21 +405,99 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
     .unwrap();
     let other = deploy::enroll(&deployment, "auditneighbor", Profile::Private).unwrap();
 
+    let artifact = b"inert launch audit fixture";
+    let version = Version {
+        major: NonZeroU32::MIN,
+        minor: 0,
+        patch: 0,
+    };
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let trust = AuditTrust {
+        manifest: PackageManifest {
+            format: 1,
+            package: PackageId::new("lab.audit").unwrap(),
+            publisher: PublisherId::new("lab.publisher").unwrap(),
+            key: PublisherKeyId::new("lab.key").unwrap(),
+            package_version: version,
+            provider: ProviderId::new("lab.provider").unwrap(),
+            capability: CapabilityId::new("lab.health").unwrap(),
+            operations: [OperationId::new("observe").unwrap()].into(),
+            core_compatibility: SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap(),
+            artifact_bytes: artifact.len().try_into().unwrap(),
+            sha256: Sha256::digest(artifact).into(),
+        },
+        key: key.verifying_key().to_bytes(),
+    };
+    let expected_intent = format!(
+        "{INTENT_PREFIX}/{:x}",
+        Sha256::digest(trust.manifest.signing_bytes().unwrap())
+    );
+    let signature = key
+        .sign(&trust.manifest.signing_bytes().unwrap())
+        .to_bytes();
+    let mut quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let stage = quarantine
+        .stage(
+            verify(
+                trust.manifest.clone(),
+                &signature,
+                artifact,
+                version,
+                &trust,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let package = PackageContext {
+        quarantine: &quarantine,
+        core: version,
+        trust: &trust,
+    };
+    let tenant = TenantId::new("tenant-a").unwrap();
+    let host = NativeHostId::new("host-a").unwrap();
+    let scope = LaunchScope {
+        tenant: &tenant,
+        host: &host,
+        installation: &stage,
+    };
+    let authority = AuditAuthority {
+        scope: &scope,
+        manifest: &trust.manifest,
+        approval: LaunchApproval {
+            installation: InstallationId::new("install-a").unwrap(),
+            revision: NonZeroU64::new(AUTHORITY_REVISION.try_into().unwrap()).unwrap(),
+        },
+    };
+
     with_service(&deployment, &["auditwriter"], || {
         let session = Session::open(&audit).unwrap();
-        assert_ne!(
-            session
-                .insert(
-                    [31; 16],
-                    INTENT_ROW,
-                    &[
-                        ScalarRef::Text(INTENT),
-                        ScalarRef::Integer(AUTHORITY_REVISION)
-                    ],
-                )
-                .unwrap(),
-            0
-        );
+        let adapter = LiveAudit {
+            session: &session,
+            row: INTENT_ROW,
+            request: std::cell::Cell::new(Some([31; 16])),
+        };
+        let id = with_authorized_image(
+            &package,
+            &scope,
+            Some(&authority),
+            Some(&adapter),
+            |_, approval, intent| {
+                assert_eq!(approval, authority.approval);
+                intent
+            },
+        )
+        .unwrap();
+        assert_eq!(id.get(), u128::from(INTENT_ROW));
+        assert!(matches!(
+            with_authorized_image(
+                &package,
+                &scope,
+                Some(&authority),
+                Some(&adapter),
+                |_, _, _| panic!("reused audit attempt handed off")
+            ),
+            Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
+        ));
     });
 
     let intent_version = with_service(&deployment, &["auditwriter", "auditneighbor"], || {
@@ -351,7 +509,7 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
         assert_eq!(
             decode_scalars(&bytes).unwrap(),
             vec![
-                Scalar::Text(INTENT.into()),
+                Scalar::Text(expected_intent.as_str().into()),
                 Scalar::Integer(AUTHORITY_REVISION)
             ]
         );
@@ -387,7 +545,7 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
     with_service(&deployment, &["auditwriter"], || {
         let session = Session::open(&audit).unwrap();
         for (id, row, event, number) in [
-            (37, INTENT_ROW, INTENT, AUTHORITY_REVISION),
+            (37, INTENT_ROW, expected_intent.as_str(), AUTHORITY_REVISION),
             (38, OUTCOME_ROW, OUTCOME, i64::try_from(INTENT_ROW).unwrap()),
         ] {
             let Outcome::Data { version, bytes } = session.read([id; 16], row, &[0, 1]).unwrap()

@@ -174,3 +174,12 @@ Substituting the ID during audit denies launch even at the same
 revision. The production authority still must resolve the persistent
 installation record, and SSDB audit adapter and outcome integration
 remain open.
+
+## Build 6S update
+
+[Build 6S](../build-log/BUILD-006S.md) linked the real launch audit hook
+into the pinned live SSDB fixture. The sealed-image callback received its
+intent identity only after the enrolled client acknowledged the write.
+The intent contains the verified manifest digest and survived restart.
+Production event allocation and authenticated reconciliation after an
+uncertain write remain open.
