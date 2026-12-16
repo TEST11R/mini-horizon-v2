@@ -7,22 +7,23 @@ not to overwrite changes or invent new permissions.
 
 ## Verified facts for this batch
 
-- `f9a1e315679369b34db2a3984479f3b140ff1b4a`: prepare all required
-  app bindings or return none, identify missing optional ones, and recheck
-  every grant before returning the set. The native host completed the fixture.
-- `6e7ef35caba1440de3ab7fe3a5fdda4111d4ea41`: one absolute deadline
-  covers each supervised health exchange, including publisher checks before
-  and after the socket reply. A late check does not yield readiness.
-- [Build evidence](../build-log/BUILD-000A.md): 48 V2 tests, lint and offline
-  release passed at the source head above; two fresh builds produced
-  byte-identical native library and peer fixture. The latest pinned native
-  SSDB suite passed 22 tests at `ebb79b3`, not an enrolled service test.
+- `7f829ce4533473c72671a07b6d845f2edcd0b966`: queued recovery confirmation now requires both
+  the exact committed fence request and a fresh row. The file-backed SSDB
+  tests reject historical receipts after overwrite or restore.
+- [Build 6L evidence](../build-log/BUILD-006L.md): `sh -x ci/check.sh`
+  passed 49 V2 tests, lint, and locked release. The pinned SSDB storage
+  suite passed 22 tests (four crash cases), and the pinned client suite
+  passed 15. No service was started.
+- [Build repeatability](../build-log/BUILD-000A.md) was verified on the
+  prior source checkpoint. The native app preparation and provider health
+  deadline changes remain in the branch.
 
 ## Continue from here
 
 1. If the registered Fleet connection is exposed, select **srv22075** and
-   verify the host and its designated large data volume before creating
-   `horiozn-v2` there. The gateway is only a routing hop. Do not build or
+   verify the host and large data volume before creating `horiozn-v2`.
+   Migrate the latest verified source there through Fleet and run the
+   locked build before switching; keep the cloud copy intact. The gateway is only a routing hop. Do not build or
    copy files on it; do not use the deployment server for development.
 2. On that authorized, disposable development workspace, run the locked
    local checks. Advance provider isolation only with the unchanged
