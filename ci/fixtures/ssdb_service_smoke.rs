@@ -813,3 +813,102 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
         }
     });
 }
+
+#[test]
+fn ssdb_commit_generation_is_not_terminal_custody_confirmation() {
+    use mini_horizon_v2::recovery::{
+        CommittedReceipt, CurrentDispatchRow, DispatchIdentity, IndependentClosure,
+        TerminalConfirmationError, TerminalUpdateWrite, confirm_terminal_update,
+        guard_terminal_update,
+    };
+
+    let root = TempDir::new().unwrap();
+    let box_path = root.path().join("db");
+    deploy::init(&box_path).unwrap();
+    deploy::upgrade(&box_path).unwrap();
+    let fixture = deploy::enroll(&box_path, "fixturecustody", Profile::Private).unwrap();
+    let epoch = NonZeroU64::new(Endpoint::read(&fixture).unwrap().epoch).unwrap();
+
+    with_service(&box_path, &["fixturecustody"], || {
+        let session = Session::open(&fixture).unwrap();
+        let exact = DispatchIdentity {
+            scope: TaskKey {
+                tenant: TenantId::new("fixture-tenant").unwrap(),
+                client: ClientId::new("fixture-client").unwrap(),
+                task: NonZeroU64::new(8).unwrap(),
+            },
+            attempt: NonZeroU64::new(4).unwrap(),
+            dispatch_digest: [19; 32],
+        };
+        let row = exact.scope.task.get();
+        let digest = format!("{:02x?}", exact.dispatch_digest);
+        let dispatched_value = format!("dispatched/{digest}");
+        let terminal_value = format!("terminal/{digest}");
+        let attempt = i64::try_from(exact.attempt.get()).unwrap();
+        session
+            .insert(
+                [31; 16],
+                row,
+                &[
+                    ScalarRef::Text(&dispatched_value),
+                    ScalarRef::Integer(attempt),
+                ],
+            )
+            .unwrap();
+        let read = |request, tag: &str, state| {
+            let Outcome::Data { version, bytes } = session.read(request, row, &[0, 1]).unwrap()
+            else {
+                panic!("disposable dispatch row was missing");
+            };
+            assert_eq!(
+                decode_scalars(&bytes).unwrap(),
+                vec![Scalar::Text(tag.into()), Scalar::Integer(attempt)]
+            );
+            CurrentDispatchRow {
+                dispatch: exact.clone(),
+                epoch,
+                row_revision: NonZeroU64::new(version).unwrap(),
+                state,
+            }
+        };
+
+        let before = read([32; 16], &dispatched_value, RecordedState::Dispatched);
+        // Stub the prior dispatch and independent closure to isolate what
+        // the native SSDB response can prove about this subsequent CAS.
+        let prior = CommittedReceipt {
+            dispatch: exact.clone(),
+            row_revision: before.row_revision,
+            epoch,
+        };
+        let closure = IndependentClosure {
+            dispatch: exact.clone(),
+        };
+        let write = TerminalUpdateWrite {
+            proposal: guard_terminal_update(&exact, &before, Some(&prior), Some(&closure)).unwrap(),
+            request_id: [33; 16],
+        };
+        let commit_generation = session
+            .commit(
+                write.request_id,
+                &[Change::Update {
+                    row,
+                    version: before.row_revision.get(),
+                    values: &[
+                        ScalarRef::Text(&terminal_value),
+                        ScalarRef::Integer(attempt),
+                    ],
+                }],
+            )
+            .unwrap();
+        assert_ne!(commit_generation, 0);
+        let read_id = [34; 16];
+        let fresh = read(read_id, &terminal_value, RecordedState::Terminal);
+        assert!(fresh.row_revision > before.row_revision);
+        // A plausible current row and a successful generic commit response
+        // cannot authenticate this exact write. Do not synthesize a receipt.
+        assert_eq!(
+            confirm_terminal_update(&write, None, &fresh, read_id),
+            Err(TerminalConfirmationError::MissingReceipt)
+        );
+    });
+}

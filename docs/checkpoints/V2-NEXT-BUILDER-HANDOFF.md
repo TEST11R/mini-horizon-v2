@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: exact SSDB receipt lab compiled, live run pending
+
+[Canonical SSDB receipt fixture](../build-log/BUILD-006-SSDB-TERMINAL-RECEIPT.md)
+was written and formatted on srv22075 at
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-ssdb-terminal-receipt`.
+The cloud fallback had the exact pinned SSDB source. Its locked offline
+Rust 1.89.0 run verified that input and compiled both upstream binaries
+and the extended live fixture; both upstream parity tests passed.
+The new opt-in case was listed in the built executable but was not
+run: no Unix-socket service was started.
+
+The test uses disposable terminal metadata, not the Terminal V4
+product. It must deny custody even when a generic commit succeeds
+and a plausible exact row is observed, without an authenticated exact
+write receipt. Run those actual service assertions only on a suitable
+authorized socket host with verified source. A native protected
+receipt and strict provider isolation remain separate gates.
+
 ## Latest: confirm recovered terminal task metadata
 
 [Terminal task recovery confirmation](../build-log/BUILD-006-TERMINAL-CUSTODY.md)
