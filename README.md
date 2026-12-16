@@ -14,7 +14,8 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 4. [Application bootstrap](docs/APPLICATION-BOOTSTRAP.md) — manifests, resolution, provisioning and readiness.
 5. [Execution model](docs/EXECUTION-MODEL.md) — asynchronous tasks, events, workers, quotas and recovery.
 6. [Security model](docs/SECURITY-MODEL.md) — authority, tenancy, isolation and fail-closed behavior.
-7. [Roadmap](ROADMAP.md) — staged design and qualification gates.
+7. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
+8. [Roadmap](ROADMAP.md) — staged design and qualification gates.
 
 ## Design principles
 
@@ -23,13 +24,14 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 - **Control plane is not execution plane:** registration, discovery and planning do not themselves authorize effects.
 - **Async by default:** task submission returns an identifier; progress, result, cancellation and failure are observable independently.
 - **Qualification is explicit:** registered, enabled, healthy, qualified, available and granted are different states.
+- **Core-independent extensibility:** a compatible future component must be addable without editing or recompiling core source, through stable versioned contracts.
 - **Secure extension boundary:** native providers are trusted runtime code; external or third-party providers require process isolation and explicit contracts.
 - **Reuse before rewrite:** original components are mapped individually; no blind crate copying or premature framework rewrite.
 - **No false readiness:** unqualified ANP, ZERO, SSDB, AMF, Auth and remote execution remain unavailable.
 
 ## Repository status
 
-The repository was confirmed empty before this architecture baseline was written. This commit establishes documentation only. It does not claim that any V2 component, provider, scheduler, protocol or security control has been implemented or tested.
+The repository was confirmed empty before this architecture baseline was written. The current repository establishes documentation only, including the mandatory extensibility design. It does not claim that any V2 component, provider installer/loader, scheduler, protocol or security control has been implemented or tested.
 
 ## Source baseline
 
