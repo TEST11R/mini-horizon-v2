@@ -107,3 +107,74 @@ pub fn plan_scope(
     }
     Ok(plan)
 }
+
+/// Identifies one exact dispatch, not just the logical task or its latest ID.
+/// The digest is the canonical dispatch digest supplied by the caller, not
+/// a new wire format defined by this recovery planner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DispatchIdentity {
+    pub scope: TaskKey,
+    pub attempt: NonZeroU64,
+    pub dispatch_digest: [u8; 32],
+}
+
+/// Neither observation can be substituted for the other. Values must come
+/// from verified, separately scoped adapter evidence, never from app fields.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommittedReceipt {
+    pub dispatch: DispatchIdentity,
+    pub row_revision: NonZeroU64,
+    pub epoch: NonZeroU64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndependentClosure {
+    pub dispatch: DispatchIdentity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptDecision {
+    AwaitReceiptAndClosure,
+    AwaitCommittedReceipt,
+    AwaitIndependentClosure,
+    /// An adapter may preserve terminal metadata under a native version
+    /// comparison. This does not authorize disclosure or retry.
+    TerminalMetadataOnly {
+        epoch: NonZeroU64,
+        expected_revision: NonZeroU64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceMismatch {
+    Dispatch,
+    Epoch,
+}
+
+/// Evaluate verified recovery evidence without executing work or returning its
+/// payload. A read miss or timeout remains an absent observation, not proof of
+/// nonexecution, and never yields a retry decision.
+pub fn reconcile_dispatch(
+    exact: &DispatchIdentity,
+    current_epoch: NonZeroU64,
+    receipt: Option<&CommittedReceipt>,
+    closure: Option<&IndependentClosure>,
+) -> Result<ReceiptDecision, EvidenceMismatch> {
+    if receipt.is_some_and(|r| &r.dispatch != exact)
+        || closure.is_some_and(|c| &c.dispatch != exact)
+    {
+        return Err(EvidenceMismatch::Dispatch);
+    }
+    if receipt.is_some_and(|r| r.epoch != current_epoch) {
+        return Err(EvidenceMismatch::Epoch);
+    }
+    Ok(match (receipt, closure) {
+        (None, None) => ReceiptDecision::AwaitReceiptAndClosure,
+        (None, Some(_)) => ReceiptDecision::AwaitCommittedReceipt,
+        (Some(_), None) => ReceiptDecision::AwaitIndependentClosure,
+        (Some(receipt), Some(_)) => ReceiptDecision::TerminalMetadataOnly {
+            epoch: receipt.epoch,
+            expected_revision: receipt.row_revision,
+        },
+    })
+}

@@ -107,3 +107,65 @@ fn mixed_scope_duplicates_epoch_rollback_and_attempt_overflow_fail_closed() {
         Err(RecoveryError::LimitReached)
     );
 }
+
+#[test]
+fn receipt_and_independent_closure_are_required_for_exact_dispatch() {
+    use mini_horizon_v2::recovery::{
+        CommittedReceipt, DispatchIdentity, EvidenceMismatch, IndependentClosure, ReceiptDecision,
+        reconcile_dispatch,
+    };
+    let exact = DispatchIdentity {
+        scope: sample(1, RecordedState::Dispatched).key,
+        attempt: n(2),
+        dispatch_digest: [17; 32],
+    };
+    let receipt = CommittedReceipt {
+        dispatch: exact.clone(),
+        row_revision: n(4),
+        epoch: n(6),
+    };
+    let closure = IndependentClosure {
+        dispatch: exact.clone(),
+    };
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), None, None),
+        Ok(ReceiptDecision::AwaitReceiptAndClosure)
+    );
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), Some(&receipt), None),
+        Ok(ReceiptDecision::AwaitIndependentClosure)
+    );
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), None, Some(&closure)),
+        Ok(ReceiptDecision::AwaitCommittedReceipt)
+    );
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), Some(&receipt), Some(&closure)),
+        Ok(ReceiptDecision::TerminalMetadataOnly {
+            epoch: n(6),
+            expected_revision: n(4)
+        })
+    );
+    assert_eq!(
+        reconcile_dispatch(&exact, n(7), Some(&receipt), Some(&closure)),
+        Err(EvidenceMismatch::Epoch)
+    );
+    let mut stale = closure.clone();
+    stale.dispatch.attempt = n(1);
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), Some(&receipt), Some(&stale)),
+        Err(EvidenceMismatch::Dispatch)
+    );
+    stale.dispatch = exact.clone();
+    stale.dispatch.dispatch_digest[0] ^= 1;
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), None, Some(&stale)),
+        Err(EvidenceMismatch::Dispatch)
+    );
+    let mut wrong = receipt.clone();
+    wrong.dispatch.scope.client = ClientId::new("app.b").unwrap();
+    assert_eq!(
+        reconcile_dispatch(&exact, n(6), Some(&wrong), Some(&closure)),
+        Err(EvidenceMismatch::Dispatch)
+    );
+}

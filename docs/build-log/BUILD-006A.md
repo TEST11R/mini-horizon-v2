@@ -23,3 +23,5 @@ Rust 1.85.0, `sh -x ci/check.sh`: formatting, Clippy with warnings denied,
 locked offline tests (32 passed, zero failed/ignored), and release passed.
 The workspace was materialized from 59 files verified against the exact Git
 tree in a new local folder. No gateway or development-server changes.
+
+Published: `946dc2e6042c02e5fc439765bab31399f301e786`.
