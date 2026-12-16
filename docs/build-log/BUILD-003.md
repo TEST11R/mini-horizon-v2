@@ -17,3 +17,5 @@ operations, cross-runtime handles, and stale provider generations across
 replacement. No provider process, task executor, durable store, or canonical
 Auth/AMF adapter exists yet. Next: native host resource reservations and an
 in-memory task engine for a bounded built-in operation.
+
+Published: `dd5158761b0b6a69843b5a9b131983e4f26a15f1`.
