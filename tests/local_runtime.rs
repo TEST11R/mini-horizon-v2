@@ -6,7 +6,7 @@ use mini_horizon_v2::contracts::{
     CapabilityDescriptor, CapabilityId, ClientDescriptor, ClientId, OperationId,
     ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
 };
-use mini_horizon_v2::local_runtime::LocalRuntime;
+use mini_horizon_v2::local_runtime::{LocalRuntime, PrepareError};
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
 use mini_horizon_v2::tasks::{
     CheckedAdd, NativeCleanup, Start, TaskError, TaskEvent, TaskSnapshot, TaskState, Ticket,
@@ -18,12 +18,16 @@ use std::time::{Duration, Instant};
 struct FixtureAuthority {
     enabled: Cell<bool>,
     on_check: Cell<Option<(usize, Instant)>>,
+    rotate_on: Cell<Option<usize>>,
+    revision: Cell<NonZeroU64>,
 }
 impl FixtureAuthority {
     fn enabled() -> Self {
         Self {
             enabled: Cell::new(true),
             on_check: Cell::new(None),
+            rotate_on: Cell::new(None),
+            revision: Cell::new(NonZeroU64::MIN),
         }
     }
 }
@@ -55,8 +59,16 @@ impl OperationAuthority for FixtureAuthority {
                 self.on_check.set(Some((checks - 1, deadline)));
             }
         }
+        if let Some(remaining) = self.rotate_on.get() {
+            if remaining == 1 {
+                self.rotate_on.set(None);
+                self.revision.set(NonZeroU64::new(2).unwrap());
+            } else {
+                self.rotate_on.set(Some(remaining - 1));
+            }
+        }
         if self.enabled.get() && scope.operation.as_str() == "checked-add" {
-            Ok(NonZeroU64::MIN)
+            Ok(self.revision.get())
         } else {
             Err(BindingError::Denied)
         }
@@ -480,4 +492,108 @@ fn late_final_authority_reply_cannot_publish_a_native_result() {
         runtime.finish_native(&two, b"app-two", &available),
         Ok(TaskState::Completed)
     );
+}
+
+#[test]
+fn client_preparation_yields_required_handles_and_reports_optional_gaps() {
+    let auth = FixtureAuthority::enabled();
+    let (mut runtime, mut one, two) = setup(&auth);
+    let optional = CapabilityId::new("fixture.optional").unwrap();
+    let optional_op = OperationId::new("optional").unwrap();
+    one.requirements.push(Requirement {
+        capability: optional.clone(),
+        versions: one.requirements[0].versions,
+        required: false,
+        operations: [optional_op.clone()].into(),
+    });
+    runtime
+        .replace_client(one.clone(), b"app-one", NonZeroU64::MIN)
+        .unwrap();
+
+    let required = &one.requirements[0];
+    let required_op = required.operations.first().unwrap();
+    let app = runtime.client(&one, b"app-one").unwrap();
+    let mut prepared = app.prepare_bindings().unwrap();
+    assert!(prepared.initial_coverage().missing_required.is_empty());
+    assert_eq!(
+        prepared.initial_coverage().missing_optional,
+        [(optional.clone(), optional_op.clone())].into()
+    );
+    assert!(prepared.take(&optional, &optional_op).is_none());
+    let only = prepared.take(&required.capability, required_op).unwrap();
+    assert!(prepared.take(&required.capability, required_op).is_none());
+    assert_eq!(
+        runtime.client(&two, b"app-two").unwrap().coverage(&[&only]),
+        Err(BindingError::Denied)
+    );
+
+    let ticket = runtime
+        .client(&one, b"app-one")
+        .unwrap()
+        .submit(
+            only,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 35, right: 7 },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    let Start::Started(attempt) = runtime.start_native(&one, b"app-one", &ticket).unwrap() else {
+        panic!("required operation should run on the native host");
+    };
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &attempt),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(
+        runtime.client(&one, b"app-one").unwrap().observe(&ticket),
+        Ok((TaskState::Completed, Some(42)))
+    );
+}
+
+#[test]
+fn no_prepared_handles_escape_a_required_denial_or_a_changed_grant() {
+    let auth = FixtureAuthority::enabled();
+    let (mut runtime, mut one, two) = setup(&auth);
+    let denied = OperationId::new("zz-unavailable").unwrap();
+    one.requirements[0].operations.insert(denied.clone());
+    runtime
+        .replace_client(one.clone(), b"app-one", NonZeroU64::MIN)
+        .unwrap();
+    assert!(matches!(
+        runtime.client(&one, b"app-one").unwrap().prepare_bindings(),
+        Err(PrepareError::Required { operation, reason: BindingError::Denied, .. }) if operation == denied
+    ));
+    auth.rotate_on.set(Some(2));
+    assert!(matches!(
+        runtime.client(&two, b"app-two").unwrap().prepare_bindings(),
+        Err(PrepareError::Revalidation(BindingError::Stale))
+    ));
+    // Fresh preparation succeeds once the authority is stable again.
+    assert!(
+        runtime
+            .client(&two, b"app-two")
+            .unwrap()
+            .prepare_bindings()
+            .is_ok()
+    );
+
+    let mut blocked = two.clone();
+    blocked.requirements.push(Requirement {
+        capability: CapabilityId::new("fixture.required-missing").unwrap(),
+        versions: blocked.requirements[0].versions,
+        required: true,
+        operations: [OperationId::new("missing").unwrap()].into(),
+    });
+    runtime
+        .replace_client(blocked.clone(), b"app-two", NonZeroU64::MIN)
+        .unwrap();
+    auth.rotate_on.set(Some(1));
+    assert!(matches!(
+        runtime
+            .client(&blocked, b"app-two")
+            .unwrap()
+            .prepare_bindings(),
+        Err(PrepareError::BlockedPlan)
+    ));
+    assert_eq!(auth.rotate_on.get(), Some(1));
 }

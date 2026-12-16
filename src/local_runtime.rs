@@ -7,14 +7,16 @@ use crate::bindings::{
     OperationAuthority,
 };
 use crate::bootstrap::{
-    AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan,
+    AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan, PlanState,
 };
+use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
     Access, CheckedAdd, NativeCleanup, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent,
     TaskSnapshot, TaskState, Ticket,
 };
+use std::collections::BTreeMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Instant;
 
@@ -31,6 +33,40 @@ pub struct LocalRuntime<'trust> {
 pub struct ClientTransition {
     pub revision: NonZeroU64,
     pub native_cleanup: NativeCleanup,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrepareError {
+    App(BootstrapError),
+    BlockedPlan,
+    Required {
+        capability: CapabilityId,
+        operation: OperationId,
+        reason: BindingError,
+    },
+    Revalidation(BindingError),
+    Incomplete,
+}
+
+/// An initial set of scoped handles, not an activation or a readiness
+/// guarantee. Every use still rechecks catalogue state and authority.
+pub struct PreparedBindings {
+    handles: BTreeMap<(CapabilityId, OperationId), Binding>,
+    coverage: BindingCoverage,
+}
+
+impl PreparedBindings {
+    /// Startup-time diagnostic only; not a live authorization decision.
+    pub fn initial_coverage(&self) -> &BindingCoverage {
+        &self.coverage
+    }
+
+    /// Consume one exact prepared handle. A different operation, capability
+    /// or app cannot use it, and removing a handle cannot mint another.
+    pub fn take(&mut self, capability: &CapabilityId, operation: &OperationId) -> Option<Binding> {
+        self.handles
+            .remove(&(capability.clone(), operation.clone()))
+    }
 }
 
 pub struct LocalClient<'run, 'trust, 'app> {
@@ -230,6 +266,48 @@ impl LocalClient<'_, '_, '_> {
             request,
             Some(self.runtime.authority),
         )
+    }
+
+    /// Resolve only the operations in the verified client manifest, with
+    /// required operations first. A required failure returns no handles.
+    /// An optional refusal is recorded as a gap, never as a fallback grant.
+    pub fn prepare_bindings(&self) -> Result<PreparedBindings, PrepareError> {
+        let plan = self.plan().map_err(PrepareError::App)?;
+        if plan.state == PlanState::Blocked {
+            return Err(PrepareError::BlockedPlan);
+        }
+        let mut requirements: Vec<_> = self.manifest.requirements.iter().collect();
+        requirements.sort_by_key(|requirement| (!requirement.required, &requirement.capability));
+        let mut handles = BTreeMap::new();
+        for requirement in requirements {
+            for operation in &requirement.operations {
+                match self.bind(BindRequest {
+                    capability: &requirement.capability,
+                    operation,
+                }) {
+                    Ok(handle) => {
+                        handles.insert((requirement.capability.clone(), operation.clone()), handle);
+                    }
+                    Err(reason) if requirement.required => {
+                        return Err(PrepareError::Required {
+                            capability: requirement.capability.clone(),
+                            operation: operation.clone(),
+                            reason,
+                        });
+                    }
+                    Err(BindingError::Denied | BindingError::Unqualified) => {}
+                    Err(reason) => return Err(PrepareError::Revalidation(reason)),
+                }
+            }
+        }
+        let existing: Vec<_> = handles.values().collect();
+        let coverage = self
+            .coverage(&existing)
+            .map_err(PrepareError::Revalidation)?;
+        if coverage.plan_state == PlanState::Blocked || !coverage.missing_required.is_empty() {
+            return Err(PrepareError::Incomplete);
+        }
+        Ok(PreparedBindings { handles, coverage })
     }
 
     pub fn coverage(&self, bindings: &[&Binding]) -> Result<BindingCoverage, BindingError> {
