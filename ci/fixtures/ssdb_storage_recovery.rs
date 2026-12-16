@@ -144,3 +144,91 @@ fn restored_native_store_rejects_stale_guarded_terminal_publication() {
     assert_eq!(untouched.get(key).unwrap().unwrap().value(), b"dispatched");
     assert_eq!(untouched.generation(), 1);
 }
+
+#[test]
+fn guarded_terminal_write_replays_only_its_receipt_after_native_reopen() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("flat");
+    let identity = Identity {
+        building: [41; 16],
+        flat: [43; 16],
+    };
+    let scope = Scope::initial(identity);
+    let key = FlatKey::generate().unwrap();
+    provision(&path, identity, &key).unwrap();
+    let row_key = b"task";
+    assert_eq!(
+        commit_once(
+            &path,
+            scope,
+            &key,
+            RequestId([11; 16]),
+            &[Mutation::Put {
+                key: row_key,
+                value: b"dispatched",
+            }]
+        )
+        .unwrap(),
+        1
+    );
+    let initial = Flat::open_scoped(&path, scope, &key).unwrap();
+    let version = number(initial.get(row_key).unwrap().unwrap().version());
+    initial.abort();
+
+    let exact = DispatchIdentity {
+        scope: TaskKey {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: ClientId::new("fixture.app").unwrap(),
+            task: number(4),
+        },
+        attempt: number(2),
+        dispatch_digest: [17; 32],
+    };
+    let current = CurrentDispatchRow {
+        dispatch: exact.clone(),
+        epoch: scope.epoch,
+        row_revision: version,
+        state: RecordedState::Dispatched,
+    };
+    // This fixture supplies closure evidence; the real native store handles
+    // atomic storage and idempotency, not the external effect itself.
+    let receipt = CommittedReceipt {
+        dispatch: exact.clone(),
+        row_revision: version,
+        epoch: scope.epoch,
+    };
+    let closure = IndependentClosure {
+        dispatch: exact.clone(),
+    };
+    let terminal = guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure)).unwrap();
+    let (_, epoch, revision) = terminal.condition();
+    assert_eq!(epoch, scope.epoch);
+    let request = RequestId([12; 16]);
+    let mutation = [Mutation::CompareAndSet {
+        key: row_key,
+        expected_version: Some(revision.get()),
+        value: b"terminal",
+    }];
+    assert_eq!(
+        commit_once(&path, scope, &key, request, &mutation).unwrap(),
+        2
+    );
+    assert_eq!(ssdb_storage::recover_scoped(&path, scope, &key).unwrap(), 2);
+    assert_eq!(
+        commit_once(&path, scope, &key, request, &mutation).unwrap(),
+        2
+    );
+
+    let altered = [Mutation::CompareAndSet {
+        key: row_key,
+        expected_version: Some(revision.get()),
+        value: b"changed",
+    }];
+    assert!(matches!(
+        commit_once(&path, scope, &key, request, &altered),
+        Err(Error::RequestConflict)
+    ));
+    let reopened = Flat::open_scoped(&path, scope, &key).unwrap();
+    assert_eq!(reopened.generation(), 2);
+    assert_eq!(reopened.get(row_key).unwrap().unwrap().value(), b"terminal");
+}

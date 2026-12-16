@@ -16,3 +16,5 @@ Rust 1.85.0 `sh -x ci/check.sh`: formatting, Clippy with warnings denied,
 includes a missing shared dependency blocking the plan, deterministic order
 after provisioning its metadata, and rejection of a cycle without publishing
 an order for it. No live provider was started.
+
+Published: `2737adc45366ea86518bf5c8ce93a4ca30e93ccc`.
