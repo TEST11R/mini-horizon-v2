@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal Enrollment trait lab
+
+[Build 8 enrollment lab](../build-log/BUILD-008-ENROLLMENT-CONTRACT.md)
+passed all four selected pinned Terminal contract tests on srv22075,
+Rust 1.89.0 locked offline with Git unavailable. It exercises the
+real v1 `Enrollment` trait on the one-pass local receipt and denies
+a neighboring identity, duplicate registration and production
+Mini Horizon selection. This uses a lab claim and verifier, no
+real service or product enrollment.
+
+Use `/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-enrollment-contract`.
+The product can progress when Terminal has authentic app/publisher
+enrollment and exact current Ship authority. Neither providing a
+view nor returning a lab receipt qualifies the real file/console
+route. Use that gate rather than accumulating further enrollment
+doubles.
+
 ## Latest: one-pass application enrollment receipt
 
 [Build 2 enrollment receipt](../build-log/BUILD-002-SINGLE-PASS-ENROLLMENT.md)

@@ -385,3 +385,80 @@ fn terminal_contract_native_workload_progress_obeys_grant_revocation() {
     ));
     assert_eq!(runtime.abandon_native(&attempt), Ok(()));
 }
+
+// The upstream v1 trait is real; this claim and verifier remain lab
+// doubles. A production client must bring authenticated publisher,
+// exact manifest and current product enrollment from its own authority.
+struct LabTerminalClaim<'a> {
+    evidence: &'a [u8],
+    manifest: &'a Manifest,
+}
+
+struct LabTerminalEnrollment<'run, 'trust> {
+    runtime: std::cell::RefCell<&'run mut LocalRuntime<'trust>>,
+}
+
+impl<'run, 'trust> LabTerminalEnrollment<'run, 'trust> {
+    fn new(runtime: &'run mut LocalRuntime<'trust>) -> Self {
+        Self {
+            runtime: std::cell::RefCell::new(runtime),
+        }
+    }
+}
+
+impl<'run, 'trust> v1::Enrollment for LabTerminalEnrollment<'run, 'trust> {
+    type SignedClaim = LabTerminalClaim<'run>;
+    type Receipt = mini_horizon_v2::bootstrap::RegistrationView;
+    type Error = BootstrapError;
+
+    fn enroll(&self, claim: &Self::SignedClaim) -> Result<Self::Receipt, Self::Error> {
+        self.runtime
+            .borrow_mut()
+            .enroll_client(claim.evidence, claim.manifest.clone())
+    }
+}
+
+#[test]
+fn terminal_contract_enrollment_receipt_is_exact_and_not_an_operation_grant() {
+    use arcum_infra::v1::Enrollment;
+
+    let authority = FixtureAuthority::enabled();
+    authority.enabled.set(false);
+    let mut runtime =
+        LocalRuntime::new(&authority, &authority, NonZeroUsize::MIN, NonZeroUsize::MIN);
+    let manifest = manifest("fixture.one");
+    let adapter = LabTerminalEnrollment::new(&mut runtime);
+
+    assert_eq!(
+        adapter.enroll(&LabTerminalClaim {
+            evidence: b"app-two",
+            manifest: &manifest
+        }),
+        Err(BootstrapError::Denied)
+    );
+    let claim = LabTerminalClaim {
+        evidence: b"app-one",
+        manifest: &manifest,
+    };
+    let receipt = adapter.enroll(&claim).unwrap();
+    assert_eq!(receipt.identity.client, manifest.client.id);
+    assert_eq!(receipt.identity.publisher, manifest.client.publisher);
+    assert_eq!(receipt.manifest_version, manifest.client.manifest_version);
+    assert_eq!(receipt.deployment_revision, NonZeroU64::MIN);
+    assert!(matches!(
+        adapter.enroll(&claim),
+        Err(BootstrapError::Registry(_))
+    ));
+    assert!(matches!(
+        Compatibility::select(RuntimePath::MiniHorizon, v1::VERSION, adapter),
+        Err(RuntimeUnavailable::MiniHorizonUnqualified)
+    ));
+    let client = runtime.client(&manifest, b"app-one").unwrap();
+    let requirement = &manifest.requirements[0];
+    assert!(client
+        .bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        })
+        .is_err());
+}
