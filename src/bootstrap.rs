@@ -5,7 +5,7 @@ use crate::contracts::{
     CapabilityId, ClientDescriptor, ClientId, OperationId, ProviderId, PublisherId,
     SupportedVersions, TenantId, Version,
 };
-use crate::registry::{Catalogues, RegistryError};
+use crate::registry::{Catalogues, RegistryError, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_REQUIREMENTS: usize = 64;
@@ -169,12 +169,7 @@ impl ApplicationClients {
                     } else {
                         catalogues
                             .providers_for(&app.tenant, &requirement.capability)
-                            .max_by(|a, b| {
-                                a.descriptor
-                                    .implementation_version
-                                    .cmp(&b.descriptor.implementation_version)
-                                    .then_with(|| b.descriptor.id.cmp(&a.descriptor.id))
-                            })
+                            .max_by(|a, b| prefer_provider(&a.descriptor, &b.descriptor))
                             .map_or(Selection::MissingProvider, |record| Selection::Candidate {
                                 provider: record.descriptor.id.clone(),
                                 contract,

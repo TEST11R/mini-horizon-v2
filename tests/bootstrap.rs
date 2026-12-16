@@ -584,4 +584,95 @@ mod binding_cases {
             Ok((TaskState::Completed, Some(42)))
         );
     }
+
+    #[test]
+    fn picks_eligible_provider_before_requesting_exact_grant_and_never_falls_back_on_denial() {
+        use std::cell::RefCell;
+        struct ExactAuthority {
+            expected: ProviderId,
+            permit: Cell<bool>,
+            calls: RefCell<Vec<ProviderId>>,
+        }
+        impl OperationAuthority for ExactAuthority {
+            fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+                self.calls.borrow_mut().push(scope.provider.clone());
+                if self.permit.get() && scope.provider == self.expected {
+                    Ok(NonZeroU64::MIN)
+                } else {
+                    Err(BindingError::Denied)
+                }
+            }
+        }
+        let (v, m) = fixture();
+        let mut c = Catalogues::default();
+        let mut apps = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let low = ProviderId::new("sample.a").unwrap();
+        let high = ProviderId::new("sample.newest").unwrap();
+        let op = OperationId::new("read").unwrap();
+        install(&mut c, &v.0.tenant, &m.requirements[0]);
+        c.register_provider(
+            &v.0.tenant,
+            ProviderDescriptor {
+                id: high.clone(),
+                implementation_version: Version {
+                    minor: 2,
+                    ..version()
+                },
+                capability: m.requirements[0].capability.clone(),
+                supports: m.requirements[0].versions,
+            },
+        )
+        .unwrap();
+        apps.register(&mut c, Some(&v), b"fixture", m.clone())
+            .unwrap();
+        for p in [&low, &high] {
+            manager
+                .register(&v.0.tenant, p, [op.clone()].into())
+                .unwrap();
+        }
+        manager
+            .observe(&v.0.tenant, &low, NonZeroU64::MIN, true, true)
+            .unwrap();
+        manager
+            .transition(&v.0.tenant, &low, NonZeroU64::MIN, ProviderState::Enabled)
+            .unwrap();
+
+        let authority = ExactAuthority {
+            expected: low.clone(),
+            permit: Cell::new(true),
+            calls: RefCell::new(Vec::new()),
+        };
+        assert!(
+            manager
+                .bind(
+                    &apps,
+                    &c,
+                    context(&v, &m),
+                    request(&m, &op),
+                    Some(&authority)
+                )
+                .is_ok()
+        );
+        assert_eq!(&*authority.calls.borrow(), &[low]);
+
+        manager
+            .observe(&v.0.tenant, &high, NonZeroU64::MIN, true, true)
+            .unwrap();
+        manager
+            .transition(&v.0.tenant, &high, NonZeroU64::MIN, ProviderState::Enabled)
+            .unwrap();
+        authority.calls.borrow_mut().clear();
+        assert!(matches!(
+            manager.bind(
+                &apps,
+                &c,
+                context(&v, &m),
+                request(&m, &op),
+                Some(&authority)
+            ),
+            Err(BindingError::Denied)
+        ));
+        assert_eq!(&*authority.calls.borrow(), &[high]);
+    }
 }

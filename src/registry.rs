@@ -7,6 +7,7 @@ use crate::contracts::{
     CapabilityDescriptor, CapabilityId, ClientDescriptor, ClientId, ProviderDescriptor, ProviderId,
     TenantId,
 };
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::num::NonZeroU64;
 
@@ -149,4 +150,11 @@ impl Catalogues {
                 (scope == tenant && &record.descriptor.capability == capability).then_some(record)
             })
     }
+}
+
+/// Deterministic preference among candidates already deemed eligible by the caller.
+pub(crate) fn prefer_provider(a: &ProviderDescriptor, b: &ProviderDescriptor) -> Ordering {
+    a.implementation_version
+        .cmp(&b.implementation_version)
+        .then_with(|| b.id.cmp(&a.id))
 }

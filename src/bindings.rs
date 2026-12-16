@@ -3,7 +3,7 @@
 
 use crate::bootstrap::{AppVerifier, ApplicationClients, BootstrapError, Manifest, Selection};
 use crate::contracts::{CapabilityId, ClientId, OperationId, ProviderId, TenantId, Version};
-use crate::registry::Catalogues;
+use crate::registry::{Catalogues, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -237,29 +237,41 @@ impl BindingManager {
         else {
             return Err(BindingError::Denied);
         };
-        let Some(Selection::Candidate { provider, contract }) =
-            plan.selections.get(request.capability)
+        let Some(Selection::Candidate { contract, .. }) = plan.selections.get(request.capability)
         else {
             return Err(BindingError::Denied);
         };
         let record = catalogues
             .client(&actor.tenant, &actor.client)
             .ok_or(BindingError::Denied)?;
-        let generation = self
-            .providers
-            .get(&(actor.tenant.clone(), provider.clone()))
-            .ok_or(BindingError::Denied)?
-            .generation;
+        let (provider, generation) = catalogues
+            .providers_for(&actor.tenant, request.capability)
+            .filter_map(|candidate| {
+                let descriptor = &candidate.descriptor;
+                let live = self
+                    .providers
+                    .get(&(actor.tenant.clone(), descriptor.id.clone()))?;
+                (live.state == ProviderState::Enabled
+                    && live.healthy
+                    && live.qualified
+                    && live.operations.contains(request.operation))
+                .then_some((descriptor, live.generation))
+            })
+            .max_by(|(a, _), (b, _)| prefer_provider(a, b))
+            .map(|(descriptor, generation)| (descriptor.id.clone(), generation))
+            .ok_or(BindingError::Denied)?;
         let scope = Scope {
             tenant: actor.tenant,
             client: actor.client,
             capability: request.capability.clone(),
-            provider: provider.clone(),
+            provider,
             contract: *contract,
             operation: request.operation.clone(),
             provider_generation: generation,
         };
         self.enabled(&scope)?;
+        // An explicit policy denial for this exact eligible provider never
+        // causes an unrequested fallback to another implementation.
         let grant_revision = authority.grant_revision(&scope)?;
         Ok(Binding {
             scope,

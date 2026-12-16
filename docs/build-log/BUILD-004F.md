@@ -16,3 +16,5 @@ regression observed a running task, saturated a second attempt, cancelled
 the first, then proved its late completion failed while the second completed
 with the correct result. No external execution, production authority, or
 persistent task engine was enabled.
+
+Published: `cd3f026328bd9e84ff2da8f391734eada5d5e41d`.
