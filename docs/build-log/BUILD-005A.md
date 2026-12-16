@@ -27,3 +27,5 @@ altered manifest, altered bytes, untrusted/revoked key, format and core mismatch
 The fixtures are inert bytes, not a qualified provider process. Next: an
 immutable staging store, fresh trust recheck, and independently proven OS
 isolation before any external process starts.
+
+Published: `8ec8a675762090e5eb851ba5e8dcdeb33165d149`.

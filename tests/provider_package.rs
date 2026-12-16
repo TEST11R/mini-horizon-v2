@@ -115,3 +115,54 @@ fn revoked_unknown_malformed_and_incompatible_packages_are_denied() {
         Err(PackageError::InvalidManifest)
     ));
 }
+
+#[test]
+fn quarantine_is_bounded_immutable_and_checks_current_trust() {
+    use mini_horizon_v2::provider_package::{Quarantine, StagingError};
+    use std::num::NonZeroUsize;
+
+    let (key, mut trust, manifest) = fixture();
+    let mut bin = Quarantine::new(
+        NonZeroUsize::new(ARTIFACT.len()).unwrap(),
+        NonZeroUsize::new(1).unwrap(),
+    );
+    let admit = |m: PackageManifest, t: &Trust| {
+        let signed = key.sign(&m.signing_bytes().unwrap()).to_bytes();
+        verify(m, &signed, ARTIFACT, v(0), t).unwrap()
+    };
+    let id = bin.stage(admit(manifest.clone(), &trust)).unwrap();
+    assert_eq!(bin.stage(admit(manifest.clone(), &trust)), Ok(id.clone()));
+
+    let mut replacement = manifest.clone();
+    replacement
+        .operations
+        .insert(OperationId::new("changed").unwrap());
+    assert_eq!(
+        bin.stage(admit(replacement, &trust)),
+        Err(StagingError::Conflict)
+    );
+    let mut next = manifest.clone();
+    next.package_version = v(1);
+    assert_eq!(
+        bin.stage(admit(next.clone(), &trust)),
+        Err(StagingError::Full)
+    );
+
+    assert_eq!(
+        bin.reverify(&id, v(0), &trust).unwrap().artifact(),
+        ARTIFACT
+    );
+    trust.revoked = true;
+    assert!(matches!(
+        bin.reverify(&id, v(0), &trust),
+        Err(StagingError::Verification(PackageError::UntrustedPublisher))
+    ));
+    bin.remove(&id).unwrap();
+    assert!(matches!(
+        bin.reverify(&id, v(0), &trust),
+        Err(StagingError::Missing)
+    ));
+
+    trust.revoked = false;
+    assert!(bin.stage(admit(next, &trust)).is_ok());
+}
