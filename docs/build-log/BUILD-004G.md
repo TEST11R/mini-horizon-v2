@@ -17,3 +17,5 @@ for the other, confirms binding coverage, refuses foreign observation and
 cancellation, and obtains the original app's native result without a worker
 catalogue registration or fleet lease. Fixtures supply lab authority only.
 Not a deployed service or the Terminal pilot.
+
+Published: `20fd8eb5997f17611d3dc7b46c3f5d6d5ca5fe63`.

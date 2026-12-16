@@ -11,7 +11,9 @@ use crate::bootstrap::{
 };
 use crate::native_host::{HostCapacity, NativeHost};
 use crate::registry::Catalogues;
-use crate::tasks::{Access, CheckedAdd, NativeQueue, TaskError, TaskState, Ticket};
+use crate::tasks::{
+    Access, CheckedAdd, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent, TaskState, Ticket,
+};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Instant;
 
@@ -126,6 +128,54 @@ impl<'trust> LocalRuntime<'trust> {
             expected_revision,
         )
     }
+    /// Host-driver operation, not part of the application interface.
+    pub fn start_native(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        ticket: &Ticket,
+    ) -> Result<Start, TaskError> {
+        self.with_task_access(manifest, evidence, |queue, access| {
+            queue.start(access, ticket)
+        })
+    }
+
+    /// Host-driver operation. The token is exact and still requires current
+    /// identity and grant, and no caller-supplied output is accepted.
+    pub fn finish_native(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        attempt: &TaskAttempt,
+    ) -> Result<TaskState, TaskError> {
+        self.with_task_access(manifest, evidence, |queue, access| {
+            queue.finish_attempt(access, attempt)
+        })
+    }
+
+    pub fn collect_expired_tasks(&mut self) -> usize {
+        self.tasks.collect_expired()
+    }
+
+    fn with_task_access<R>(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        call: impl FnOnce(&mut NativeQueue, &Access<'_>) -> R,
+    ) -> R {
+        let access = Access {
+            bindings: &self.bindings,
+            clients: &self.clients,
+            catalogues: &self.catalogues,
+            app: AppContext {
+                manifest,
+                evidence,
+                verifier: Some(self.verifier),
+            },
+            authority: Some(self.authority),
+        };
+        call(&mut self.tasks, &access)
+    }
 }
 
 impl LocalClient<'_, '_, '_> {
@@ -166,22 +216,9 @@ impl LocalClient<'_, '_, '_> {
         )
     }
 
-    // Split the trusted runtime borrows: policy stays shared while the queue
-    // is uniquely borrowed and no caller gets the raw queue instance.
     fn with_queue<R>(&mut self, call: impl FnOnce(&mut NativeQueue, &Access<'_>) -> R) -> R {
-        let rt = &mut *self.runtime;
-        let access = Access {
-            bindings: &rt.bindings,
-            clients: &rt.clients,
-            catalogues: &rt.catalogues,
-            app: AppContext {
-                manifest: self.manifest,
-                evidence: self.evidence,
-                verifier: Some(rt.verifier),
-            },
-            authority: Some(rt.authority),
-        };
-        call(&mut rt.tasks, &access)
+        self.runtime
+            .with_task_access(self.manifest, self.evidence, call)
     }
 
     pub fn submit(
@@ -198,8 +235,8 @@ impl LocalClient<'_, '_, '_> {
         self.with_queue(|queue, access| queue.observe(access, ticket))
     }
 
-    pub fn drive(&mut self, ticket: &Ticket) -> Result<TaskState, TaskError> {
-        self.with_queue(|queue, access| queue.drive(access, ticket))
+    pub fn progress(&mut self, ticket: &Ticket) -> Result<Vec<TaskEvent>, TaskError> {
+        self.with_queue(|queue, access| queue.progress(access, ticket).map(<[TaskEvent]>::to_vec))
     }
 
     pub fn cancel(&mut self, ticket: &Ticket) -> Result<(), TaskError> {

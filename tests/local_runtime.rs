@@ -8,7 +8,7 @@ use mini_horizon_v2::contracts::{
 };
 use mini_horizon_v2::local_runtime::LocalRuntime;
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
-use mini_horizon_v2::tasks::{CheckedAdd, TaskError, TaskState};
+use mini_horizon_v2::tasks::{CheckedAdd, Start, TaskError, TaskEvent, TaskState};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
@@ -146,8 +146,26 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
             Err(TaskError::Binding(BindingError::Denied))
         );
     }
+    assert!(matches!(
+        runtime.start_native(&two, b"app-two", &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+    let Start::Started(attempt) = runtime.start_native(&one, b"app-one", &ticket).unwrap() else {
+        panic!("native host did not reserve the submitted ticket");
+    };
+    {
+        let mut original = runtime.client(&one, b"app-one").unwrap();
+        assert_eq!(original.observe(&ticket), Ok((TaskState::Running, None)));
+        assert_eq!(
+            original.progress(&ticket),
+            Ok(vec![TaskEvent::Queued, TaskEvent::Started])
+        );
+    }
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &attempt),
+        Ok(TaskState::Completed)
+    );
     let mut original = runtime.client(&one, b"app-one").unwrap();
-    assert_eq!(original.drive(&ticket), Ok(TaskState::Completed));
     assert_eq!(
         original.observe(&ticket),
         Ok((TaskState::Completed, Some(13)))
