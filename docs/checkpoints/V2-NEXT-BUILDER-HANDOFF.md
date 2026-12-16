@@ -78,3 +78,11 @@ The next provider gate binds a verified quarantine installation to the
 launched child's lifetime through the package supervisor. Keep the srv22075
 strict-probe failure open and continue native SSDB recovery adapter work
 independently.
+
+## Build 5M update
+
+[Build 5M](../build-log/BUILD-005M.md) completed the combined lab probe through
+the package supervisor. The exact quarantined bytes ran under Bubblewrap,
+and restaging identical bytes closed the original child's health channel.
+The next provider gate is a runtime launch path that preserves verified
+executable custody and checks explicit authority before spawn.

@@ -30,7 +30,11 @@ int main(int argc, char **argv) {
     frame[5] = 2;
     frame[19] = 1;
     frame[20] = 1;
-    int ok = transfer(fd, frame, sizeof(frame), 1);
+    if (!transfer(fd, frame, sizeof(frame), 1)) return 14;
+    ssize_t remaining;
+    do {
+        remaining = read(fd, frame, sizeof(frame));
+    } while (remaining < 0 && errno == EINTR);
     close(fd);
-    return ok ? 0 : 14;
+    return remaining == 0 ? 0 : 15;
 }

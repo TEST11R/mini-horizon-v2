@@ -14,17 +14,29 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
 
+    use ed25519_dalek::{Signer, SigningKey};
+    use mini_horizon_v2::contracts::{
+        CapabilityId, OperationId, PackageId, ProviderId, PublisherId, PublisherKeyId,
+        SupportedVersions, Version,
+    };
+    use mini_horizon_v2::provider_package::supervised_health::{
+        PackageContext, ProbeSupervisor, SupervisionError,
+    };
+    use mini_horizon_v2::provider_package::{
+        PackageManifest, PublisherTrust, Quarantine, StageId, verify,
+    };
     use mini_horizon_v2::provider_wire::unix::Health;
     use mini_horizon_v2::provider_wire::unix::linux_peer::{
         ExpectedPeer, PeerError, PeerHealthChannel,
     };
     use mini_horizon_v2::provider_wire::{HEADER_BYTES, Header, Kind, encode};
     use rustix::process::{getegid, geteuid};
+    use sha2::{Digest, Sha256};
     use std::io::{self, Read, Write};
-    use std::num::NonZeroU32;
-    use std::os::unix::fs::DirBuilderExt;
+    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -62,9 +74,140 @@ mod linux {
             .unwrap();
     }
 
-    fn isolated_fixture(socket: &std::path::Path) -> (ChildGuard, NonZeroU32) {
+    const CORE: Version = Version {
+        major: NonZeroU32::MIN,
+        minor: 0,
+        patch: 0,
+    };
+
+    struct LabPackage {
+        manifest: PackageManifest,
+        public_key: [u8; 32],
+        signature: [u8; 64],
+        artifact: Vec<u8>,
+    }
+
+    impl PublisherTrust for LabPackage {
+        fn public_key(&self, manifest: &PackageManifest) -> Option<[u8; 32]> {
+            (manifest == &self.manifest).then_some(self.public_key)
+        }
+    }
+
+    impl LabPackage {
+        fn new(path: &Path) -> Self {
+            // Fixed public test vector. Trust is confined to this example.
+            let signer = SigningKey::from_bytes(&[7; 32]);
+            let artifact = std::fs::read(path).unwrap();
+            let manifest = PackageManifest {
+                format: 1,
+                package: PackageId::new("lab.isolated-peer").unwrap(),
+                publisher: PublisherId::new("lab.publisher").unwrap(),
+                key: PublisherKeyId::new("lab.key").unwrap(),
+                package_version: CORE,
+                provider: ProviderId::new("lab.provider").unwrap(),
+                capability: CapabilityId::new("lab.health").unwrap(),
+                operations: [OperationId::new("observe").unwrap()].into(),
+                core_compatibility: SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap(),
+                artifact_bytes: artifact.len().try_into().unwrap(),
+                sha256: Sha256::digest(&artifact).into(),
+            };
+            Self {
+                signature: signer.sign(&manifest.signing_bytes().unwrap()).to_bytes(),
+                public_key: signer.verifying_key().to_bytes(),
+                manifest,
+                artifact,
+            }
+        }
+
+        fn stage(&self, quarantine: &mut Quarantine) -> StageId {
+            quarantine
+                .stage(
+                    verify(
+                        self.manifest.clone(),
+                        &self.signature,
+                        &self.artifact,
+                        CORE,
+                        self,
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+        }
+    }
+
+    fn supervised_fixture(
+        listener: &UnixListener,
+        socket: &Path,
+        uid: NonZeroU32,
+        gid: NonZeroU32,
+    ) {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
         assert_eq!(args.len(), 2, "expected fixture and marker paths");
+        let package = LabPackage::new(Path::new(&args[0]));
+        let mut quarantine = Quarantine::new(
+            NonZeroUsize::new(package.artifact.len()).unwrap(),
+            NonZeroUsize::MIN,
+        );
+        let stage = package.stage(&mut quarantine);
+        let image = socket.with_file_name("provider");
+        {
+            let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o500)
+                .open(&image)
+                .unwrap()
+                .write_all(verified.artifact())
+                .unwrap();
+        }
+
+        let (mut child, pid) = isolated_fixture(socket, &image, Path::new(&args[1]));
+        let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
+        let context = PackageContext {
+            quarantine: &quarantine,
+            core: CORE,
+            trust: &package,
+        };
+        let expected = ExpectedPeer { pid, uid, gid };
+        let wrong = supervisor
+            .prepare(
+                &context,
+                &stage,
+                ExpectedPeer {
+                    pid: NonZeroU32::new(std::process::id()).unwrap(),
+                    ..expected
+                },
+            )
+            .unwrap();
+        let socket = accept_fixture(listener);
+        assert!(matches!(
+            supervisor.attach(&context, wrong, socket.try_clone().unwrap()),
+            Err(SupervisionError::Peer(PeerError::Mismatch))
+        ));
+        let ticket = supervisor.prepare(&context, &stage, expected).unwrap();
+        let mut channel = supervisor.attach(&context, ticket, socket).unwrap();
+        assert_eq!(
+            supervisor.probe(&context, &mut channel, Duration::from_secs(2)),
+            Ok(Health::Healthy)
+        );
+
+        quarantine.remove(&stage).unwrap();
+        let replacement = package.stage(&mut quarantine);
+        assert_ne!(replacement, stage);
+        let context = PackageContext {
+            quarantine: &quarantine,
+            core: CORE,
+            trust: &package,
+        };
+        assert_eq!(
+            supervisor.probe(&context, &mut channel, Duration::from_secs(2)),
+            Err(SupervisionError::Stale)
+        );
+        assert!(child.0.wait().unwrap().success());
+    }
+
+    fn isolated_fixture(socket: &Path, image: &Path, marker: &Path) -> (ChildGuard, NonZeroU32) {
         // Bubblewrap writes launch metadata to fd 3; stdout and stderr
         // from the confined fixture cannot contribute to that pipe.
         let child = Command::new("/bin/sh")
@@ -77,9 +220,9 @@ mod linux {
                 --chdir / --info-fd 3 -- /provider "$3" 3>&1 1>&2"#,
             )
             .arg("provider-peer-lab")
-            .arg(&args[0])
+            .arg(image)
             .arg(socket)
-            .arg(&args[1])
+            .arg(marker)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -103,6 +246,21 @@ mod linux {
         let pid = ids.next().expect("Bubblewrap did not identify a child");
         assert!(ids.next().is_none(), "ambiguous Bubblewrap child PID");
         (child, pid)
+    }
+
+    fn accept_fixture(listener: &UnixListener) -> UnixStream {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => return socket,
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("fixture did not connect: {error}"),
+            }
+        }
     }
 
     pub fn run() {
@@ -134,31 +292,24 @@ mod linux {
         };
         listener.set_nonblocking(true).unwrap();
 
-        let (mut child, pid) = if std::env::args().nth(1).as_deref() == Some("--isolated-fixture") {
-            isolated_fixture(&socket)
-        } else {
-            let child = Command::new(std::env::current_exe().unwrap())
-                .arg("--local-fixture-child")
-                .env_clear()
-                .env(FIXTURE_SOCKET, &socket)
-                .spawn()
-                .unwrap();
-            let pid = NonZeroU32::new(child.id()).unwrap();
-            (ChildGuard(child), pid)
+        if std::env::args().nth(1).as_deref() == Some("--isolated-fixture") {
+            supervised_fixture(&listener, &socket, uid, gid);
+            return;
+        }
+
+        let child = Command::new(std::env::current_exe().unwrap())
+            .arg("--local-fixture-child")
+            .env_clear()
+            .env(FIXTURE_SOCKET, &socket)
+            .spawn()
+            .unwrap();
+        let mut child = ChildGuard(child);
+        let expected = ExpectedPeer {
+            pid: NonZeroU32::new(child.0.id()).unwrap(),
+            uid,
+            gid,
         };
-        let expected = ExpectedPeer { pid, uid, gid };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let socket = loop {
-            match listener.accept() {
-                Ok((socket, _)) => break socket,
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => panic!("fixture did not connect: {error}"),
-            }
-        };
+        let socket = accept_fixture(&listener);
         let wrong_pid = ExpectedPeer {
             pid: NonZeroU32::new(std::process::id()).unwrap(),
             ..expected
