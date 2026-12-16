@@ -5,6 +5,17 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: verified the pinned signed local SSDB ordered route
+
+[Build 6 signed local check](../build-log/BUILD-006-SIGNED-LOCAL-ORDERED-APPEND.md)
+passed both selected upstream tests. The exact ordered request signature
+is distinct from generic writes; persisted typed stream membership survives
+reopening, and withdrawing membership blocks further reads and appends.
+Run `sh ci/check-ssdb-ordered-local.sh PATH_TO_EXACT_SSDB_SOURCE`.
+This file-only test on disposable Cloud opened no socket and used
+test identities. It does not enable or qualify an enrolled wire route.
+The earlier native V2 ordered witness fixture remains separate.
+
 ## Latest: protect a V2 dispatch witness with native ordered append
 
 [Build 6 ordered witness fixture](../build-log/BUILD-006-ORDERED-NATIVE-WITNESS.md)
