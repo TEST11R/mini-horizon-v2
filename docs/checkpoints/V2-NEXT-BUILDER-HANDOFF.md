@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: native progress polling verified on srv22075
+
+[Native progress build](../build-log/BUILD-004-PROGRESS.md) passed 58
+tests, formatting, strict Clippy and a locked offline release on
+srv22075. Work from the verified
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-native-progress` staging tree.
+The caller may poll events after its last revision for the same opaque
+ticket; identity and grant are checked first, future revisions fail,
+and nothing is durable across a restart.
+
+Next wire incremental event reads into the pinned Terminal lab client
+only, then verify the same current grant before and after revocation.
+Do not enable the live Terminal selector without authentic app
+enrollment and the current exact Ship grant. SSDB witness custody and
+strict provider isolation are separate gates. Do not treat the release
+hash as two-directory reproducibility evidence.
+
 ## Current handoff: enforce the pinned core toolchain offline
 
 - Core and reproducibility entry points now resolve the checkout from the

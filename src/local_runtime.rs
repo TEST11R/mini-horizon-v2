@@ -14,7 +14,7 @@ use crate::native_host::{HostCapacity, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
     Access, CheckedAdd, NativeCleanup, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent,
-    TaskSnapshot, TaskState, Ticket,
+    TaskProgress, TaskSnapshot, TaskState, Ticket,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -438,6 +438,16 @@ impl LocalClient<'_, '_, '_> {
 
     pub fn progress(&mut self, ticket: &Ticket) -> Result<Vec<TaskEvent>, TaskError> {
         self.with_queue(|queue, access| queue.progress(access, ticket).map(<[TaskEvent]>::to_vec))
+    }
+
+    /// Poll only newly observed native events for this ticket. This history
+    /// does not survive a restart and does not grant access to any result.
+    pub fn progress_since(
+        &mut self,
+        ticket: &Ticket,
+        after_revision: u64,
+    ) -> Result<TaskProgress, TaskError> {
+        self.with_queue(|queue, access| queue.progress_since(access, ticket, after_revision))
     }
 
     pub fn cancel(&mut self, ticket: &Ticket) -> Result<(), TaskError> {

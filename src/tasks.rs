@@ -79,6 +79,14 @@ pub struct TaskSnapshot {
     pub result: Option<u64>,
 }
 
+/// In-memory events after a caller's last observed revision. The revision
+/// is meaningful only for the same runtime and opaque ticket.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskProgress {
+    pub revision: u64,
+    pub events: Vec<TaskEvent>,
+}
+
 /// The opaque claim from a successful start. This queue never retries a
 /// logical task, so that runtime's monotonic task ID uniquely fences its
 /// only attempt. No caller can supply a completion value.
@@ -276,6 +284,23 @@ impl NativeQueue {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
         Ok(&task.events)
+    }
+
+    /// Authorize the ticket before inspecting the requested revision.
+    /// A revision ahead of this task's history is a conflict, not an empty replay.
+    pub fn progress_since(
+        &self,
+        access: &Access<'_>,
+        ticket: &Ticket,
+        after_revision: u64,
+    ) -> Result<TaskProgress, TaskError> {
+        let history = self.progress(access, ticket)?;
+        let offset = usize::try_from(after_revision).map_err(|_| TaskError::Conflict)?;
+        let events = history.get(offset..).ok_or(TaskError::Conflict)?;
+        Ok(TaskProgress {
+            revision: history.len() as u64,
+            events: events.to_vec(),
+        })
     }
 
     /// Embedding maintenance. Retain every idempotency record through its

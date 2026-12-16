@@ -9,7 +9,8 @@ use mini_horizon_v2::contracts::{
 use mini_horizon_v2::local_runtime::{LocalRuntime, PrepareError};
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
 use mini_horizon_v2::tasks::{
-    CheckedAdd, NativeCleanup, Start, TaskError, TaskEvent, TaskSnapshot, TaskState, Ticket,
+    CheckedAdd, NativeCleanup, Start, TaskError, TaskEvent, TaskProgress, TaskSnapshot, TaskState,
+    Ticket,
 };
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -432,6 +433,64 @@ fn replacing_a_live_deployment_does_not_inherit_its_receipts_or_idempotency_keys
     assert_eq!(
         client.observe(&old_done),
         Err(TaskError::Binding(BindingError::Stale))
+    );
+}
+
+#[test]
+fn native_progress_replay_is_incremental_and_reauthorized() {
+    let auth = FixtureAuthority::enabled();
+    let (mut runtime, one, two) = setup(&auth);
+    let task = submit(&mut runtime, &one, b"app-one", 1, 5);
+
+    {
+        let mut client = runtime.client(&one, b"app-one").unwrap();
+        assert_eq!(
+            client.progress_since(&task, 0),
+            Ok(TaskProgress {
+                revision: 1,
+                events: vec![TaskEvent::Queued],
+            })
+        );
+        assert_eq!(client.progress_since(&task, 2), Err(TaskError::Conflict));
+    }
+    assert!(matches!(
+        runtime
+            .client(&two, b"app-two")
+            .unwrap()
+            .progress_since(&task, u64::MAX),
+        Err(TaskError::Binding(_))
+    ));
+
+    let Start::Started(attempt) = runtime.start_native(&one, b"app-one", &task).unwrap() else {
+        panic!("native fixture did not start");
+    };
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &attempt),
+        Ok(TaskState::Completed)
+    );
+    let mut client = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(
+        client.progress_since(&task, 1),
+        Ok(TaskProgress {
+            revision: 3,
+            events: vec![
+                TaskEvent::Started,
+                TaskEvent::Terminal(TaskState::Completed)
+            ],
+        })
+    );
+    let revision = client.snapshot(&task).unwrap().revision;
+    assert_eq!(
+        client.progress_since(&task, revision),
+        Ok(TaskProgress {
+            revision,
+            events: vec![],
+        })
+    );
+    auth.enabled.set(false);
+    assert_eq!(
+        client.progress_since(&task, revision),
+        Err(TaskError::Binding(BindingError::Denied))
     );
 }
 
