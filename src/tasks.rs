@@ -163,8 +163,8 @@ pub struct NativeSnapshotResult {
 #[derive(Eq, PartialEq)]
 enum TaskWork<Bytes> {
     Add(CheckedAdd),
-    // A permanently fenced app revision keeps its task record, not its bytes.
-    RetiredSnapshot,
+    // Retired or expired work can keep its task record without its bytes.
+    DiscardedSnapshot,
     Snapshot {
         read: SnapshotRead,
         mode: SnapshotReadMode,
@@ -176,7 +176,7 @@ enum TaskWork<Bytes> {
 impl<Bytes: AsRef<[u8]>> TaskWork<Bytes> {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Add(_) | Self::RetiredSnapshot => 0,
+            Self::Add(_) | Self::DiscardedSnapshot => 0,
             Self::Snapshot { bytes, .. } => bytes.as_ref().len(),
         }
     }
@@ -184,7 +184,7 @@ impl<Bytes: AsRef<[u8]>> TaskWork<Bytes> {
     fn borrowed(&self) -> TaskWork<&[u8]> {
         match self {
             Self::Add(input) => TaskWork::Add(*input),
-            Self::RetiredSnapshot => TaskWork::RetiredSnapshot,
+            Self::DiscardedSnapshot => TaskWork::DiscardedSnapshot,
             Self::Snapshot {
                 read,
                 mode,
@@ -212,7 +212,7 @@ impl TaskWork<&[u8]> {
     fn into_owned(self) -> TaskWork<Arc<[u8]>> {
         match self {
             Self::Add(input) => TaskWork::Add(input),
-            Self::RetiredSnapshot => TaskWork::RetiredSnapshot,
+            Self::DiscardedSnapshot => TaskWork::DiscardedSnapshot,
             Self::Snapshot {
                 read,
                 mode,
@@ -240,6 +240,13 @@ struct Task {
 }
 
 impl Task {
+    fn discard_snapshot(&mut self) {
+        if matches!(self.input, TaskWork::Snapshot { .. }) {
+            self.input = TaskWork::DiscardedSnapshot;
+            self.snapshot_digest = None;
+        }
+    }
+
     fn finish(&mut self, state: TaskState, result: Option<u64>) {
         self.state = state;
         self.result = result;
@@ -370,7 +377,7 @@ impl NativeQueue {
         let scope = binding.scope();
         let (capability, operation) = match &input {
             TaskWork::Add(_) => ("arcum.host.arithmetic", "checked-add"),
-            TaskWork::RetiredSnapshot => return Err(TaskError::Unsupported),
+            TaskWork::DiscardedSnapshot => return Err(TaskError::Unsupported),
             TaskWork::Snapshot {
                 mode: SnapshotReadMode::Exact,
                 ..
@@ -440,16 +447,24 @@ impl NativeQueue {
                 .memory_bytes
                 .ok_or(TaskError::Native(ReservationError::UnknownCapacity))?
                 .min(MAX_BUFFERED_SNAPSHOT_BYTES as u64);
-            let retained: usize = self
-                .tasks
-                .values()
-                .map(|task| task.input.retained_bytes())
-                .sum();
-            if retained
-                .checked_add(bytes)
-                .is_none_or(|requested| requested as u64 > budget)
-            {
+            if bytes as u64 > budget {
                 return Err(TaskError::Full);
+            }
+            if !self.snapshot_bytes_fit(bytes, budget) {
+                // Only queue-owned data with no active reservation can
+                // be dropped here. Keep task history and idempotency.
+                for task in self.tasks.values_mut() {
+                    if task.reservation.is_none() && !retained(task.deadline, now) {
+                        task.discard_snapshot();
+                    }
+                }
+                if !self.snapshot_bytes_fit(bytes, budget) {
+                    return Err(TaskError::Full);
+                }
+                access.check(&binding)?;
+                if !retained(deadline, Instant::now()) {
+                    return Err(TaskError::Deadline);
+                }
             }
         }
         let id = self.next.checked_add(1).ok_or(TaskError::Full)?;
@@ -473,6 +488,15 @@ impl NativeQueue {
             id,
             runtime: Arc::clone(&self.runtime),
         })
+    }
+
+    fn snapshot_bytes_fit(&self, extra: usize, budget: u64) -> bool {
+        self.tasks
+            .values()
+            .map(|task| task.input.retained_bytes())
+            .sum::<usize>()
+            .checked_add(extra)
+            .is_some_and(|requested| requested as u64 <= budget)
     }
 
     fn verify_ticket(&self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {
@@ -521,6 +545,11 @@ impl NativeQueue {
             bytes,
         } = &task.input
         else {
+            if matches!(task.input, TaskWork::DiscardedSnapshot)
+                && !retained(task.deadline, Instant::now())
+            {
+                return Err(TaskError::Deadline);
+            }
             return Err(TaskError::Unsupported);
         };
         if !retained(task.deadline, Instant::now()) {
@@ -630,10 +659,7 @@ impl NativeQueue {
                     }
                     cleanup.cancelled += 1;
                 }
-                if matches!(task.input, TaskWork::Snapshot { .. }) {
-                    task.input = TaskWork::RetiredSnapshot;
-                    task.snapshot_digest = None;
-                }
+                task.discard_snapshot();
             }
         }
         cleanup
@@ -771,7 +797,7 @@ impl NativeQueue {
                 None => (TaskState::Failed, None),
             },
             TaskWork::Snapshot { .. } => (TaskState::Completed, None),
-            TaskWork::RetiredSnapshot => (TaskState::Failed, None),
+            TaskWork::DiscardedSnapshot => (TaskState::Failed, None),
         };
         task.finish(outcome, result);
         task.snapshot_digest = snapshot_digest;

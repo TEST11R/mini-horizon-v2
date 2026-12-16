@@ -1629,7 +1629,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         panic!("fixture preview must hold the native reservation");
     };
     let whole = [7u8; 1024];
-    let admit_other = |runtime: &mut LocalRuntime<'_>| {
+    let admit_other = |runtime: &mut LocalRuntime<'_>, request: NonZeroU64, until: Instant| {
         let approved = runtime
             .client(&two, b"app-two")
             .unwrap()
@@ -1647,23 +1647,29 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             NativeSnapshotSubmission {
                 resource: &exact,
                 binding: approved,
-                idempotency: NonZeroU64::MIN,
+                idempotency: request,
                 read: SnapshotRead {
                     offset: 0,
                     length: NonZeroUsize::new(whole.len()).unwrap(),
                 },
                 snapshot: &whole,
-                deadline,
+                deadline: until,
             },
         )
     };
-    assert!(matches!(admit_other(&mut runtime), Err(TaskError::Full)));
+    assert!(matches!(
+        admit_other(&mut runtime, NonZeroU64::MIN, deadline),
+        Err(TaskError::Full)
+    ));
     assert!(
         runtime
             .retire_client(&one, b"app-two", NonZeroU64::MIN)
             .is_err()
     );
-    assert!(matches!(admit_other(&mut runtime), Err(TaskError::Full)));
+    assert!(matches!(
+        admit_other(&mut runtime, NonZeroU64::MIN, deadline),
+        Err(TaskError::Full)
+    ));
     assert_eq!(
         runtime.native_usage().memory_reserved_bytes,
         tiny.len() as u64
@@ -1681,7 +1687,8 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             .finish_native_for_resource(&one, b"app-one", &exact, &active_attempt)
             .is_err()
     );
-    let other = admit_other(&mut runtime).unwrap();
+    let ends = Instant::now() + Duration::from_millis(900);
+    let other = admit_other(&mut runtime, NonZeroU64::MIN, ends).unwrap();
     let Start::Started(other_attempt) = runtime
         .start_native_for_resource(&two, b"app-two", &exact, &other)
         .unwrap()
@@ -1705,4 +1712,28 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             .as_ref(),
         &whole
     );
+    let next_id = NonZeroU64::new(2).unwrap();
+    assert!(matches!(
+        admit_other(&mut runtime, next_id, deadline),
+        Err(TaskError::Full)
+    ));
+    // Wait to the actual monotonic deadline, never a guessed ordering.
+    while Instant::now() < ends {
+        std::thread::sleep(ends.saturating_duration_since(Instant::now()));
+    }
+    let pending = admit_other(&mut runtime, next_id, deadline).unwrap();
+    assert!(matches!(
+        admit_other(&mut runtime, NonZeroU64::MIN, deadline),
+        Err(TaskError::Deadline)
+    ));
+    let mut app = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        app.read_snapshot_result(&exact, &other),
+        Err(TaskError::Deadline)
+    );
+    assert_eq!(
+        app.snapshot_for_resource(&exact, &other).unwrap().state,
+        TaskState::Completed
+    );
+    assert_eq!(app.read_snapshot_result(&exact, &pending), Ok(None));
 }

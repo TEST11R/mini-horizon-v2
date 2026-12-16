@@ -5,6 +5,17 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: reclaim expired native snapshot bytes under quota pressure
+
+[Build 4 byte-pressure cleanup](../build-log/BUILD-004-EXPIRED-SNAPSHOT-BYTE-PRESSURE.md)
+passed 68 core tests, formatting, strict Clippy and offline release
+on srv22075. A new authorized submission can release expired snapshot
+bytes only when no reservation owns them, preserving the old task's
+history, idempotency key and expired-result denial. The queue checks
+the new grant and deadline again before copying the new slice.
+No old task is restarted. Source stage:
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-expired-snapshot-bytes`.
+
 ## Latest: signed witness recovery detects an intervening SSDB commit
 
 [Build 6 generation fence](../build-log/BUILD-006-SIGNED-WITNESS-GENERATION-FENCE.md)
