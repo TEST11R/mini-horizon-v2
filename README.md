@@ -18,6 +18,7 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 8. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
 9. [Roadmap](ROADMAP.md) — staged design and qualification gates.
 10. [Continuous build directive](docs/checkpoints/V2-CONTINUOUS-BUILD-BUILDER-PROMPT.md) — builder instructions for incremental implementation, tests, CI and verified commits.
+11. [Next-builder handoff](docs/checkpoints/V2-NEXT-BUILDER-HANDOFF.md) — latest evidence and concrete next steps.
 
 ## Design principles
 
@@ -49,7 +50,7 @@ Mini Horizon maintains an application-client catalogue for apps such as Terminal
 
 Authorization remains a trusted embedding interface. No canonical Auth/AMF adapter, remote workforce route, or production provider launcher is included. See [the foundation ADR](docs/adr/0001-foundation.md).
 
-With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and then `sh ci/check.sh` for the offline checks.
+With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and then `sh ci/check.sh` for the offline checks. On Linux, `sh ci/check-reproducible.sh` also compares fresh release outputs across build paths.
 
 ## Source baseline
 
