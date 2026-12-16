@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: exact-generation provider health cleanup
+
+[Build 5 probe cleanup](../build-log/BUILD-005-PROBE-CLEANUP.md)
+adds generation-fenced cleanup for pending and attached probes. A
+stale probe or one from another supervisor cannot withdraw its
+replacement. Withdrawing a current attached probe closes its
+health-only channel without touching the provider process, package
+stage or runtime qualification.
+
+Continue from
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-probe-cleanup`.
+Strict provider isolation remains an independent gate; the health
+channel tests use local fixture sockets, not real sandbox startup.
+The SSDB restore fixture below remains compile-only. For the live
+Terminal pilot, use verified app enrollment and current exact Ship
+authority rather than lab grant objects.
+
 ## Latest: compiled a restore-before-completion drill
 
 [Build 6 restore fixture](../build-log/BUILD-006-SSDB-RESTORE-UNKNOWN.md)

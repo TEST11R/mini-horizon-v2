@@ -309,6 +309,10 @@ fn health_custody_requires_current_stage_generation_and_trust() {
 
     let stale = supervisor.prepare(&context, &stage, expected).unwrap();
     let fresh = supervisor.prepare(&context, &stage, expected).unwrap();
+    assert_eq!(
+        supervisor.withdraw_probe(&stale),
+        Err(SupervisionError::Stale)
+    );
     let (local, _unused) = UnixStream::pair().unwrap();
     assert!(matches!(
         supervisor.attach(&context, stale, local),
@@ -375,13 +379,13 @@ fn health_custody_requires_current_stage_generation_and_trust() {
     assert_eq!(supervisor.withdraw(&stage), Err(SupervisionError::Stale));
     let (local, mut peer) = UnixStream::pair().unwrap();
     let mut channel = supervisor.attach(&new_context, current, local).unwrap();
-    assert_eq!(supervisor.withdraw(&restaged), Ok(()));
+    assert_eq!(supervisor.withdraw_channel(&mut channel), Ok(()));
+    peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     assert_eq!(
         supervisor.probe(&new_context, &mut channel, Duration::from_secs(1)),
         Err(SupervisionError::Stale)
     );
-    peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
 #[cfg(target_os = "linux")]
@@ -533,7 +537,18 @@ fn removed_stages_release_only_their_own_supervisor_capacity() {
         core: v(0),
         trust: &trust,
     };
-    assert!(supervisor.prepare(&package, &left, expected).is_ok());
+    let stale = supervisor.prepare(&package, &left, expected).unwrap();
+    let live = supervisor.prepare(&package, &left, expected).unwrap();
+    let mut sibling = ProbeSupervisor::new(&own, NonZeroUsize::MIN);
+    let from_sibling = sibling.prepare(&package, &left, expected).unwrap();
+    assert_eq!(
+        supervisor.withdraw_probe(&stale),
+        Err(SupervisionError::Stale)
+    );
+    assert_eq!(
+        supervisor.withdraw_probe(&from_sibling),
+        Err(SupervisionError::Stale)
+    );
     assert!(matches!(
         supervisor.prepare(&foreign_context, &unrelated, expected),
         Err(SupervisionError::WrongQuarantine)
@@ -548,6 +563,12 @@ fn removed_stages_release_only_their_own_supervisor_capacity() {
         Err(SupervisionError::Full)
     ));
 
+    assert_eq!(supervisor.withdraw_probe(&live), Ok(()));
+    assert_eq!(
+        supervisor.withdraw_probe(&live),
+        Err(SupervisionError::Stale)
+    );
+    assert!(supervisor.prepare(&package, &left, expected).is_ok());
     own.remove(&left).unwrap();
     assert!(
         supervisor

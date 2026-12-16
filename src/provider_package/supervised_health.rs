@@ -128,12 +128,7 @@ impl ProbeSupervisor {
         })
     }
 
-    fn candidate(
-        &self,
-        package: &PackageContext<'_>,
-        ticket: &ProbeTicket,
-    ) -> Result<&Candidate, SupervisionError> {
-        self.check_scope(package.quarantine)?;
+    fn exact_candidate(&self, ticket: &ProbeTicket) -> Result<&Candidate, SupervisionError> {
         let candidate = self
             .candidates
             .get(&ticket.stage.coordinate)
@@ -144,6 +139,16 @@ impl ProbeSupervisor {
         {
             return Err(SupervisionError::Stale);
         }
+        Ok(candidate)
+    }
+
+    fn candidate(
+        &self,
+        package: &PackageContext<'_>,
+        ticket: &ProbeTicket,
+    ) -> Result<&Candidate, SupervisionError> {
+        self.check_scope(package.quarantine)?;
+        let candidate = self.exact_candidate(ticket)?;
         package
             .quarantine
             .reverify(&ticket.stage, package.core, package.trust)
@@ -192,6 +197,25 @@ impl ProbeSupervisor {
             observed.channel.take();
         }
         result
+    }
+
+    /// Cleanup for a failed, not-yet-attached candidate must fence the exact
+    /// probe generation, even when the package installation is unchanged.
+    pub fn withdraw_probe(&mut self, ticket: &ProbeTicket) -> Result<(), SupervisionError> {
+        self.exact_candidate(ticket)?;
+        self.candidates.remove(&ticket.stage.coordinate);
+        Ok(())
+    }
+
+    /// Withdraw the exact attached probe and close its health-only channel.
+    /// This does not stop or qualify a provider process.
+    pub fn withdraw_channel(
+        &mut self,
+        observed: &mut ObservedChannel,
+    ) -> Result<(), SupervisionError> {
+        self.withdraw_probe(&observed.ticket)?;
+        observed.channel.take();
+        Ok(())
     }
 
     /// Withdraw all health observations for this exact installation only.
