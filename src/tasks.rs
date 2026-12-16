@@ -18,6 +18,7 @@ const PER_CLIENT_LIMIT: usize = 32;
 const PER_TENANT_LIMIT: usize = 64;
 const MAX_LIFETIME: Duration = Duration::from_secs(60);
 const MAX_SNAPSHOT_SLICE: usize = 64 * 1024;
+const MAX_SNAPSHOT_PREVIEW: usize = 32 * 1024;
 const MAX_BUFFERED_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Access<'a> {
@@ -134,6 +135,12 @@ pub struct SnapshotRead {
     pub length: NonZeroUsize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotReadMode {
+    Exact,
+    Preview,
+}
+
 /// Integrity metadata for this authorized local result; not a signature,
 /// provenance assertion, replay permission, or new operation grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -141,6 +148,9 @@ pub struct SnapshotResultReceipt {
     pub resource: ResourceScope,
     pub offset: usize,
     pub length: usize,
+    pub requested_length: usize,
+    pub mode: SnapshotReadMode,
+    pub end_of_snapshot: bool,
     pub sha256: [u8; 32],
     pub task_revision: u64,
 }
@@ -153,7 +163,12 @@ pub struct NativeSnapshotResult {
 #[derive(Eq, PartialEq)]
 enum TaskWork {
     Add(CheckedAdd),
-    Snapshot { offset: usize, bytes: Arc<[u8]> },
+    Snapshot {
+        read: SnapshotRead,
+        mode: SnapshotReadMode,
+        end_of_snapshot: bool,
+        bytes: Arc<[u8]>,
+    },
 }
 
 impl TaskWork {
@@ -255,21 +270,55 @@ impl NativeQueue {
         deadline: Instant,
     ) -> Result<Ticket, TaskError> {
         access.check(&binding)?;
-        if access.resource.is_none() || read.length.get() > MAX_SNAPSHOT_SLICE {
+        let input = Self::snapshot_input(access, read, snapshot, SnapshotReadMode::Exact)?;
+        self.submit_work(access, binding, idempotency, input, deadline)
+    }
+
+    pub(crate) fn submit_snapshot_preview(
+        &mut self,
+        access: &Access<'_>,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        read: SnapshotRead,
+        complete_snapshot: &[u8],
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
+        access.check(&binding)?;
+        let input =
+            Self::snapshot_input(access, read, complete_snapshot, SnapshotReadMode::Preview)?;
+        self.submit_work(access, binding, idempotency, input, deadline)
+    }
+
+    fn snapshot_input(
+        access: &Access<'_>,
+        read: SnapshotRead,
+        snapshot: &[u8],
+        mode: SnapshotReadMode,
+    ) -> Result<TaskWork, TaskError> {
+        let limit = match mode {
+            SnapshotReadMode::Exact => MAX_SNAPSHOT_SLICE,
+            SnapshotReadMode::Preview => MAX_SNAPSHOT_PREVIEW,
+        };
+        if access.resource.is_none() || read.length.get() > limit {
             return Err(TaskError::Unsupported);
         }
-        let end = read
+        let requested_end = read
             .offset
             .checked_add(read.length.get())
             .ok_or(TaskError::Unsupported)?;
+        let end = match mode {
+            SnapshotReadMode::Exact => requested_end,
+            SnapshotReadMode::Preview => requested_end.min(snapshot.len()),
+        };
         let slice = snapshot
             .get(read.offset..end)
             .ok_or(TaskError::Unsupported)?;
-        let input = TaskWork::Snapshot {
-            offset: read.offset,
+        Ok(TaskWork::Snapshot {
+            read,
+            mode,
+            end_of_snapshot: end == snapshot.len(),
             bytes: Arc::from(slice),
-        };
-        self.submit_work(access, binding, idempotency, input, deadline)
+        })
     }
 
     fn submit_work(
@@ -283,7 +332,14 @@ impl NativeQueue {
         let scope = binding.scope();
         let (capability, operation) = match &input {
             TaskWork::Add(_) => ("arcum.host.arithmetic", "checked-add"),
-            TaskWork::Snapshot { .. } => ("arcum.host.snapshot", "read-slice"),
+            TaskWork::Snapshot {
+                mode: SnapshotReadMode::Exact,
+                ..
+            } => ("arcum.host.snapshot", "read-slice"),
+            TaskWork::Snapshot {
+                mode: SnapshotReadMode::Preview,
+                ..
+            } => ("arcum.host.snapshot", "read-preview"),
         };
         if scope.provider.as_str() != "arcum.host.native"
             || scope.capability.as_str() != capability
@@ -417,7 +473,13 @@ impl NativeQueue {
     ) -> Result<Option<NativeSnapshotResult>, TaskError> {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
-        let TaskWork::Snapshot { offset, bytes } = &task.input else {
+        let TaskWork::Snapshot {
+            read,
+            mode,
+            end_of_snapshot,
+            bytes,
+        } = &task.input
+        else {
             return Err(TaskError::Unsupported);
         };
         if !retained(task.deadline, Instant::now()) {
@@ -436,8 +498,11 @@ impl NativeQueue {
         Ok(Some(NativeSnapshotResult {
             receipt: SnapshotResultReceipt {
                 resource,
-                offset: *offset,
+                offset: read.offset,
                 length: bytes.len(),
+                requested_length: read.length.get(),
+                mode: *mode,
+                end_of_snapshot: *end_of_snapshot,
                 sha256,
                 task_revision: task.events.len() as u64,
             },

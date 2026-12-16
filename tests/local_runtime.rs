@@ -1146,7 +1146,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     use mini_horizon_v2::bindings::ResourceScope;
     use mini_horizon_v2::contracts::AppResourceId;
     use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
-    use mini_horizon_v2::tasks::SnapshotRead;
+    use mini_horizon_v2::tasks::{SnapshotRead, SnapshotReadMode};
 
     struct SnapshotAuthority {
         verifier: FixtureAuthority,
@@ -1169,7 +1169,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             if self.verifier.enabled.get()
                 && scope.tenant.as_str() == "fixture.tenant"
                 && scope.client.as_str() == "fixture.one"
-                && scope.operation.as_str() == "read-slice"
+                && matches!(scope.operation.as_str(), "read-slice" | "read-preview")
                 && scope.resource.as_ref() == Some(&self.expected)
             {
                 Ok(NonZeroU64::MIN)
@@ -1208,6 +1208,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     let provider = ProviderId::new("arcum.host.native").unwrap();
     let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
     let operation = OperationId::new("read-slice").unwrap();
+    let preview = OperationId::new("read-preview").unwrap();
     let supports = SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap();
     let (catalogue, bindings) = runtime.configure();
     catalogue
@@ -1232,7 +1233,11 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         )
         .unwrap();
     bindings
-        .register(&tenant, &provider, [operation.clone()].into())
+        .register(
+            &tenant,
+            &provider,
+            [operation.clone(), preview.clone()].into(),
+        )
         .unwrap();
     bindings
         .observe(&tenant, &provider, NonZeroU64::MIN, true, true)
@@ -1241,7 +1246,19 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         .transition(&tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
         .unwrap();
     bindings
-        .require_resource(&tenant, &capability, &operation)
+        .require_resources(
+            &tenant,
+            &[
+                BindRequest {
+                    capability: &capability,
+                    operation: &operation,
+                },
+                BindRequest {
+                    capability: &capability,
+                    operation: &preview,
+                },
+            ],
+        )
         .unwrap();
 
     let make_manifest = |id| {
@@ -1250,7 +1267,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             capability: capability.clone(),
             versions: supports,
             required: true,
-            operations: [operation.clone()].into(),
+            operations: [operation.clone(), preview.clone()].into(),
         }];
         m
     };
@@ -1417,6 +1434,9 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     assert_eq!(output.receipt.resource, exact);
     assert_eq!(output.receipt.offset, 7);
     assert_eq!(output.receipt.length, 6);
+    assert_eq!(output.receipt.requested_length, 6);
+    assert_eq!(output.receipt.mode, SnapshotReadMode::Exact);
+    assert!(!output.receipt.end_of_snapshot);
     assert_eq!(output.receipt.task_revision, 3);
     assert_eq!(output.receipt.sha256, expected_sha);
     auth.verifier.enabled.set(false);
@@ -1427,5 +1447,161 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     assert!(matches!(
         owner.read_snapshot_output(&exact, &ticket),
         Err(TaskError::Binding(BindingError::Denied))
+    ));
+    auth.verifier.enabled.set(true);
+
+    let preview_binding = |runtime: &mut LocalRuntime<'_>| {
+        runtime
+            .client(&one, b"app-one")
+            .unwrap()
+            .bind_resource(
+                BindRequest {
+                    capability: &capability,
+                    operation: &preview,
+                },
+                exact.clone(),
+            )
+            .unwrap()
+    };
+    let tiny = b"tiny";
+    let preview_window = SnapshotRead {
+        offset: 0,
+        length: NonZeroUsize::new(32_768).unwrap(),
+    };
+    let checked_preview = preview_binding(&mut runtime);
+    assert!(matches!(
+        runtime.submit_native_snapshot(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: checked_preview,
+                idempotency: NonZeroU64::new(2).unwrap(),
+                read: preview_window,
+                snapshot: tiny,
+                deadline,
+            },
+        ),
+        Err(TaskError::Unsupported)
+    ));
+    let requested_preview = preview_binding(&mut runtime);
+    let preview_ticket = runtime
+        .submit_native_snapshot_preview(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: requested_preview,
+                idempotency: NonZeroU64::new(2).unwrap(),
+                read: preview_window,
+                snapshot: tiny,
+                deadline,
+            },
+        )
+        .unwrap();
+    let Start::Started(active) = runtime
+        .start_native_for_resource(&one, b"app-one", &exact, &preview_ticket)
+        .unwrap()
+    else {
+        panic!("the tiny preview did not start");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&one, b"app-one", &exact, &active),
+        Ok(TaskState::Completed)
+    );
+    let preview_result = runtime
+        .client(&one, b"app-one")
+        .unwrap()
+        .read_snapshot_output(&exact, &preview_ticket)
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview_result.bytes.as_ref(), tiny);
+    assert_eq!(preview_result.receipt.mode, SnapshotReadMode::Preview);
+    assert_eq!(preview_result.receipt.requested_length, 32_768);
+    assert_eq!(preview_result.receipt.length, tiny.len());
+    assert!(preview_result.receipt.end_of_snapshot);
+
+    let eof_read = SnapshotRead {
+        offset: tiny.len(),
+        ..preview_window
+    };
+    let eof_binding = preview_binding(&mut runtime);
+    let eof = runtime
+        .submit_native_snapshot_preview(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: eof_binding,
+                idempotency: NonZeroU64::new(3).unwrap(),
+                read: eof_read,
+                snapshot: tiny,
+                deadline,
+            },
+        )
+        .unwrap();
+    let Start::Started(active) = runtime
+        .start_native_for_resource(&one, b"app-one", &exact, &eof)
+        .unwrap()
+    else {
+        panic!("the EOF preview did not start");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&one, b"app-one", &exact, &active),
+        Ok(TaskState::Completed)
+    );
+    let eof_result = runtime
+        .client(&one, b"app-one")
+        .unwrap()
+        .read_snapshot_output(&exact, &eof)
+        .unwrap()
+        .unwrap();
+    assert!(eof_result.bytes.is_empty());
+    assert!(eof_result.receipt.end_of_snapshot);
+    for invalid in [
+        SnapshotRead {
+            offset: tiny.len() + 1,
+            ..preview_window
+        },
+        SnapshotRead {
+            offset: 0,
+            length: NonZeroUsize::new(32_769).unwrap(),
+        },
+    ] {
+        let b = preview_binding(&mut runtime);
+        assert!(matches!(
+            runtime.submit_native_snapshot_preview(
+                &one,
+                b"app-one",
+                NativeSnapshotSubmission {
+                    resource: &exact,
+                    binding: b,
+                    idempotency: NonZeroU64::new(4).unwrap(),
+                    read: invalid,
+                    snapshot: tiny,
+                    deadline,
+                },
+            ),
+            Err(TaskError::Unsupported)
+        ));
+    }
+    let b = preview_binding(&mut runtime);
+    assert!(matches!(
+        runtime.submit_native_snapshot_preview(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: b,
+                idempotency: NonZeroU64::new(3).unwrap(),
+                read: SnapshotRead {
+                    length: NonZeroUsize::MIN,
+                    ..eof_read
+                },
+                snapshot: tiny,
+                deadline,
+            },
+        ),
+        Err(TaskError::Conflict)
     ));
 }

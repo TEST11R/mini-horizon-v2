@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: native snapshot previews preserve short and empty EOF
+
+[Build 4 preview behavior](../build-log/BUILD-004-SNAPSHOT-PREVIEW.md)
+passed all 67 core tests, strict Clippy, formatting and offline
+release on srv22075. Continue from
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-native-preview-eof`.
+A separately granted native preview uses a trusted complete
+captured snapshot and caps the request at 32 KiB. It can return
+fewer bytes or empty at exact EOF. Past-EOF offsets and oversized
+requests fail, and exact reads still need their full requested
+range and their own operation grant.
+
+For the real Terminal pilot use an inert seed below 32 KiB, despite
+the older one-read probe advertising 64 KiB. Preserve the native
+connector's actual FileStat identity check for pinned downloads;
+a V2 digest of bytes or end-of-snapshot bit cannot substitute for
+that capture proof. No Terminal repository or live service changed.
+
 ## Latest: scoped native byte integrity metadata
 
 [Build 4 snapshot result metadata](../build-log/BUILD-004-SNAPSHOT-RESULT-CHECK.md)

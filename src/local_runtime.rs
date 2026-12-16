@@ -251,6 +251,27 @@ impl<'trust> LocalRuntime<'trust> {
         })
     }
 
+    /// Preview from a complete snapshot supplied by the trusted embedding.
+    /// This is an explicit preview operation, not an exact pinned download
+    /// or proof that a partial kernel read reached the end of a file.
+    pub fn submit_native_snapshot_preview(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        input: NativeSnapshotSubmission<'_>,
+    ) -> Result<Ticket, TaskError> {
+        self.with_task_access(manifest, evidence, Some(input.resource), |queue, access| {
+            queue.submit_snapshot_preview(
+                access,
+                input.binding,
+                input.idempotency,
+                input.read,
+                input.snapshot,
+                input.deadline,
+            )
+        })
+    }
+
     /// Host-driver operation, not part of the application interface.
     pub fn start_native(
         &mut self,
