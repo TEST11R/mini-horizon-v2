@@ -568,3 +568,124 @@ fn removed_stages_release_only_their_own_supervisor_capacity() {
     assert_eq!(supervisor.reap_removed(&own), Ok(1));
     assert_eq!(supervisor.reap_removed(&own), Ok(0));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn expired_launch_keeps_acknowledged_intent_without_handing_off_image() {
+    use mini_horizon_v2::contracts::{InstallationId, NativeHostId, TenantId};
+    use mini_horizon_v2::provider_package::Quarantine;
+    use mini_horizon_v2::provider_package::launch::{
+        LaunchApproval, LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError,
+        LaunchRefusal, LaunchScope, with_authorized_image,
+    };
+    use mini_horizon_v2::provider_package::supervised_health::PackageContext;
+    use std::cell::Cell;
+    use std::num::{NonZeroU64, NonZeroU128, NonZeroUsize};
+    use std::time::{Duration, Instant};
+
+    fn delay_until_expired(deadline: Instant) {
+        while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait.saturating_add(Duration::from_millis(1)));
+        }
+    }
+    struct Authority {
+        calls: Cell<u32>,
+        delay_on: u32,
+    }
+    impl LaunchAuthority for Authority {
+        fn approve_launch(
+            &self,
+            scope: &LaunchScope<'_>,
+            _: &PackageManifest,
+        ) -> Result<LaunchApproval, LaunchRefusal> {
+            let call = self.calls.get() + 1;
+            self.calls.set(call);
+            if call == self.delay_on {
+                delay_until_expired(scope.deadline);
+            }
+            Ok(LaunchApproval {
+                installation: InstallationId::new("fixture.installation").unwrap(),
+                revision: NonZeroU64::MIN,
+            })
+        }
+    }
+    struct Audit {
+        called: Cell<bool>,
+        delayed: bool,
+    }
+    impl LaunchAudit for Audit {
+        fn record_intent(
+            &self,
+            scope: &LaunchScope<'_>,
+            _: &PackageManifest,
+            _: &LaunchApproval,
+        ) -> Result<NonZeroU128, LaunchAuditFailure> {
+            self.called.set(true);
+            if self.delayed {
+                delay_until_expired(scope.deadline);
+            }
+            Ok(NonZeroU128::MIN)
+        }
+    }
+
+    let (key, trust, manifest) = fixture();
+    let signature = key.sign(&manifest.signing_bytes().unwrap()).to_bytes();
+    let mut quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let stage = quarantine
+        .stage(verify(manifest, &signature, ARTIFACT, v(0), &trust).unwrap())
+        .unwrap();
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let host = NativeHostId::new("fixture.host").unwrap();
+    let package = PackageContext {
+        quarantine: &quarantine,
+        core: v(0),
+        trust: &trust,
+    };
+    for (start_budget, delay_approval, delay_audit, approval_calls, expected_intent) in [
+        (Duration::ZERO, 0, false, 0, None),
+        (Duration::from_millis(250), 1, false, 1, None),
+        (
+            Duration::from_millis(250),
+            0,
+            true,
+            1,
+            Some(NonZeroU128::MIN),
+        ),
+        (
+            Duration::from_millis(250),
+            2,
+            false,
+            2,
+            Some(NonZeroU128::MIN),
+        ),
+    ] {
+        let scope = LaunchScope {
+            tenant: &tenant,
+            host: &host,
+            installation: &stage,
+            deadline: Instant::now() + start_budget,
+        };
+        let authority = Authority {
+            calls: Cell::new(0),
+            delay_on: delay_approval,
+        };
+        let audit = Audit {
+            called: Cell::new(false),
+            delayed: delay_audit,
+        };
+        let result = with_authorized_image(
+            &package,
+            &scope,
+            Some(&authority),
+            Some(&audit),
+            |_, _, _| {
+                panic!("an expired launch handed off the staged image");
+            },
+        );
+        assert!(
+            matches!(result, Err(LaunchError::Deadline { intent }) if intent == expected_intent)
+        );
+        assert_eq!(authority.calls.get(), approval_calls);
+        assert_eq!(audit.called.get(), expected_intent.is_some());
+    }
+}

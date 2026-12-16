@@ -47,7 +47,7 @@ mod linux {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const FIXTURE_SOCKET: &str = "MH_V2_TEST_ONLY_HEALTH_SOCKET";
 
@@ -219,6 +219,7 @@ mod linux {
             tenant: &tenant,
             host: &host,
             installation: &stage,
+            deadline: Instant::now() + Duration::from_secs(30),
         };
         let context = PackageContext {
             quarantine: &quarantine,

@@ -632,6 +632,7 @@ fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
         tenant: &tenant,
         host: &host,
         installation: &stage,
+        deadline: Instant::now() + Duration::from_secs(30),
     };
     let authority = AuditAuthority {
         scope: &scope,

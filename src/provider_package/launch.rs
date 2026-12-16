@@ -6,12 +6,15 @@ use crate::contracts::{InstallationId, NativeHostId, TenantId};
 use std::fs::File;
 use std::io;
 use std::num::{NonZeroU64, NonZeroU128};
+use std::time::Instant;
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct LaunchScope<'a> {
     pub tenant: &'a TenantId,
     pub host: &'a NativeHostId,
     pub installation: &'a StageId,
+    /// Absolute local handoff deadline supplied by the trusted embedding.
+    pub deadline: Instant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,12 +66,26 @@ pub enum LaunchError {
     AuthorityChanged,
     Audit(LaunchAuditFailure),
     Custody(io::Error),
+    /// The backend was not called. An already acknowledged audit intent is
+    /// retained for reconciliation; it is not a successful launch.
+    Deadline {
+        intent: Option<NonZeroU128>,
+    },
+}
+
+fn check_deadline(scope: &LaunchScope<'_>, intent: Option<NonZeroU128>) -> Result<(), LaunchError> {
+    if Instant::now() >= scope.deadline {
+        Err(LaunchError::Deadline { intent })
+    } else {
+        Ok(())
+    }
 }
 
 /// Verify current stage custody and authority, commit a launch intent, and
 /// recheck before passing the image to the trusted local backend. The backend
 /// must enforce the host and isolation policy and initiate any launch
-/// synchronously. This function has no default backend or authority.
+/// synchronously. This function has no default backend or authority. Delayed
+/// callbacks cannot extend the deadline; they are not preempted here.
 pub fn with_authorized_image<T>(
     package: &PackageContext<'_>,
     scope: &LaunchScope<'_>,
@@ -76,28 +93,35 @@ pub fn with_authorized_image<T>(
     audit: Option<&dyn LaunchAudit>,
     use_image: impl FnOnce(File, LaunchApproval, NonZeroU128) -> T,
 ) -> Result<T, LaunchError> {
+    check_deadline(scope, None)?;
     let authority = authority.ok_or(LaunchError::Authority(LaunchRefusal::Unavailable))?;
     let audit = audit.ok_or(LaunchError::Audit(LaunchAuditFailure::Unavailable))?;
     let verified = package
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
         .map_err(LaunchError::Stage)?;
+    check_deadline(scope, None)?;
     let approval = authority
         .approve_launch(scope, verified.manifest())
         .map_err(LaunchError::Authority)?;
+    check_deadline(scope, None)?;
     let image = verified.seal_artifact().map_err(LaunchError::Custody)?;
+    check_deadline(scope, None)?;
     let intent = audit
         .record_intent(scope, verified.manifest(), &approval)
         .map_err(LaunchError::Audit)?;
+    check_deadline(scope, Some(intent))?;
     let verified = package
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
         .map_err(LaunchError::Stage)?;
+    check_deadline(scope, Some(intent))?;
     let current = authority
         .approve_launch(scope, verified.manifest())
         .map_err(LaunchError::Authority)?;
     if approval != current {
         return Err(LaunchError::AuthorityChanged);
     }
+    check_deadline(scope, Some(intent))?;
     Ok(use_image(image, current, intent))
 }
