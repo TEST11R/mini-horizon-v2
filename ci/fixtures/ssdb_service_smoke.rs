@@ -101,6 +101,44 @@ fn read_queued_fixture(session: &Session, request: [u8; 16], key: &TaskKey) -> R
     }
 }
 
+const FENCE_WITNESS_ROW: u64 = 9;
+
+fn fence_witness_text(write: &QueuedFenceWrite) -> String {
+    let (task, epoch, revision, _) = write.proposal.condition();
+    format!(
+        "fence:{}/{}/{}/{}/{}/{:02x?}",
+        task.tenant.as_str(),
+        task.client.as_str(),
+        task.task,
+        epoch,
+        revision,
+        write.request_id
+    )
+}
+
+fn read_fence_receipt(
+    session: &Session,
+    request: [u8; 16],
+    write: &QueuedFenceWrite,
+) -> QueuedFenceReceipt {
+    let Outcome::Data { version, bytes } =
+        session.read(request, FENCE_WITNESS_ROW, &[0, 1]).unwrap()
+    else {
+        panic!("the atomic fence write did not publish its witness");
+    };
+    assert_eq!(
+        decode_scalars(&bytes).unwrap(),
+        vec![
+            Scalar::Text(fence_witness_text(write).into()),
+            Scalar::Integer(i64::try_from(write.proposal.fence().get()).unwrap()),
+        ]
+    );
+    QueuedFenceReceipt {
+        write: write.clone(),
+        written_revision: NonZeroU64::new(version).unwrap(),
+    }
+}
+
 #[test]
 fn enrolled_client_updates_only_its_own_disposable_scope() {
     let root = TempDir::new().unwrap();
@@ -112,7 +150,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         "fixturea",
         Profile::Private,
         &deploy::ResourcePolicy {
-            wake_maximum: 10,
+            wake_maximum: 13,
             ..deploy::ResourcePolicy::default()
         },
     )
@@ -209,7 +247,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
     stale.write(&stale_path).unwrap();
 
     let apps = ["fixturerestored", "fixtureb"];
-    let (write, first_observation, receipt) = with_service(&deployment, &apps, || {
+    let (write, first_observation) = with_service(&deployment, &apps, || {
         let stale = Session::open(&stale_path).unwrap();
         let refusal = stale.read([8; 16], 7, &[0, 1]);
         assert!(matches!(refusal, Err(Error::Rejected)), "{refusal:?}");
@@ -261,16 +299,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             proposal,
             request_id: [16; 16],
         };
-        let witness_row = 9;
-        let witness = format!(
-            "fence:{}/{}/{}/{}/{}/{:02x?}",
-            task.tenant.as_str(),
-            task.client.as_str(),
-            task.task,
-            restored_epoch,
-            revision,
-            write.request_id
-        );
+        let witness = fence_witness_text(&write);
         let commit_generation = session
             .commit(
                 write.request_id,
@@ -281,28 +310,14 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
                         values: &[ScalarRef::Text("queued"), ScalarRef::Integer(new_attempt)],
                     },
                     Change::Insert {
-                        row: witness_row,
+                        row: FENCE_WITNESS_ROW,
                         values: &[ScalarRef::Text(&witness), ScalarRef::Integer(new_attempt)],
                     },
                 ],
             )
             .unwrap();
         assert_ne!(commit_generation, 0);
-        // This disposable adapter owns the witness row and uses only Insert.
-        // Its row version comes from a separate authenticated read.
-        let Outcome::Data { version, bytes } =
-            session.read([21; 16], witness_row, &[0, 1]).unwrap()
-        else {
-            panic!("the atomic fence write did not publish its witness");
-        };
-        assert_eq!(
-            decode_scalars(&bytes).unwrap(),
-            vec![Scalar::Text(witness.into()), Scalar::Integer(new_attempt)]
-        );
-        let receipt = QueuedFenceReceipt {
-            write: write.clone(),
-            written_revision: NonZeroU64::new(version).unwrap(),
-        };
+        let receipt = read_fence_receipt(&session, [21; 16], &write);
         let read_id = [17; 16];
         let observed = read_queued_fixture(&session, read_id, &task);
         assert_eq!(observed.last_attempt, write.proposal.fence());
@@ -328,13 +343,37 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
                 observed.last_attempt
             )
         );
-        (write, observed, receipt)
+        (write, observed)
     });
 
     with_service(&deployment, &["fixturerestored"], || {
         let session = Session::open(&restored).unwrap();
+        let receipt = read_fence_receipt(&session, [22; 16], &write);
         let reopened = read_queued_fixture(&session, [18; 16], &task);
         assert_eq!(reopened, first_observation);
+        assert!(
+            confirm_queued_fence(&write, Some(&receipt), restored_epoch, &reopened, [18; 16])
+                .is_ok()
+        );
+        let collision = session.commit(
+            [23; 16],
+            &[
+                Change::Update {
+                    row: task.task.get(),
+                    version: reopened.row_revision.get(),
+                    values: &[ScalarRef::Text("queued"), ScalarRef::Integer(99)],
+                },
+                Change::Insert {
+                    row: FENCE_WITNESS_ROW,
+                    values: &[
+                        ScalarRef::Text("conflicting witness"),
+                        ScalarRef::Integer(99),
+                    ],
+                },
+            ],
+        );
+        assert!(matches!(collision, Err(Error::Rejected)), "{collision:?}");
+        assert_eq!(read_queued_fixture(&session, [24; 16], &task), reopened);
         let attempt = i64::try_from(reopened.last_attempt.get()).unwrap();
         session
             .update(

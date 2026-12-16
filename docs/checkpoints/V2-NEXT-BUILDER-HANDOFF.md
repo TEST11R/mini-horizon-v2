@@ -240,3 +240,11 @@ live fixture using an insert-only witness written atomically with the
 task row. The witness read supplies the exact written revision. A later
 same-value rewrite fails confirmation. Before production use, qualify
 witness allocation, write authority and append-only custody.
+
+## Build 6Y update
+
+[Build 6Y](../build-log/BUILD-006Y.md) reconstructs fence evidence after a
+live SSDB restart. The original client write acknowledgement is out of
+scope. A competing commit with an occupied witness key is rejected
+atomically, and the task row stays unchanged. The production adapter still
+needs protected witness custody and a durable exact-request allocation.
