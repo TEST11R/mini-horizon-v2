@@ -68,13 +68,24 @@ Quotas are hierarchical: global runtime -> node -> tenant -> app -> capability b
 
 Workers advertise supported capability contracts, provider version, health, locality, resource capacity and qualification evidence. Scheduler selection filters by authorization and policy first, then compatibility, locality and capacity. A worker registration or placement suggestion never authorizes an operation.
 
-## 8. Persistence and recovery
+## 8. Worker sources, workforce leases and task leases
+
+The scheduler consumes one candidate interface but must preserve source ownership:
+
+- Local/system workers are owned by the zone and use local system capacity. Lease-out/export is disabled by default. They can be scheduled without a Horizon workforce lease, subject to local identity, health, capability, grant and quota checks.
+- Remote workers are eligible only when Arcum Horizon has assigned the exact worker instance to this tenant and zone and the current workforce lease is authenticated, unexpired, unrevoked and fresh.
+
+Keep the two reservation layers separate. The Horizon workforce lease makes a remote worker available to a zone; the Mini Horizon execution lease reserves it for one task attempt. The execution lease carries a separate ID and fencing generation and cannot exceed the workforce lease's usable validity. Expiry/revocation blocks new dispatch even if a socket is connected. A stale worker cannot complete or commit over a newer attempt.
+
+Placement policy may be local-only, remote-only, local-preferred, remote-preferred or policy-driven. No automatic local/remote fallback is allowed unless the task's grant, data-residency, effect, cost and application policy explicitly permits both. Horizon outage never extends a remote lease; fresh reconciliation is required after reconnect. See [Workforce Integration](WORKFORCE-INTEGRATION.md).
+
+## 9. Persistence and recovery
 
 Use SSDB GRID through the canonical adapter once its engine and crash/recovery behavior are qualified. Persist task state transitions, attempts, leases, idempotency records, event cursors and result references. Define recovery reconciliation for orphan leases, stale generations, duplicate completions and partially written results.
 
 Until durable persistence is qualified, the runtime must clearly expose laboratory/in-memory mode and must not claim durable task recovery.
 
-## 9. Initial implementation sequence
+## 10. Initial implementation sequence
 
 - Fake provider and in-memory scheduler contract tests.
 - Async SDK handle and event stream.
