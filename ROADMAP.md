@@ -1,0 +1,43 @@
+# Mini Horizon V2 Roadmap
+
+All entries begin as **design work**. A milestone becomes implemented only after code exists and tests pass; it becomes qualified only after its stated evidence is reviewed. Documentation does not qualify a component.
+
+| ID | Milestone | Exit evidence | State |
+|---|---|---|---|
+| V2-001 | Architecture and component map | Reviewed architecture, migration map, trust boundaries | Documentation baseline created |
+| V2-002 | Contract and naming ADRs | Frozen descriptor, provider, binding and task contracts | Open |
+| V2-003 | Capability registry | CRUD, signatures, revisions, tenancy and stale-update tests | Open |
+| V2-004 | Provider lifecycle | Start/health/drain/stop/upgrade/revoke state-machine tests | Open |
+| V2-005 | Binding and grant model | App/tenant scoped bindings; AMF authorization; revocation tests | Open |
+| V2-006 | Dependency resolver | Deterministic DAG, semver constraints, cycle/conflict tests | Open |
+| V2-007 | Async execution core | Submit/observe/result/cancel, idempotency, deadlines and quotas | Open |
+| V2-008 | Application manifest | Signed manifest validation and policy request handling | Open |
+| V2-009 | Application bootstrapper | Idempotent resolve/provision/bind/readiness/rollback tests | Open |
+| V2-010 | Persistence and recovery | SSDB-backed restart, crash, torn-write and replay evidence | Blocked on SSDB qualification |
+| V2-011 | Isolated provider host | IPC, OS limits, process crash and tenant isolation tests | Open |
+| V2-012 | Core adapter integration | Auth, AMF, SSDB, ANP and ZERO contract/integration evidence | Individually gated |
+| V2-013 | Terminal V4 pilot | Real app attaches and consumes approved capabilities | Open |
+| V2-014 | Multi-host federation | Independent two-host qualification and adversarial tests | Blocked on ANP and host qualification |
+| V2-015 | Release and operations | Signed install/update/rollback, observability and runbooks | Open |
+
+## Recommended implementation order
+
+1. Close V2-002 contracts before committing to crate boundaries.
+2. Build a deterministic in-memory registry and fake provider.
+3. Implement lifecycle, resolver and binding model with no external effects.
+4. Implement async execution and per-tenant isolation.
+5. Implement bootstrapper and a sample application manifest.
+6. Add AMF/Auth integration for real authority decisions.
+7. Add SSDB durability only after canonical engine qualification.
+8. Add isolated provider host before third-party extensions.
+9. Add ANP remote providers and ZERO-protected execution only after their independent gates pass.
+10. Integrate Terminal V4 as first pilot; then R2D2 and Sellxbuy.
+
+## Rules
+
+- Do not port all 24 original crates wholesale.
+- Do not introduce a generic dynamic plugin loader before provider trust boundaries are designed.
+- Do not let app-specific features leak into the runtime core.
+- Do not claim production readiness from unit tests alone.
+- Preserve original repo history and continue its qualification independently.
+- Every milestone requires acceptance criteria, test evidence, known limitations and a checkpoint.
