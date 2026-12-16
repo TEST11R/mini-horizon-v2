@@ -29,7 +29,7 @@ cargo +1.89.0 test --locked --offline -p ssdb-reception --test app_flow libssdb_
 cargo +1.89.0 test --locked --offline -p ssdb-reception --test client_v1 typed_payload_fixtures_decode_without_server_encoder -- --exact
 cargo +1.89.0 test --locked --offline -p ssdb-reception --test v2_service_smoke --no-run
 if [ "${2:-}" = "--live" ]; then
-    cargo +1.89.0 test --locked --offline -p ssdb-reception --test v2_service_smoke enrolled_client_updates_only_its_own_disposable_scope -- --exact --nocapture
+    cargo +1.89.0 test --locked --offline -p ssdb-reception --test v2_service_smoke -- --nocapture
 else
     printf '%s\n' 'No service started. Use --live only on an authorized disposable socket-capable host.'
 fi

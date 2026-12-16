@@ -156,3 +156,12 @@ acknowledged launch intent, then rechecks current trust and authority.
 The local test uses an in-memory audit stand-in. Qualify a real SSDB
 audit adapter with durable installation identity and separate launch
 outcome evidence before production activation.
+
+## Build 6R update
+
+[Build 6R](../build-log/BUILD-006R.md) qualified separate launch intent and
+outcome rows over the disposable live SSDB service. Both survived restart,
+a conflicting insert could not replace the intent and an adjacent
+enrollment could not read it. Use this evidence when wiring the runtime
+audit adapter. Durable installation identity and authoritative launch
+outcome receipts remain open.

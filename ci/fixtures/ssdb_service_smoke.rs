@@ -299,3 +299,108 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         );
     });
 }
+
+#[test]
+fn launch_intent_and_outcome_have_separate_durable_rows() {
+    // These two columns and event values belong only to this disposable lab.
+    const INTENT_ROW: u64 = 31;
+    const OUTCOME_ROW: u64 = 32;
+    const INTENT: &str = "intent:tenant-a/host-a/install-a";
+    const OUTCOME: &str = "outcome:fixture-abandoned-before-spawn";
+    const AUTHORITY_REVISION: i64 = 7;
+
+    let root = TempDir::new().unwrap();
+    let deployment = root.path().join("db");
+    deploy::init(&deployment).unwrap();
+    deploy::upgrade(&deployment).unwrap();
+    let audit = deploy::enroll_with_policy(
+        &deployment,
+        "auditwriter",
+        Profile::Private,
+        &deploy::ResourcePolicy {
+            wake_maximum: 8,
+            ..deploy::ResourcePolicy::default()
+        },
+    )
+    .unwrap();
+    let other = deploy::enroll(&deployment, "auditneighbor", Profile::Private).unwrap();
+
+    with_service(&deployment, &["auditwriter"], || {
+        let session = Session::open(&audit).unwrap();
+        assert_ne!(
+            session
+                .insert(
+                    [31; 16],
+                    INTENT_ROW,
+                    &[
+                        ScalarRef::Text(INTENT),
+                        ScalarRef::Integer(AUTHORITY_REVISION)
+                    ],
+                )
+                .unwrap(),
+            0
+        );
+    });
+
+    let intent_version = with_service(&deployment, &["auditwriter", "auditneighbor"], || {
+        let session = Session::open(&audit).unwrap();
+        let Outcome::Data { version, bytes } = session.read([32; 16], INTENT_ROW, &[0, 1]).unwrap()
+        else {
+            panic!("launch intent did not survive restart");
+        };
+        assert_eq!(
+            decode_scalars(&bytes).unwrap(),
+            vec![
+                Scalar::Text(INTENT.into()),
+                Scalar::Integer(AUTHORITY_REVISION)
+            ]
+        );
+        assert!(matches!(
+            session.read([33; 16], OUTCOME_ROW, &[0, 1]).unwrap(),
+            Outcome::Missing
+        ));
+        let other = Session::open(&other).unwrap();
+        assert!(matches!(
+            other.read([34; 16], INTENT_ROW, &[0, 1]).unwrap(),
+            Outcome::Missing
+        ));
+
+        let duplicate = session.insert(
+            [35; 16],
+            INTENT_ROW,
+            &[ScalarRef::Text("conflicting intent"), ScalarRef::Integer(8)],
+        );
+        assert!(matches!(duplicate, Err(Error::Rejected)), "{duplicate:?}");
+        session
+            .insert(
+                [36; 16],
+                OUTCOME_ROW,
+                &[
+                    ScalarRef::Text(OUTCOME),
+                    ScalarRef::Integer(i64::try_from(INTENT_ROW).unwrap()),
+                ],
+            )
+            .unwrap();
+        version
+    });
+
+    with_service(&deployment, &["auditwriter"], || {
+        let session = Session::open(&audit).unwrap();
+        for (id, row, event, number) in [
+            (37, INTENT_ROW, INTENT, AUTHORITY_REVISION),
+            (38, OUTCOME_ROW, OUTCOME, i64::try_from(INTENT_ROW).unwrap()),
+        ] {
+            let Outcome::Data { version, bytes } = session.read([id; 16], row, &[0, 1]).unwrap()
+            else {
+                panic!("durable audit row {row} was missing");
+            };
+            assert_eq!(
+                decode_scalars(&bytes).unwrap(),
+                vec![Scalar::Text(event.into()), Scalar::Integer(number)]
+            );
+            if row == INTENT_ROW {
+                assert_eq!(version, intent_version);
+            }
+        }
+    });
+}
