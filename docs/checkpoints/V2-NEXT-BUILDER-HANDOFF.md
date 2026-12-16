@@ -5,6 +5,32 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Current handoff: enforce the pinned core toolchain offline
+
+- Core and reproducibility entry points now resolve the checkout from the
+  script path and reject a wrong Cargo or compiler version before build
+  phases. The core pin is Rust 1.85.0; the separate pinned SSDB and
+  Terminal checks retain Rust 1.89.0. No Git or GitHub Actions is needed
+  to run these local checks.
+- On srv22075, all four changed shell files passed syntax checks,
+  `sh ci/test-core-toolchain.sh` passed from outside the checkout, and the
+  actual installed Rust 1.85.0 passed `cargo fmt --all -- --check`.
+  Both entry points also rejected the actual installed Cargo 1.89.0
+  before building. The regression uses mock tools for phase ordering
+  and does not assert reproducible Rust binaries.
+- The exact scoped-operation Build 3F source is staged on the VPS. The
+  targeted VPS Rust test timed out while compiling; the recorded 57
+  core tests, locked release and both Terminal fixtures are separate
+  offline fallback evidence. Do not re-run a duplicate under the same
+  short limit or claim a VPS runtime pass.
+- Use the VPS data volume, with temporary and target directories
+  outside the source. Rerun the locked compilation as one bounded
+  phase at a time after checking existing logs. Do not stage payloads
+  on the gateway or bypass refused transfers. For product acceptance,
+  the outstanding gates are authenticated Terminal enrollment and a
+  current exact Ship grant, protected SSDB witness custody, and strict
+  provider isolation. A fixture pass must not open the live selector.
+
 ## Verified facts for this batch
 
 - [Build 5J](../build-log/BUILD-005J.md) at `9df709d5c6bb5de2b24f63101b36300d4326a4cd`:

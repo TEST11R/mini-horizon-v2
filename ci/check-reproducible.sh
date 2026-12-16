@@ -4,6 +4,10 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$root"
+
+. "$root/ci/core-toolchain.sh"
+check_core_toolchain
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 unset CARGO_BUILD_RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTFLAGS
