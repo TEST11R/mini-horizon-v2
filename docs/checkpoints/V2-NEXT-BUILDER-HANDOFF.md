@@ -28,9 +28,9 @@ not to overwrite changes or invent new permissions.
    Migrate the latest verified source through Fleet. Verify it with
    `ci/verify-source-checkout.py` from a trusted copy of the tool, then
    run the locked build with a separate target directory. Keep the cloud
-   copy intact until the new workspace passes. The gateway is only a
-   routing hop. Do not build or copy files on it or use the deployment
-   server for development.
+   copy intact until the new workspace passes. Use the gateway only
+   for Fleet routing and temporary source transfer staging. Use
+   srv22075 for development.
 2. On that authorized, disposable development workspace, run the locked
    local checks. Advance provider isolation only with the unchanged
    `ci/check-provider-isolation.sh` and the separate child-peer probe.
@@ -60,3 +60,10 @@ the supervised peer channel while preserving the existing strict policy.
 Also carry the pinned SSDB service evidence into the native recovery adapter,
 including a fresh scoped observation after restore. The real Terminal V4
 pilot still requires its application-client interface and authority.
+
+Fleet verified the Build 6M checkout on srv22075. Its locked checks and
+separate child-peer probe passed. Its unchanged Bubblewrap probe failed
+while setting up loopback. Use the disposable local Linux environment,
+where both separate probes passed, to develop and verify the combined
+strict launch and peer-binding path. Retain the srv22075 failure until
+that host passes the unchanged check.

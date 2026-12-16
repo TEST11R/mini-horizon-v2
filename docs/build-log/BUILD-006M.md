@@ -27,3 +27,19 @@ Executed in the disposable local Linux workspace:
   with disposable data. The test checked a versioned update, rejection
   of a stale update, scope separation and backup/restore. It did not
   exercise enrollment after restore or a Mini Horizon runtime adapter.
+
+On `srv22075`, Fleet transferred a checksummed source-history export after
+direct GitHub HTTPS returned an authentication error. The gateway staging
+files were removed after successful transfer. The source verifier matched
+107 files at `7246c384d4960df8e14b0679333d72bec9e31676`. With Rust 1.85.0
+and a sibling target directory, `sh ci/check.sh` and the separate child-peer
+lab (executed as an unprivileged account) both passed. The unchanged
+Bubblewrap 0.9.0 preflight failed as that account with
+`loopback: Failed RTM_NEWADDR: Operation not permitted`. That host has not
+qualified provider confinement. The local SSDB service result above is
+separate from the Fleet host evidence.
+
+Terminal V4 source was located in `TEST11R/arcum-terminal-v4` at
+`a7563bd182940c294979f164f079b25e31c9add6`. Its integration register
+describes the original Mini Horizon embedded SDK probe. Advancing a V2 pilot
+requires the actual application-client composition and applicable authority.
