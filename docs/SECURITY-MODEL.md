@@ -30,7 +30,7 @@ bounded execution
 audit + result
 ```
 
-Registry records, service catalogues, app manifests, agent groups, workflow plans, relay offers and connector discovery are metadata or requests. None is a grant by itself.
+Registry records, service catalogues, app manifests, agent groups, workflow plans, relay offers, worker catalogue entries, Horizon assignments and connector discovery are metadata or requests. None is a grant by itself. A valid workforce lease authorizes remote worker availability for a specific zone; it does not grant that worker permission to perform every task. Each task still requires canonical operation authorization at the destination.
 
 ## 4. Provider isolation
 
@@ -51,15 +51,25 @@ Deny execution if identity is invalid, grant expired/revoked, binding generation
 
 Control-plane outage policy must be explicit per operation. Cached metadata may support read-only discovery, but must not silently extend an expired grant or freshness window.
 
-## 7. Audit
+## 7. Workforce trust boundary
+
+Treat local/system workers and remote/Horizon-leased workers differently:
+
+- Local worker identity and capacity are established by the zone. Local lease-out/export is disabled by default; local scheduling still requires app binding, canonical grant, quota and destination checks.
+- Remote worker eligibility requires an authenticated Arcum Horizon assignment and current workforce lease bound to exact worker, tenant and zone. Verify revision, generation, expiry, revocation and worker identity. Do not trust caller-supplied lease fields.
+- A Horizon workforce lease is not a Mini Horizon task execution lease. Task leases have separate IDs, generations and deadlines; stale generations are fenced.
+- Health, heartbeat, connectivity and Sentinel evidence do not create authority. Control-plane outage cannot extend remote lease validity.
+- Revoke/expire remote workforce authority before accepting new task dispatch; in-flight task treatment must follow explicit policy and be audited.
+
+## 8. Audit
 
 Record identity, app, tenant, capability, operation, provider, policy revision, task ID, decision, reason, generation, timestamps and result status. Never record bearer tokens, private keys, secret values or unrestricted payloads. Security-relevant mutations must fail if required audit persistence cannot be committed.
 
-## 8. Threat boundaries
+## 9. Threat boundaries
 
 Threat model must separately consider malicious app, compromised provider, cross-tenant access, stale worker, replay, duplicate task, credential theft, control-plane compromise, network attacker, host administrator/root and hypervisor/provider. V2 must not claim protection against threats its isolation boundary does not cover.
 
-## 9. External Arcum dependencies
+## 10. External Arcum dependencies
 
 - **Auth:** canonical principal/token verification; integration remains subject to access and contract review.
 - **AMF:** canonical guard and service authorization; Mini Horizon must not invent a competing grant authority.
@@ -67,6 +77,6 @@ Threat model must separately consider malicious app, compromised provider, cross
 - **SSDB GRID:** canonical persistence; no durability claims until engine, torn-page and recovery qualification.
 - **ZERO:** isolated execution boundary; no protected execution claims until independent qualification.
 
-## 10. Security qualification gates
+## 11. Security qualification gates
 
 Test tenant isolation, confused deputy, stale/replayed grants, revocation during execution, provider spoofing, IPC framing, path traversal, secret leakage, quota bypass, cancellation races, stale lease completion, event subscription leakage, process escape assumptions and recovery after crash. Two-host tests must use independently configured hosts and authenticated canonical ANP.
