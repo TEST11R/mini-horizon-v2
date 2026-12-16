@@ -1,19 +1,22 @@
-# Workforce Catalogue and Arcum Horizon Integration
+# Remote Workforce Catalogue and Arcum Horizon Integration
 
 **Document status:** proposed V2 contract; requires architecture review.
 **Implementation status:** not implemented or qualified.
-**Authority:** Arcum Horizon owns global workforce inventory and remote zone assignments. Mini Horizon owns its local worker inventory and local execution scheduling.
+**Authority:** Arcum Horizon owns global workforce inventory and remote zone assignments. Mini Horizon owns its native host resource accounting, local execution scheduling and the verified zone-local projection of remote assignments.
 
-## 1. Purpose
+## 1. Purpose and scope
 
-Mini Horizon maintains one execution-facing worker catalogue for its zone. The catalogue presents eligible local workers and remote workers assigned to the zone by Arcum Horizon through an explicit workforce lease.
+This document specifies only the **remote workforce boundary**. It does not define Mini Horizon's application-client catalogue or capability/provider catalogue.
 
-The catalogue is a reconciled view of worker definitions, worker instances, local capacity and remote assignments. It is not a second global workforce authority.
+Mini Horizon has three separate concerns:
 
-Two worker sources are supported:
+1. **Application-client catalogue:** apps such as Terminal V4 registered with this Mini Horizon instance, including app identity, manifest, requested capabilities, bindings and lifecycle.
+2. **Capability/provider catalogue:** capability contracts and eligible built-in, installed or remote provider implementations that can satisfy app requirements.
+3. **Remote workforce projection:** external worker instances assigned to this zone by Arcum Horizon under explicit workforce leases.
 
-- **Local/system workers:** workers managed inside the Mini Horizon zone. They use local system capacity and are not offered for outbound/global leasing by default. Their lease-out/export setting is disabled. They may receive local task-execution leases from Mini Horizon.
-- **Remote/leased workers:** workers owned or managed outside the zone and assigned to it by Arcum Horizon. Mini Horizon may use them only while the exact Horizon assignment and workforce lease remain valid.
+Mini Horizon's own host is its built-in, default execution target. It is not a worker instance, is not listed in the remote workforce projection and does not require an Arcum Horizon workforce lease. Native execution uses locally measured host resources and local task reservations/fencing.
+
+Remote/leased workers are optional federated capacity. They are owned or managed outside the Mini Horizon host and may be scheduled only while the exact Horizon assignment and workforce lease remain valid.
 
 Both sources can serve application tasks through the same scheduler, but their ownership, authorization and lifecycle are distinct.
 
@@ -21,18 +24,19 @@ Both sources can serve application tasks through the same scheduler, but their o
 
 | Concern | Authority |
 |---|---|
-| Global worker type/catalogue and workforce policy | Arcum Horizon |
+| Application-client registration and app lifecycle | Mini Horizon instance |
+| Capability/provider catalogue and app-scoped bindings | Mini Horizon instance, subject to canonical authorization |
+| Native host identity, capacity and local reservations | Mini Horizon host/runtime |
+| Global remote worker types/catalogue and workforce policy | Arcum Horizon |
 | Remote worker ownership and global availability | Arcum Horizon / owning worker service |
 | Assignment of a remote worker to a zone | Arcum Horizon |
 | Remote workforce lease issue, renewal, revocation | Arcum Horizon |
-| Local worker registration and local capacity | Mini Horizon zone |
-| Local worker export/lease-out | Disabled by default; requires a separate explicit Horizon policy if ever supported |
-| Zone-local execution queue and task scheduling | Mini Horizon |
-| Per-task execution lease and attempt fencing | Mini Horizon |
+| Zone-local projection of assigned remote workers | Mini Horizon remote workforce adapter |
+| Per-task reservation/fencing | Mini Horizon scheduler; native local reservation or remote task lease as appropriate |
 | Operation permission and effect authorization | Canonical Auth/AMF and destination authority, not catalogue membership |
-| Worker health/evidence | Worker health source and Sentinel evidence; health is not authorization |
+| Remote worker health/evidence | Worker health source and Sentinel evidence; health is not authorization |
 
-Arcum Horizon's catalogue/assignment is authoritative for remote workforce entitlement. Mini Horizon's catalogue is a local projection/cache for scheduling, never a way to create or extend that entitlement.
+Arcum Horizon's assignment and lease are authoritative for remote workforce entitlement. Mini Horizon's remote workforce projection is a scheduling view/cache, never a way to create or extend that entitlement.
 
 A worker being discovered, listed, healthy, assigned or connected does not by itself authorize an operation.
 
@@ -40,35 +44,23 @@ A worker being discovered, listed, healthy, assigned or connected does not by it
 
 Keep these records separate:
 
-1. **Worker type:** versioned definition of what a class of worker can do.
-2. **Worker instance:** one actual process, device, host or remote worker identity.
-3. **Worker source:** `local_system` or `horizon_leased`.
-4. **Zone assignment:** Arcum Horizon's exact assignment of a remote worker instance to a tenant and zone.
-5. **Workforce lease:** Arcum Horizon's time-bounded permission/reservation for that worker to serve this zone.
-6. **Execution lease:** Mini Horizon's task-specific, fenced reservation of a worker for one execution attempt.
-7. **Capacity/health observation:** timestamped capacity and health facts; never a grant.
-8. **Execution receipt:** signed or otherwise authenticated evidence of the attempt and its outcome.
+1. **Worker type:** versioned definition of what a class of remote worker can do.
+2. **Remote worker instance:** one externally owned process, device or host identity.
+3. **Zone assignment:** Arcum Horizon's exact assignment of a remote worker instance to a tenant and zone.
+4. **Workforce lease:** Arcum Horizon's time-bounded permission/reservation for that remote worker to serve this zone.
+5. **Remote task execution lease:** Mini Horizon's task-specific, fenced reservation of that remote worker for one execution attempt.
+6. **Capacity/health observation:** timestamped remote capacity and health facts; never a grant.
+7. **Execution receipt:** signed or otherwise authenticated evidence of the attempt and its outcome.
+
+The Mini Horizon native host, application clients and capability/provider catalogue are separate concepts and are not records in this remote workforce catalogue.
 
 A type definition is not an instance. An instance is not an assignment. An assignment is not a valid lease. A workforce lease is not a task execution lease. None substitutes for a grant.
 
 ## 4. Source-specific records
 
-### Local/system worker
+### Native host execution (not a workforce entry)
 
-Minimum logical fields:
-
-- zone and local worker identity;
-- worker type, contract version and artifact digest;
-- local owner/provider identity;
-- supported capabilities and operations;
-- local resource profile and concurrency;
-- health/readiness and last observation;
-- lifecycle and qualification state;
-- `source = local_system`;
-- `lease_out_enabled = false`;
-- local generation/fencing value.
-
-Local workers may be leased internally to tasks by Mini Horizon. The disabled lease-out flag means the worker is not advertised as globally available and cannot be assigned to another zone through an implicit export path.
+Mini Horizon's native host execution provider is not modelled as a worker instance. Do not create a synthetic local worker record, a workforce assignment or a workforce lease for the Mini Horizon host. Track host capacity, installed execution capabilities, health, concurrency and local task reservations in the native resource/execution subsystem. The scheduler may choose this target by default after app binding, authorization, capability, qualification, quota and policy checks.
 
 ### Remote/leased worker
 
@@ -183,12 +175,11 @@ Remote dispatch is denied when any of the following is true:
 - canonical destination authorization or required ANP gate is unavailable;
 - required audit/receipt persistence is unavailable.
 
-Local workers do not depend on a Horizon workforce lease, but still require local identity, capability eligibility, health, quota, app binding and canonical operation authorization. Local status must not be used to bypass grants.
+Native host execution does not depend on a Horizon workforce lease. It still requires local host identity, capability eligibility, health, quota, app binding and canonical operation authorization. Native host status must not be used to bypass grants.
 
 ## 10. Initial acceptance tests
 
-- Local worker is schedulable without a Horizon workforce lease.
-- Local worker cannot be exported or assigned to another zone when lease-out is disabled.
+- Native host execution is available without a Horizon workforce lease and is not represented as a workforce worker.
 - Remote worker cannot be scheduled without an authenticated current Horizon assignment and lease.
 - Wrong tenant, wrong zone, wrong worker, wrong type/version and stale revision are denied.
 - Expiry and revocation block new task leases, including while the worker socket remains connected.
