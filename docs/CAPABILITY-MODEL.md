@@ -6,7 +6,7 @@
 - **Provider:** a concrete implementation of one or more capability contracts.
 - **Binding:** an app- and tenant-scoped association between a consumer and a selected provider under a grant.
 - **Grant:** an authorization decision defining permitted operations, scope, conditions and expiry.
-- **Lease:** time-bounded reservation of provider or execution resources.
+- **Lease:** time-bounded reservation of resources. V2 distinguishes an Arcum Horizon **workforce lease** (remote worker assigned to a zone) from a Mini Horizon **execution lease** (one worker reserved for one task attempt). A workforce lease is not an execution lease.
 - **Descriptor:** signed metadata describing a capability or provider. A descriptor is not an authorization grant.
 
 A crate is an implementation boundary, not automatically a capability. A capability may be implemented by multiple crates or external services; one provider may implement multiple capability contracts.
@@ -115,7 +115,18 @@ Resolver output is a deterministic, explainable plan containing selected provide
 
 Optional dependencies must be explicit. A required dependency failure blocks app readiness; an optional dependency failure is surfaced as degraded functionality.
 
-## 7. Lifecycle operations
+## 7. Worker catalogue and workforce relationship
+
+Worker types, worker instances, provider implementations and capability contracts are separate identities. A worker catalogue entry is only a schedulable candidate after source-specific checks.
+
+- Local/system workers are registered and capacity-managed by the Mini Horizon zone. Lease-out/export is disabled by default. They may be leased internally to task attempts by Mini Horizon.
+- Remote workers are registered globally and assigned to a zone by Arcum Horizon. Mini Horizon consumes an authenticated assignment and workforce lease; it cannot mint, extend or transfer that lease.
+- A workforce lease identifies the exact worker, tenant, zone, assignment revision, allowed eligibility/capability scope, generation and expiry.
+- An execution lease identifies the task, attempt, worker, binding/grant revision, resource reservation, generation and deadline. It must fit within the workforce lease's remaining validity.
+
+The two leases have separate issuers, IDs, state machines, revocation semantics and audit events. The detailed normative integration contract is in [Workforce Integration](WORKFORCE-INTEGRATION.md).
+
+## 8. Lifecycle operations
 
 Provider lifecycle commands:
 - register / validate descriptor;
@@ -129,7 +140,7 @@ Provider lifecycle commands:
 
 Operations must be idempotent and generation-fenced. Upgrade flow: verify new artifact and contract compatibility, prepare new instance, health-check, move new bindings, drain old instance, retain rollback evidence, then retire old instance. A breaking contract change requires a new major contract version.
 
-## 8. Capability API
+## 9. Capability API
 
 Application-facing API should expose typed handles rather than raw provider addresses or credentials. Conceptual interface:
 
@@ -152,7 +163,7 @@ trait TaskHandle {
 
 This is illustrative only; actual Rust traits, async runtime and object model require an ADR. For cross-process providers, use a versioned wire protocol, not Rust trait objects.
 
-## 9. Capability families (initial taxonomy)
+## 10. Capability families (initial taxonomy)
 
 These are categories to map, not claims of implementation:
 - Identity and authorization.
@@ -167,7 +178,7 @@ These are categories to map, not claims of implementation:
 - Security and isolated effects.
 - External integrations (including MCP).
 
-## 10. Governance
+## 11. Governance
 
 - No provider may self-assign grants.
 - A capability descriptor cannot grant itself permission.
