@@ -119,7 +119,8 @@ impl OperationAuthority for TerminalLabAuthority {
     }
 
     fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
-        if scope.client.as_str() == "fixture.one"
+        if self.verifier.enabled.get()
+            && scope.client.as_str() == "fixture.one"
             && scope.resource.as_ref() == Some(&fixture_resource(self.current.get()))
             && scope.operation.as_str() == "checked-add"
         {
@@ -247,9 +248,11 @@ impl LabWorkloads<'_, '_, '_> {
         after_revision: u64,
     ) -> Result<mini_horizon_v2::tasks::TaskProgress, TaskError> {
         self.check_device(handle.device)?;
-        self.client
-            .borrow_mut()
-            .progress_since(&handle.ticket, after_revision)
+        self.client.borrow_mut().progress_since_for_resource(
+            &fixture_resource(handle.device),
+            &handle.ticket,
+            after_revision,
+        )
     }
 }
 
@@ -261,13 +264,18 @@ impl v1::Workloads for LabWorkloads<'_, '_, '_> {
     fn start(&self, authorization: &LabWorkloadRequest) -> Result<LabWorkloadHandle, TaskError> {
         self.check_device(authorization.device)?;
         let mut client = self.client.borrow_mut();
+        let resolved = fixture_resource(authorization.device);
         let binding = client
-            .bind(BindRequest {
-                capability: &self.requirement.capability,
-                operation: self.requirement.operations.first().unwrap(),
-            })
+            .bind_resource(
+                BindRequest {
+                    capability: &self.requirement.capability,
+                    operation: self.requirement.operations.first().unwrap(),
+                },
+                resolved.clone(),
+            )
             .map_err(TaskError::Binding)?;
-        let ticket = client.submit(
+        let ticket = client.submit_for_resource(
+            &resolved,
             binding,
             NonZeroU64::MIN,
             CheckedAdd { left: 4, right: 5 },
@@ -281,7 +289,9 @@ impl v1::Workloads for LabWorkloads<'_, '_, '_> {
 
     fn cancel(&self, handle: &LabWorkloadHandle) -> Result<(), TaskError> {
         self.check_device(handle.device)?;
-        self.client.borrow_mut().cancel(&handle.ticket)
+        self.client
+            .borrow_mut()
+            .cancel_for_resource(&fixture_resource(handle.device), &handle.ticket)
     }
 }
 
@@ -289,14 +299,27 @@ impl v1::Workloads for LabWorkloads<'_, '_, '_> {
 fn terminal_contract_native_workload_progress_obeys_grant_revocation() {
     use arcum_infra::v1::Workloads;
 
-    let authority = FixtureAuthority::enabled();
-    let (mut runtime, manifest, _) = setup(&authority);
     let device = DeviceScope {
         ship: NonZeroU128::MIN,
         resource: NonZeroU128::MIN,
         device: NonZeroU128::MIN,
         generation: NonZeroU64::MIN,
     };
+    let authority = TerminalLabAuthority {
+        verifier: FixtureAuthority::enabled(),
+        current: Cell::new(device),
+    };
+    let (mut runtime, manifest, _) = setup(&authority);
+    let requirement = &manifest.requirements[0];
+    runtime
+        .configure()
+        .1
+        .require_resource(
+            &TenantId::new("fixture.tenant").unwrap(),
+            &requirement.capability,
+            requirement.operations.first().unwrap(),
+        )
+        .unwrap();
     let handle = {
         let adapter = LabWorkloads {
             client: std::cell::RefCell::new(runtime.client(&manifest, b"app-one").unwrap()),
@@ -319,8 +342,21 @@ fn terminal_contract_native_workload_progress_obeys_grant_revocation() {
         handle
     };
 
+    assert!(matches!(
+        runtime.start_native(&manifest, b"app-one", &handle.ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
+    let resolved = fixture_resource(device);
+    let neighboring = fixture_resource(DeviceScope {
+        device: NonZeroU128::new(2).unwrap(),
+        ..device
+    });
+    assert!(matches!(
+        runtime.start_native_for_resource(&manifest, b"app-one", &neighboring, &handle.ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
     let Start::Started(attempt) = runtime
-        .start_native(&manifest, b"app-one", &handle.ticket)
+        .start_native_for_resource(&manifest, b"app-one", &resolved, &handle.ticket)
         .unwrap()
     else {
         panic!("inert native test workload did not start");
@@ -334,7 +370,7 @@ fn terminal_contract_native_workload_progress_obeys_grant_revocation() {
     assert_eq!(new.revision, 2);
     assert_eq!(new.events, vec![TaskEvent::Started]);
 
-    authority.enabled.set(false);
+    authority.verifier.enabled.set(false);
     assert_eq!(
         adapter.progress(&handle, new.revision),
         Err(TaskError::Binding(BindingError::Denied))

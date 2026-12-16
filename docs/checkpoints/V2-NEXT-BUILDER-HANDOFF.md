@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal exact-resource lab verified
+
+[Exact-resource Terminal lab](../build-log/BUILD-008-EXACT-RESOURCE.md)
+passed all three selected tests on srv22075, Rust 1.89.0 offline and
+without Git. Use `/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-exact-resource`.
+It feeds the verified pinned contract's typed DeviceScope to the V2
+native task in a lab. Unscoped/neighboring driver requests and polling
+after lab grant revocation fail. It is not deployed Terminal.
+
+The next Terminal product acceptance still requires authentic app
+and publisher/manifest enrollment and the exact current Ship grant,
+using the actual product file path rather than the arithmetic fixture.
+Do not activate the selector or successors on lab evidence.
+
 ## Latest: exact-resource native execution
 
 [Exact-resource native build](../build-log/BUILD-004-EXACT-RESOURCE.md)
