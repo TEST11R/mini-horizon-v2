@@ -153,6 +153,12 @@ impl<'trust> LocalRuntime<'trust> {
         })
     }
 
+    /// Release the exact native slot after denial/revocation. Applications
+    /// never receive the driver token and this method reveals no task result.
+    pub fn abandon_native(&mut self, attempt: &TaskAttempt) -> Result<(), TaskError> {
+        self.tasks.abandon_attempt(attempt)
+    }
+
     pub fn collect_expired_tasks(&mut self) -> usize {
         self.tasks.collect_expired()
     }

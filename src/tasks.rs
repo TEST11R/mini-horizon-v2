@@ -284,7 +284,24 @@ impl NativeQueue {
 
     pub fn cancel(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {
         self.verify_ticket(access, ticket)?;
-        let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
+        self.cancel_active(ticket.id, false)
+    }
+
+    /// Trusted driver cleanup after authority has been withdrawn. The exact
+    /// opaque token is required; no data or grant is returned. This is native
+    /// bookkeeping and does not prove any external process or effect ended.
+    pub(crate) fn abandon_attempt(&mut self, attempt: &TaskAttempt) -> Result<(), TaskError> {
+        if !Arc::ptr_eq(&attempt.0.runtime, &self.runtime) {
+            return Err(TaskError::StaleAttempt);
+        }
+        self.cancel_active(attempt.0.id, true)
+    }
+
+    fn cancel_active(&mut self, id: u64, running_only: bool) -> Result<(), TaskError> {
+        let task = self.tasks.get_mut(&id).ok_or(TaskError::Missing)?;
+        if running_only && task.state != TaskState::Running {
+            return Err(TaskError::StaleAttempt);
+        }
         if matches!(task.state, TaskState::Queued | TaskState::Running) {
             if let Some(reservation) = &task.reservation {
                 self.host.cancel(reservation).map_err(TaskError::Native)?;

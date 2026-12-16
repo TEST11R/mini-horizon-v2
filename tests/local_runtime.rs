@@ -9,10 +9,11 @@ use mini_horizon_v2::contracts::{
 use mini_horizon_v2::local_runtime::LocalRuntime;
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
 use mini_horizon_v2::tasks::{CheckedAdd, Start, TaskError, TaskEvent, TaskState};
+use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
-struct FixtureAuthority;
+struct FixtureAuthority(Cell<bool>);
 impl AppVerifier for FixtureAuthority {
     fn verify(&self, evidence: &[u8], _: &Manifest) -> Result<VerifiedApp, BootstrapError> {
         let id = match evidence {
@@ -29,7 +30,7 @@ impl AppVerifier for FixtureAuthority {
 }
 impl OperationAuthority for FixtureAuthority {
     fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
-        if scope.operation.as_str() == "checked-add" {
+        if self.0.get() && scope.operation.as_str() == "checked-add" {
             Ok(NonZeroU64::MIN)
         } else {
             Err(BindingError::Denied)
@@ -62,7 +63,7 @@ fn manifest(id: &str) -> Manifest {
 
 #[test]
 fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
-    let auth = FixtureAuthority;
+    let auth = FixtureAuthority(Cell::new(true));
     let host = NativeHost::new(
         HostCapacity {
             parallelism: Some(NonZeroUsize::MIN),
@@ -169,5 +170,51 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
     assert_eq!(
         original.observe(&ticket),
         Ok((TaskState::Completed, Some(13)))
+    );
+
+    let binding = original.bind(request()).unwrap();
+    let second = original
+        .submit(
+            binding,
+            NonZeroU64::new(2).unwrap(),
+            CheckedAdd { left: 1, right: 2 },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    let Start::Started(revoked) = runtime.start_native(&one, b"app-one", &second).unwrap() else {
+        panic!("native task did not reserve");
+    };
+    auth.0.set(false);
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &revoked),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(runtime.abandon_native(&revoked), Ok(()));
+    assert_eq!(
+        runtime.abandon_native(&revoked),
+        Err(TaskError::StaleAttempt)
+    );
+    auth.0.set(true);
+    let mut original = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(original.observe(&second), Ok((TaskState::Cancelled, None)));
+    let binding = original.bind(request()).unwrap();
+    let fresh = original
+        .submit(
+            binding,
+            NonZeroU64::new(3).unwrap(),
+            CheckedAdd { left: 5, right: 5 },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    let Start::Started(active) = runtime.start_native(&one, b"app-one", &fresh).unwrap() else {
+        panic!("new work did not receive the released slot");
+    };
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &revoked),
+        Err(TaskError::StaleAttempt)
+    );
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &active),
+        Ok(TaskState::Completed)
     );
 }

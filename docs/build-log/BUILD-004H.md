@@ -13,3 +13,5 @@ The assembly fixture demonstrates two app identities, refusal of a different
 identity driving the first app's ticket, observable running progress, and an
 exact host attempt finishing the first app's native operation. No provider
 process or network worker was started.
+
+Published: `bdc2f1ff73ca09ac1215842d52ce3c09607860d6`.
