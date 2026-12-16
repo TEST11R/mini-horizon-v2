@@ -207,3 +207,11 @@ V4 pilot remain open.
 outcome to readiness on the supervised child's pidfd. A healthy response
 alone leaves the process running. Production process custody and
 reconciliation after a supervisor disconnect remain open.
+
+## Build 6W update
+
+[Build 6W](../build-log/BUILD-006W.md) qualified abrupt loss of the lab
+launcher with the child health socket still open. The child's pidfd
+reported exit and a separate abnormal outcome survived SSDB restart.
+The production launch and recovery paths still need trusted process
+custody, authenticated outcome reconciliation and canonical authority.

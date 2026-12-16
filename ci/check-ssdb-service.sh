@@ -56,7 +56,7 @@ PYTEST
         /usr/bin/cc -static -O2 -Wall -Wextra -Werror \
             "$here/../tests/fixtures/isolated_peer_probe.c" -o "$lab/provider-probe"
         MH_V2_ISOLATED_FIXTURE="$lab/provider-probe" /usr/bin/timeout 30 "$smoke" \
-            ssdb_audited_isolated_fixture --ignored --exact --nocapture
+            ssdb_audited_isolated_ --ignored --nocapture
     fi
 else
     printf '%s\n' 'No service started. Use --live only on an authorized disposable socket-capable host.'

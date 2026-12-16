@@ -31,13 +31,27 @@ impl IsolatedChild {
     }
 
     pub fn exited(&self) -> bool {
-        let mut events = [PollFd::new(&self.process, PollFlags::IN)];
-        let immediate = Timespec {
+        self.wait_for_exit(Timespec {
             tv_sec: 0,
             tv_nsec: 0,
-        };
-        poll(&mut events, Some(&immediate)).unwrap();
+        })
+    }
+
+    fn wait_for_exit(&self, timeout: Timespec) -> bool {
+        let mut events = [PollFd::new(&self.process, PollFlags::IN)];
+        poll(&mut events, Some(&timeout)).unwrap();
         events[0].revents().contains(PollFlags::IN)
+    }
+
+    // Only the live SSDB fixture exercises abrupt launcher failure.
+    #[allow(dead_code)]
+    pub fn abort_launcher(&mut self) -> bool {
+        self.launcher.0.kill().unwrap();
+        !self.launcher.0.wait().unwrap().success()
+            && self.wait_for_exit(Timespec {
+                tv_sec: 2,
+                tv_nsec: 0,
+            })
     }
 
     pub fn wait_for_success(&mut self) -> bool {

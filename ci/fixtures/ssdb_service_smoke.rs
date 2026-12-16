@@ -401,23 +401,32 @@ impl LaunchAudit for LoseAuditAcknowledgement<'_> {
 
 #[test]
 fn launch_intent_and_outcome_have_separate_durable_rows() {
-    exercise_live_audit(None);
+    exercise_live_audit(None, false);
 }
 
 #[test]
 #[ignore = "requires the strict Bubblewrap lab"]
 fn ssdb_audited_isolated_fixture() {
     let fixture = PathBuf::from(std::env::var_os("MH_V2_ISOLATED_FIXTURE").unwrap());
-    exercise_live_audit(Some(&fixture));
+    exercise_live_audit(Some(&fixture), false);
 }
 
-fn exercise_live_audit(provider_fixture: Option<&Path>) {
+#[test]
+#[ignore = "requires the strict Bubblewrap lab"]
+fn ssdb_audited_isolated_launcher_loss() {
+    let fixture = PathBuf::from(std::env::var_os("MH_V2_ISOLATED_FIXTURE").unwrap());
+    exercise_live_audit(Some(&fixture), true);
+}
+
+fn exercise_live_audit(provider_fixture: Option<&Path>, abort_launcher: bool) {
     // These two columns and event values belong only to this disposable lab.
     const INTENT_ROW: u64 = 31;
     const OUTCOME_ROW: u64 = 32;
     const UNCERTAIN_ROW: u64 = 33;
     const INTENT_PREFIX: &str = "intent:tenant-a/host-a/install-a";
-    let outcome = if provider_fixture.is_some() {
+    let outcome = if abort_launcher {
+        "outcome:fixture-launcher-killed-child-exited"
+    } else if provider_fixture.is_some() {
         "outcome:fixture-healthy-and-exited"
     } else {
         "outcome:fixture-abandoned-before-spawn"
@@ -545,8 +554,15 @@ fn exercise_live_audit(provider_fixture: Option<&Path>) {
                         Ok(Health::Healthy)
                     );
                     assert!(!child.exited(), "health response does not prove exit");
-                    drop(channel);
-                    assert!(child.wait_for_success());
+                    if abort_launcher {
+                        assert!(
+                            child.abort_launcher(),
+                            "isolated child survived launcher loss"
+                        );
+                    } else {
+                        drop(channel);
+                        assert!(child.wait_for_success());
+                    }
                 }
                 intent
             },
