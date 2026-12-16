@@ -5,6 +5,21 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: authenticated app catalogue registration view
+
+[Build 2 registration view](../build-log/BUILD-002-REGISTRATION-VIEW.md)
+passed all 63 core tests, strict Clippy, formatting and a locked
+offline release on srv22075. The in-process app client can read
+only its exact current publisher, identity, manifest version and
+deployment revision. This is registration metadata only. It does
+not make an app Ready, grant any operation, or expose another app.
+
+Continue in `/mnt/arcum-lab/mini-horizon-v2/dot-build-application-registration`.
+A real Terminal call still requires a canonical publisher/app enrollment
+and the current exact Ship grant. Add any Terminal lab coverage through
+that existing interface only and keep its synthetic authority explicit.
+The separate pairwise release proof in the log is for preceding 4703e60.
+
 ## Latest: older queued backups cannot authorize replay
 
 [Restore epoch gate](../build-log/BUILD-006-RESTORED-QUEUE-FENCE.md)

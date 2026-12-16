@@ -56,6 +56,15 @@ pub enum ClientState {
     Registered,
 }
 
+/// The current installation in the Application Client Catalogue. This is
+/// authenticated app metadata, not a grant or a readiness assertion.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegistrationView {
+    pub identity: VerifiedApp,
+    pub manifest_version: Version,
+    pub deployment_revision: NonZeroU64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanState {
     Blocked,
@@ -237,6 +246,25 @@ impl ApplicationClients {
         }
 
         Ok(app)
+    }
+
+    /// Read only the authenticated caller's exact current registration.
+    pub fn registration(
+        &self,
+        catalogues: &Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        manifest: &Manifest,
+    ) -> Result<RegistrationView, BootstrapError> {
+        let identity = self.current_app(catalogues, verifier, evidence, manifest)?;
+        let record = catalogues
+            .client(&identity.tenant, &identity.client)
+            .ok_or(BootstrapError::Denied)?;
+        Ok(RegistrationView {
+            identity,
+            manifest_version: record.descriptor.manifest_version,
+            deployment_revision: record.revision,
+        })
     }
 
     pub fn plan(

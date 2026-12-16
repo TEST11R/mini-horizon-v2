@@ -8,6 +8,7 @@ use crate::bindings::{
 };
 use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan, PlanState,
+    RegistrationView,
 };
 use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
@@ -301,6 +302,16 @@ impl LocalClient<'_, '_, '_> {
             evidence: self.evidence,
             verifier: Some(self.runtime.verifier),
         }
+    }
+
+    /// Discover this deployment's app identity and generation only.
+    pub fn registration(&self) -> Result<RegistrationView, BootstrapError> {
+        self.runtime.clients.registration(
+            &self.runtime.catalogues,
+            Some(self.runtime.verifier),
+            self.evidence,
+            self.manifest,
+        )
     }
 
     pub fn plan(&self) -> Result<Plan, BootstrapError> {

@@ -495,6 +495,62 @@ fn native_progress_replay_is_incremental_and_reauthorized() {
 }
 
 #[test]
+fn registration_view_is_exact_current_app_metadata_not_a_grant() {
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, one, two) = setup(&authority);
+    let initial = runtime
+        .client(&one, b"app-one")
+        .unwrap()
+        .registration()
+        .unwrap();
+    assert_eq!(initial.identity.client, one.client.id);
+    assert_eq!(initial.identity.publisher, one.client.publisher);
+    assert_eq!(
+        initial.identity.tenant,
+        TenantId::new("fixture.tenant").unwrap()
+    );
+    assert_eq!(initial.manifest_version, one.client.manifest_version);
+    assert_eq!(initial.deployment_revision, NonZeroU64::MIN);
+    assert!(matches!(
+        runtime.client(&one, b"app-two"),
+        Err(BootstrapError::Denied)
+    ));
+
+    let replacement = runtime
+        .replace_client(one.clone(), b"app-one", initial.deployment_revision)
+        .unwrap();
+    authority.enabled.set(false);
+    let client = runtime.client(&one, b"app-one").unwrap();
+    let current = client.registration().unwrap();
+    assert_eq!(current.identity, initial.identity);
+    assert_eq!(current.manifest_version, initial.manifest_version);
+    assert_eq!(current.deployment_revision, replacement.revision);
+    assert_ne!(current.deployment_revision, initial.deployment_revision);
+    assert!(matches!(
+        client.prepare_bindings(),
+        Err(PrepareError::Required {
+            reason: BindingError::Denied,
+            ..
+        })
+    ));
+
+    runtime
+        .retire_client(&one, b"app-one", current.deployment_revision)
+        .unwrap();
+    assert!(matches!(
+        runtime.client(&one, b"app-one"),
+        Err(BootstrapError::Denied)
+    ));
+    let neighbor = runtime
+        .client(&two, b"app-two")
+        .unwrap()
+        .registration()
+        .unwrap();
+    assert_eq!(neighbor.identity.client, two.client.id);
+    assert_eq!(neighbor.deployment_revision, NonZeroU64::MIN);
+}
+
+#[test]
 fn late_final_authority_reply_cannot_publish_a_native_result() {
     let auth = FixtureAuthority::enabled();
     let (mut runtime, one, two) = setup(&auth);
