@@ -21,3 +21,5 @@ namespace creation alone worked. The probe never ran; no platform isolation or
 provider activation was qualified. Do not share host networking or weaken the
 policy to retry. Continue independent bounded IPC and lifecycle verification;
 verify launch separately on a host where the intended confinement is available.
+
+Published: `dd8986dee6ea23285c1192906fb30abfd0ccc25e`.
