@@ -256,7 +256,8 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             )
             .unwrap();
         assert_ne!(commit_generation, 0);
-        let observed = read_queued_fixture(&session, [17; 16], &task);
+        let read_id = [17; 16];
+        let observed = read_queued_fixture(&session, read_id, &task);
         assert_eq!(observed.last_attempt, write.proposal.fence());
         assert!(observed.row_revision > revision);
         assert!(matches!(
@@ -266,7 +267,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         // Update returns a commit generation; an exact mutation receipt
         // carrying its row revision is still required for confirmation.
         assert_eq!(
-            confirm_queued_fence(&write, None, restored_epoch, &observed),
+            confirm_queued_fence(&write, None, restored_epoch, &observed, read_id),
             Err(FenceConfirmationError::MissingReceipt)
         );
         (write, observed)
@@ -285,14 +286,15 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
                 &[ScalarRef::Text("queued"), ScalarRef::Integer(attempt)],
             )
             .unwrap();
-        let later = read_queued_fixture(&session, [20; 16], &task);
+        let read_id = [20; 16];
+        let later = read_queued_fixture(&session, read_id, &task);
         assert_eq!(later.last_attempt, first_observation.last_attempt);
         assert!(later.row_revision > first_observation.row_revision);
 
         // An identical queued value at a newer revision cannot prove which
         // request wrote it. A client response only supplies commit generation.
         assert_eq!(
-            confirm_queued_fence(&write, None, restored_epoch, &later),
+            confirm_queued_fence(&write, None, restored_epoch, &later, read_id),
             Err(FenceConfirmationError::MissingReceipt)
         );
     });

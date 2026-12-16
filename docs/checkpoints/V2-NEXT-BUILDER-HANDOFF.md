@@ -131,3 +131,11 @@ tenant, native host, staged installation and verified manifest. It
 rejects missing, mismatched and changed decisions before invoking the
 backend. Runtime activation still needs canonical authority and a
 configured isolation backend with verified host identity.
+
+## Build 6Q update
+
+[Build 6Q](../build-log/BUILD-006Q.md) requires a distinct nonzero read
+identity in the queued-fence confirmation API. The live service fixture
+passes the actual libssdb read request ID. Keep admission gated on an
+exact write receipt and authenticated fresh observation. Launch authority
+integration and the real Terminal V4 pilot remain open.

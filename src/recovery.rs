@@ -165,6 +165,7 @@ pub struct QueuedFenceReceipt {
 pub enum FenceConfirmationError {
     MissingReceipt,
     WrongWrite,
+    WrongRead,
     EpochChanged,
     RowChanged,
 }
@@ -189,11 +190,14 @@ impl ConfirmedQueuedFence {
 }
 
 /// Join an exact committed CAS receipt with a separate fresh row read.
+/// The trusted adapter supplies the read's authenticated request identity
+/// (or its own observation identity for an in-process storage read).
 pub fn confirm_queued_fence(
     write: &QueuedFenceWrite,
     receipt: Option<&QueuedFenceReceipt>,
     current_epoch: NonZeroU64,
     current: &RecoveredRow,
+    read_request_id: [u8; 16],
 ) -> Result<ConfirmedQueuedFence, FenceConfirmationError> {
     let proposal = &write.proposal;
     if current_epoch != proposal.epoch {
@@ -205,6 +209,9 @@ pub fn confirm_queued_fence(
         || receipt.written_revision <= proposal.expected_revision
     {
         return Err(FenceConfirmationError::WrongWrite);
+    }
+    if read_request_id == [0; 16] || read_request_id == write.request_id {
+        return Err(FenceConfirmationError::WrongRead);
     }
     if current.key != proposal.key
         || current.state != RecordedState::Queued

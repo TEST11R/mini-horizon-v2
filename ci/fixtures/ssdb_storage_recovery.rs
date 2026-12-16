@@ -334,7 +334,7 @@ fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
         written_revision: number(committed),
     };
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), scope.epoch, &after)
+        confirm_queued_fence(&write, Some(&receipt), scope.epoch, &after, [25; 16])
             .unwrap()
             .current_condition(),
         (&task, scope.epoch, number(2), number(10))
@@ -360,7 +360,7 @@ fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
         2
     );
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), scope.epoch, &read_row()),
+        confirm_queued_fence(&write, Some(&receipt), scope.epoch, &read_row(), [26; 16]),
         Err(FenceConfirmationError::RowChanged)
     );
 
@@ -398,7 +398,13 @@ fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
     };
     reopened.abort();
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), restored_scope.epoch, &restored_row),
+        confirm_queued_fence(
+            &write,
+            Some(&receipt),
+            restored_scope.epoch,
+            &restored_row,
+            [27; 16]
+        ),
         Err(FenceConfirmationError::EpochChanged)
     );
 }

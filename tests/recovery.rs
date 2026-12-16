@@ -327,33 +327,40 @@ fn requeue_consideration_needs_the_exact_committed_write_and_fresh_queued_row() 
         written_revision: n(7),
     };
     assert_eq!(
-        confirm_queued_fence(&write, None, n(3), &fresh),
+        confirm_queued_fence(&write, None, n(3), &fresh, [13; 16]),
         Err(FenceConfirmationError::MissingReceipt)
     );
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), n(4), &fresh),
+        confirm_queued_fence(&write, Some(&receipt), n(4), &fresh, [13; 16]),
         Err(FenceConfirmationError::EpochChanged)
     );
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), n(3), &queued),
+        confirm_queued_fence(&write, Some(&receipt), n(3), &queued, [13; 16]),
         Err(FenceConfirmationError::RowChanged)
     );
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh)
+        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh, [13; 16])
             .unwrap()
             .current_condition(),
         (&fresh.key, n(3), n(7), n(10))
     );
 
+    for read_id in [[0; 16], write.request_id] {
+        assert_eq!(
+            confirm_queued_fence(&write, Some(&receipt), n(3), &fresh, read_id),
+            Err(FenceConfirmationError::WrongRead)
+        );
+    }
+
     receipt.write.request_id = [12; 16];
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh),
+        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh, [13; 16]),
         Err(FenceConfirmationError::WrongWrite)
     );
     receipt.write = write.clone();
     receipt.written_revision = queued.row_revision;
     assert_eq!(
-        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh),
+        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh, [13; 16]),
         Err(FenceConfirmationError::WrongWrite)
     );
     receipt.written_revision = n(7);
@@ -376,7 +383,7 @@ fn requeue_consideration_needs_the_exact_committed_write_and_fresh_queued_row() 
         },
     ] {
         assert_eq!(
-            confirm_queued_fence(&write, Some(&receipt), n(3), &changed),
+            confirm_queued_fence(&write, Some(&receipt), n(3), &changed, [13; 16]),
             Err(FenceConfirmationError::RowChanged)
         );
     }
