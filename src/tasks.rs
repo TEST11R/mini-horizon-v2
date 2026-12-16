@@ -4,7 +4,7 @@
 use crate::bindings::{AppContext, Binding, BindingError, BindingManager, OperationAuthority};
 use crate::bootstrap::ApplicationClients;
 use crate::contracts::{ClientId, TenantId};
-use crate::native_host::{NativeHost, ReservationError};
+use crate::native_host::{NativeHost, Reservation, ReservationError};
 use crate::registry::Catalogues;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -44,6 +44,7 @@ impl Access<'_> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskState {
     Queued,
+    Running,
     Completed,
     Failed,
     Cancelled,
@@ -66,6 +67,7 @@ pub enum TaskError {
     Full,
     Conflict,
     Missing,
+    StaleAttempt,
     Deadline,
 }
 
@@ -75,6 +77,16 @@ pub struct TaskSnapshot {
     pub revision: u64,
     pub state: TaskState,
     pub result: Option<u64>,
+}
+
+/// The opaque claim from a successful start. This queue never retries a
+/// logical task, so that runtime's monotonic task ID uniquely fences its
+/// only attempt. No caller can supply a completion value.
+pub struct TaskAttempt(Ticket);
+
+pub enum Start {
+    Started(TaskAttempt),
+    Unchanged(TaskState),
 }
 
 pub struct Ticket {
@@ -95,6 +107,7 @@ struct Task {
     state: TaskState,
     result: Option<u64>,
     events: Vec<TaskEvent>,
+    reservation: Option<Reservation>,
 }
 
 impl Task {
@@ -193,6 +206,7 @@ impl NativeQueue {
                 state: TaskState::Queued,
                 result: None,
                 events: vec![TaskEvent::Queued],
+                reservation: None,
             },
         );
         self.next = id;
@@ -253,7 +267,17 @@ impl NativeQueue {
 
     fn collect_at(&mut self, now: Instant) -> usize {
         let previous = self.tasks.len();
-        self.tasks.retain(|_, task| retained(task.deadline, now));
+        let host = &mut self.host;
+        self.tasks.retain(|_, task| {
+            if retained(task.deadline, now) {
+                return true;
+            }
+            // Drop the idempotency row only if its live reservation, if
+            // any, was released. Do not discard bookkeeping on an error.
+            task.reservation
+                .as_ref()
+                .is_some_and(|reserved| host.cancel(reserved).is_err())
+        });
         self.ids.retain(|_, id| self.tasks.contains_key(id));
         previous - self.tasks.len()
     }
@@ -261,29 +285,58 @@ impl NativeQueue {
     pub fn cancel(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
-        if task.state == TaskState::Queued {
+        if matches!(task.state, TaskState::Queued | TaskState::Running) {
+            if let Some(reservation) = &task.reservation {
+                self.host.cancel(reservation).map_err(TaskError::Native)?;
+                task.reservation = None;
+            }
             task.finish(TaskState::Cancelled, None);
         }
         Ok(())
     }
 
-    pub fn drive(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<TaskState, TaskError> {
+    /// Reserve native capacity without publishing a result. The split allows
+    /// cancellation to win between start and finish even with one driver.
+    pub fn start(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<Start, TaskError> {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
         if task.state != TaskState::Queued {
-            return Ok(task.state);
+            return Ok(Start::Unchanged(task.state));
         }
-
         let now = Instant::now();
         if now >= task.deadline {
             task.finish(TaskState::Expired, None);
-            return Ok(task.state);
+            return Ok(Start::Unchanged(task.state));
         }
-        let reservation = self
-            .host
-            .reserve(NonZeroUsize::MIN, task.deadline, now)
-            .map_err(TaskError::Native)?;
+        task.reservation = Some(
+            self.host
+                .reserve(NonZeroUsize::MIN, task.deadline, now)
+                .map_err(TaskError::Native)?,
+        );
+        task.state = TaskState::Running;
         task.events.push(TaskEvent::Started);
+        Ok(Start::Started(TaskAttempt(Ticket {
+            id: ticket.id,
+            runtime: Arc::clone(&self.runtime),
+        })))
+    }
+
+    /// Complete only the exact live attempt with fresh scoped authorization.
+    /// Only this built-in, bounded arithmetic is performed here.
+    pub fn finish_attempt(
+        &mut self,
+        access: &Access<'_>,
+        attempt: &TaskAttempt,
+    ) -> Result<TaskState, TaskError> {
+        self.verify_ticket(access, &attempt.0)?;
+        let task = self
+            .tasks
+            .get_mut(&attempt.0.id)
+            .ok_or(TaskError::Missing)?;
+        if task.state != TaskState::Running {
+            return Err(TaskError::StaleAttempt);
+        }
+        let reservation = task.reservation.take().ok_or(TaskError::StaleAttempt)?;
         let result = task.input.left.checked_add(task.input.right);
         match self.host.complete(&reservation, Instant::now()) {
             Ok(()) => {}
@@ -307,6 +360,13 @@ impl NativeQueue {
         };
         task.finish(outcome, result);
         Ok(task.state)
+    }
+
+    pub fn drive(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<TaskState, TaskError> {
+        match self.start(access, ticket)? {
+            Start::Started(attempt) => self.finish_attempt(access, &attempt),
+            Start::Unchanged(state) => Ok(state),
+        }
     }
 }
 

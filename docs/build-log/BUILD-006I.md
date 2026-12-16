@@ -17,3 +17,5 @@ exact byte-verified SSDB storage sources from 8cf908c and throwaway files.
 It is not power-loss or physical-device qualification. V2's Rust 1.85
 formatting, Clippy, 34 tests and release also remained green. No deployed
 engine, gateway service or remote workforce changed.
+
+Published: `95ea903187302c43c2c6821deb0f63f5675c6592`.

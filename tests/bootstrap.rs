@@ -352,7 +352,7 @@ mod binding_cases {
     fn native_queue_requires_scoped_access_for_submit_drive_and_result() {
         use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
         use mini_horizon_v2::tasks::{
-            Access, CheckedAdd, NativeQueue, TaskError, TaskEvent, TaskState,
+            Access, CheckedAdd, NativeQueue, Start, TaskError, TaskEvent, TaskState,
         };
         use std::num::NonZeroUsize;
         use std::time::{Duration, Instant};
@@ -530,5 +530,58 @@ mod binding_cases {
             ),
             Err(TaskError::Full)
         ));
+
+        // A second ticket is admitted, but its execution cannot reserve the
+        // single host slot until cancellation of the first actually frees it.
+        let mut racing = NativeQueue::new(host(), NonZeroUsize::new(2).unwrap());
+        let first = racing
+            .submit(&access, bind(), key, input, deadline)
+            .unwrap();
+        let second = racing
+            .submit(
+                &access,
+                bind(),
+                NonZeroU64::new(2).unwrap(),
+                input,
+                deadline,
+            )
+            .unwrap();
+        let Start::Started(old_attempt) = racing.start(&access, &first).unwrap() else {
+            panic!("first ticket was not started");
+        };
+        assert_eq!(
+            racing.observe(&access, &first),
+            Ok((TaskState::Running, None))
+        );
+        assert!(matches!(
+            racing.start(&access, &second),
+            Err(TaskError::Native(
+                mini_horizon_v2::native_host::ReservationError::Saturated
+            ))
+        ));
+        racing.cancel(&access, &first).unwrap();
+        let Start::Started(new_attempt) = racing.start(&access, &second).unwrap() else {
+            panic!("cancelled reservation did not release its host slot");
+        };
+        assert_eq!(
+            racing.finish_attempt(&access, &old_attempt),
+            Err(TaskError::StaleAttempt)
+        );
+        assert_eq!(
+            racing.observe(&access, &first),
+            Ok((TaskState::Cancelled, None))
+        );
+        assert_eq!(
+            racing.finish_attempt(&access, &new_attempt),
+            Ok(TaskState::Completed)
+        );
+        assert_eq!(
+            racing.finish_attempt(&access, &new_attempt),
+            Err(TaskError::StaleAttempt)
+        );
+        assert_eq!(
+            racing.observe(&access, &second),
+            Ok((TaskState::Completed, Some(42)))
+        );
     }
 }
