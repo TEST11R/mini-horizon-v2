@@ -115,16 +115,15 @@ Resolver output is a deterministic, explainable plan containing selected provide
 
 Optional dependencies must be explicit. A required dependency failure blocks app readiness; an optional dependency failure is surfaced as degraded functionality.
 
-## 7. Worker catalogue and workforce relationship
+## 7. Native execution, providers and remote workforce
 
-Worker types, worker instances, provider implementations and capability contracts are separate identities. A worker catalogue entry is only a schedulable candidate after source-specific checks.
+Keep four identities distinct: application client, capability contract, provider implementation and remote worker instance. An application client such as Terminal V4 is registered with Mini Horizon and receives app-scoped bindings; it is not a worker. A capability describes an ability, while a provider implements it. Mini Horizon's built-in Host Execution Provider is the native execution target and is not a worker instance in a workforce catalogue.
 
-- Local/system workers are registered and capacity-managed by the Mini Horizon zone. Lease-out/export is disabled by default. They may be leased internally to task attempts by Mini Horizon.
-- Remote workers are registered globally and assigned to a zone by Arcum Horizon. Mini Horizon consumes an authenticated assignment and workforce lease; it cannot mint, extend or transfer that lease.
-- A workforce lease identifies the exact worker, tenant, zone, assignment revision, allowed eligibility/capability scope, generation and expiry.
-- An execution lease identifies the task, attempt, worker, binding/grant revision, resource reservation, generation and deadline. It must fit within the workforce lease's remaining validity.
+Mini Horizon executes eligible tasks on its own host using local resource accounting and a fenced task reservation. This native path does not require an Arcum Horizon workforce lease. It still requires authenticated app identity, binding, grant, capability/operation eligibility, health, qualification where required, resource quota and destination authorization.
 
-The two leases have separate issuers, IDs, state machines, revocation semantics and audit events. The detailed normative integration contract is in [Workforce Integration](WORKFORCE-INTEGRATION.md).
+Remote worker instances are separately owned execution capacity assigned to a zone by Arcum Horizon. Mini Horizon consumes an authenticated assignment and workforce lease; it cannot mint, extend or transfer that lease. A remote workforce lease identifies the exact worker, tenant, zone, assignment revision, allowed eligibility/capability scope, generation and expiry. A Mini Horizon task execution lease identifies the individual task attempt and cannot outlive the remote workforce lease's usable validity.
+
+The two leases have separate issuers, IDs, state machines, revocation semantics and audit events. They apply to remote-worker execution; native host reservations are local scheduler state, not workforce leases. See [Workforce Integration](WORKFORCE-INTEGRATION.md).
 
 ## 8. Lifecycle operations
 
