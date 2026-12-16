@@ -108,6 +108,14 @@ impl Catalogues {
         )
     }
 
+    pub fn capability(
+        &self,
+        tenant: &TenantId,
+        id: &CapabilityId,
+    ) -> Option<&Record<CapabilityDescriptor>> {
+        self.capabilities.get(&(tenant.clone(), id.clone()))
+    }
+
     pub fn register_provider(
         &mut self,
         tenant: &TenantId,

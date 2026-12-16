@@ -19,5 +19,6 @@ mod tests {
     }
 }
 
+pub mod bootstrap;
 pub mod contracts;
 pub mod registry;

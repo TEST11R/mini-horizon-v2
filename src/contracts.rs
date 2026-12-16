@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum DescriptorError {
     InvalidId,
     InvalidVersionRange,
@@ -44,14 +44,14 @@ logical_ids!(TenantId, ClientId, PublisherId, CapabilityId, ProviderId);
 
 /// This initial contract supports an exact major and inclusive minor range.
 /// Patch versions do not change compatibility in the in-memory slice.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Version {
     pub major: NonZeroU32,
     pub minor: u32,
     pub patch: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SupportedVersions {
     major: NonZeroU32,
     min_minor: u32,
