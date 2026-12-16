@@ -227,7 +227,8 @@ combined provider qualification on disposable local Linux. The pinned
 Terminal V4 discovery fixture passed again locally at Build 6W.
 The local locked runtime baseline and all 22 pinned storage tests,
 including the four selected crash cases, also passed at that checkout.
-On srv22075 the Rust 1.85.0 locked baseline was started at Build 6W.
-The last Fleet observation showed Clippy in progress. Check
-`/mnt/arcum-lab/mini-horizon-v2/.build-tools/ci-2c29c13/exit` and
-the sibling `output` before restarting it or recording a result.
+On srv22075 the Rust 1.85.0 locked baseline passed at Build 6W. The
+existing job returned exit 0 after formatting, Clippy, all 51 tests and
+the locked release build. The evidence is in
+`/mnt/arcum-lab/mini-horizon-v2/.build-tools/ci-2c29c13/output`
+and the sibling `exit` file.
