@@ -14,8 +14,8 @@ use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
-    Access, CheckedAdd, NativeCleanup, NativeQueue, SnapshotRead, Start, TaskAttempt, TaskError,
-    TaskEvent, TaskProgress, TaskSnapshot, TaskState, Ticket,
+    Access, CheckedAdd, NativeCleanup, NativeQueue, NativeSnapshotResult, SnapshotRead, Start,
+    TaskAttempt, TaskError, TaskEvent, TaskProgress, TaskSnapshot, TaskState, Ticket,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -567,11 +567,22 @@ impl LocalClient<'_, '_, '_> {
         resource: &ResourceScope,
         ticket: &Ticket,
     ) -> Result<Option<Arc<[u8]>>, TaskError> {
+        self.read_snapshot_output(resource, ticket)
+            .map(|value| value.map(|result| result.bytes))
+    }
+
+    /// Read the same authorized scoped bytes and integrity metadata as
+    /// one result, not a separate digest from a different observation.
+    pub fn read_snapshot_output(
+        &mut self,
+        resource: &ResourceScope,
+        ticket: &Ticket,
+    ) -> Result<Option<NativeSnapshotResult>, TaskError> {
         self.runtime.with_task_access(
             self.manifest,
             self.evidence,
             Some(resource),
-            |queue, access| queue.snapshot_bytes(access, ticket),
+            |queue, access| queue.snapshot_output(access, ticket),
         )
     }
 

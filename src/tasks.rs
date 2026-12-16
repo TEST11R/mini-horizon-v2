@@ -8,6 +8,7 @@ use crate::bootstrap::{ApplicationClients, VerifiedApp};
 use crate::contracts::{ClientId, TenantId};
 use crate::native_host::{HostUsage, NativeHost, Reservation, ReservationError, ResourceRequest};
 use crate::registry::Catalogues;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -133,6 +134,22 @@ pub struct SnapshotRead {
     pub length: NonZeroUsize,
 }
 
+/// Integrity metadata for this authorized local result; not a signature,
+/// provenance assertion, replay permission, or new operation grant.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotResultReceipt {
+    pub resource: ResourceScope,
+    pub offset: usize,
+    pub length: usize,
+    pub sha256: [u8; 32],
+    pub task_revision: u64,
+}
+
+pub struct NativeSnapshotResult {
+    pub receipt: SnapshotResultReceipt,
+    pub bytes: Arc<[u8]>,
+}
+
 #[derive(Eq, PartialEq)]
 enum TaskWork {
     Add(CheckedAdd),
@@ -162,6 +179,7 @@ struct Task {
     deadline: Instant,
     state: TaskState,
     result: Option<u64>,
+    snapshot_digest: Option<[u8; 32]>,
     events: Vec<TaskEvent>,
     reservation: Option<Reservation>,
 }
@@ -170,6 +188,7 @@ impl Task {
     fn finish(&mut self, state: TaskState, result: Option<u64>) {
         self.state = state;
         self.result = result;
+        self.snapshot_digest = None;
         self.events.push(TaskEvent::Terminal(state));
     }
 }
@@ -347,6 +366,7 @@ impl NativeQueue {
                 deadline,
                 state: TaskState::Queued,
                 result: None,
+                snapshot_digest: None,
                 events: vec![TaskEvent::Queued],
                 reservation: None,
             },
@@ -390,20 +410,39 @@ impl NativeQueue {
         })
     }
 
-    pub(crate) fn snapshot_bytes(
+    pub(crate) fn snapshot_output(
         &self,
         access: &Access<'_>,
         ticket: &Ticket,
-    ) -> Result<Option<Arc<[u8]>>, TaskError> {
+    ) -> Result<Option<NativeSnapshotResult>, TaskError> {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
-        let TaskWork::Snapshot { bytes, .. } = &task.input else {
+        let TaskWork::Snapshot { offset, bytes } = &task.input else {
             return Err(TaskError::Unsupported);
         };
         if !retained(task.deadline, Instant::now()) {
             return Err(TaskError::Deadline);
         }
-        Ok((task.state == TaskState::Completed).then(|| Arc::clone(bytes)))
+        if task.state != TaskState::Completed {
+            return Ok(None);
+        }
+        let resource = task
+            .binding
+            .scope()
+            .resource
+            .clone()
+            .ok_or(TaskError::Unsupported)?;
+        let sha256 = task.snapshot_digest.ok_or(TaskError::StaleAttempt)?;
+        Ok(Some(NativeSnapshotResult {
+            receipt: SnapshotResultReceipt {
+                resource,
+                offset: *offset,
+                length: bytes.len(),
+                sha256,
+                task_revision: task.events.len() as u64,
+            },
+            bytes: Arc::clone(bytes),
+        }))
     }
 
     pub fn progress(
@@ -600,6 +639,12 @@ impl NativeQueue {
             task.finish(TaskState::Failed, None);
             return Err(error);
         }
+        let snapshot_digest = match &task.input {
+            TaskWork::Snapshot { bytes, .. } if retained(task.deadline, Instant::now()) => {
+                Some(Sha256::digest(bytes.as_ref()).into())
+            }
+            _ => None,
+        };
         match self.host.complete(reservation, Instant::now()) {
             Ok(()) => task.reservation = None,
             Err(ReservationError::Deadline) => {
@@ -617,6 +662,7 @@ impl NativeQueue {
             TaskWork::Snapshot { .. } => (TaskState::Completed, None),
         };
         task.finish(outcome, result);
+        task.snapshot_digest = snapshot_digest;
         Ok(task.state)
     }
 

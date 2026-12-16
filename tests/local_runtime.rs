@@ -1408,9 +1408,24 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             .as_ref(),
         b"abcdef"
     );
+    let output = owner
+        .read_snapshot_output(&exact, &ticket)
+        .unwrap()
+        .unwrap();
+    let expected_sha: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(b"abcdef").into();
+    assert_eq!(output.bytes.as_ref(), b"abcdef");
+    assert_eq!(output.receipt.resource, exact);
+    assert_eq!(output.receipt.offset, 7);
+    assert_eq!(output.receipt.length, 6);
+    assert_eq!(output.receipt.task_revision, 3);
+    assert_eq!(output.receipt.sha256, expected_sha);
     auth.verifier.enabled.set(false);
     assert_eq!(
         owner.read_snapshot_result(&exact, &ticket),
         Err(TaskError::Binding(BindingError::Denied))
     );
+    assert!(matches!(
+        owner.read_snapshot_output(&exact, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    ));
 }

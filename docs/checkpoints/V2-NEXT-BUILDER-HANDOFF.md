@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: scoped native byte integrity metadata
+
+[Build 4 snapshot result metadata](../build-log/BUILD-004-SNAPSHOT-RESULT-CHECK.md)
+passed 67 VPS core tests, strict Clippy, formatting and a locked
+release on srv22075. An authorized result can now include its exact
+resource generation, byte window, SHA-256 and task revision in the
+same observation as the bytes. Hashing is bounded by the original
+completion deadline. The description is not signed and grants no
+authority. No path or provider was opened.
+
+Use `/mnt/arcum-lab/mini-horizon-v2/dot-build-native-snapshot-receipt`.
+Next preserve the distinct product behaviors for a 32 KiB preview
+request on a tiny file, empty EOF, and identity-pinned exact downloads.
+Keep the trusted capture boundary in Terminal; do not have V2 resolve
+paths or treat the lab result as an authorized Terminal pilot.
+
 ## Latest: pinned Terminal workload receives exact lab bytes
 
 [Build 8 snapshot lab](../build-log/BUILD-008-NATIVE-SNAPSHOT.md)
