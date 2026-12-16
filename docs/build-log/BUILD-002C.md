@@ -16,3 +16,5 @@ or ignored), and release passed. The regression covers a stale retirement
 attempt, refusal of planning/use after retirement, publisher substitution
 denial, and fresh binding after replacement without reviving the old one.
 No canonical Auth or AMF or production provider activation was claimed.
+
+Published: `b8eea5820366d597e71e42d882cab4992326126a`.

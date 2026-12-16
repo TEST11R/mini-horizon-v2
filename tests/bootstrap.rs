@@ -772,6 +772,84 @@ mod binding_cases {
             Ok(())
         );
     }
+
+    #[test]
+    fn binding_coverage_distinguishes_optional_operations_and_rejects_stale_handles() {
+        let (v, mut manifest) = fixture();
+        manifest
+            .requirements
+            .push(requirement("fixture.optional", false));
+        let mut catalogue = Catalogues::default();
+        let mut apps = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let provider = ProviderId::new("sample.a").unwrap();
+        let operation = OperationId::new("read").unwrap();
+        install(&mut catalogue, &v.0.tenant, &manifest.requirements[0]);
+        apps.register(&mut catalogue, Some(&v), b"fixture", manifest.clone())
+            .unwrap();
+        manager
+            .register(&v.0.tenant, &provider, [operation.clone()].into())
+            .unwrap();
+        manager
+            .observe(&v.0.tenant, &provider, NonZeroU64::MIN, true, true)
+            .unwrap();
+        manager
+            .transition(
+                &v.0.tenant,
+                &provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled,
+            )
+            .unwrap();
+        let grant = Grant(Cell::new(Some(NonZeroU64::MIN)));
+        let pending = manager
+            .coverage(&apps, &catalogue, context(&v, &manifest), &[], Some(&grant))
+            .unwrap();
+        assert_eq!(pending.missing_required.len(), 1);
+        assert_eq!(pending.missing_optional.len(), 1);
+        assert_eq!(pending.plan_state, PlanState::Degraded);
+        let binding = manager
+            .bind(
+                &apps,
+                &catalogue,
+                context(&v, &manifest),
+                request(&manifest, &operation),
+                Some(&grant),
+            )
+            .unwrap();
+        let coverage = manager
+            .coverage(
+                &apps,
+                &catalogue,
+                context(&v, &manifest),
+                &[&binding],
+                Some(&grant),
+            )
+            .unwrap();
+        assert!(coverage.missing_required.is_empty());
+        assert_eq!(coverage.missing_optional.len(), 1);
+        assert_eq!(
+            manager.coverage(
+                &apps,
+                &catalogue,
+                context(&v, &manifest),
+                &[&binding, &binding],
+                Some(&grant)
+            ),
+            Err(BindingError::Denied)
+        );
+        grant.0.set(None);
+        assert_eq!(
+            manager.coverage(
+                &apps,
+                &catalogue,
+                context(&v, &manifest),
+                &[&binding],
+                Some(&grant)
+            ),
+            Err(BindingError::Denied)
+        );
+    }
 }
 
 #[test]

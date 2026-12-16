@@ -1,7 +1,9 @@
 //! In-process provider lifecycle and scoped handles, not a provider host.
 //! Controller methods are for the trusted embedding, not app-facing endpoints.
 
-use crate::bootstrap::{AppVerifier, ApplicationClients, BootstrapError, Manifest, Selection};
+use crate::bootstrap::{
+    AppVerifier, ApplicationClients, BootstrapError, Manifest, PlanState, Selection, VerifiedApp,
+};
 use crate::contracts::{CapabilityId, ClientId, OperationId, ProviderId, TenantId, Version};
 use crate::registry::{Catalogues, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -52,6 +54,15 @@ pub struct AppContext<'a> {
 pub struct BindRequest<'a> {
     pub capability: &'a CapabilityId,
     pub operation: &'a OperationId,
+}
+
+/// Diagnostic coverage only. It does not start providers, mint authority,
+/// or mark an app ready for production.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BindingCoverage {
+    pub plan_state: PlanState,
+    pub missing_required: BTreeSet<(CapabilityId, OperationId)>,
+    pub missing_optional: BTreeSet<(CapabilityId, OperationId)>,
 }
 
 pub struct Binding {
@@ -293,6 +304,16 @@ impl BindingManager {
         let actor = apps
             .current_app(catalogues, app.verifier, app.evidence, app.manifest)
             .map_err(BindingError::Client)?;
+        self.revalidate_for_actor(catalogues, &actor, binding, authority)
+    }
+
+    fn revalidate_for_actor(
+        &self,
+        catalogues: &Catalogues,
+        actor: &VerifiedApp,
+        binding: &Binding,
+        authority: &dyn OperationAuthority,
+    ) -> Result<(), BindingError> {
         if !Arc::ptr_eq(&binding.manager, &self.identity) {
             return Err(BindingError::Stale);
         }
@@ -312,6 +333,53 @@ impl BindingManager {
         } else {
             Err(BindingError::Stale)
         }
+    }
+    /// Compare the exact verified manifest's operations with currently valid
+    /// handles. Supplying a foreign, stale, duplicated, or undeclared handle
+    /// fails the check instead of silently treating it as coverage.
+    pub fn coverage(
+        &self,
+        apps: &ApplicationClients,
+        catalogues: &Catalogues,
+        app: AppContext<'_>,
+        bindings: &[&Binding],
+        authority: Option<&dyn OperationAuthority>,
+    ) -> Result<BindingCoverage, BindingError> {
+        const MAX_BINDINGS: usize = 64 * 32;
+        let authority = authority.ok_or(BindingError::AuthorityUnavailable)?;
+        if bindings.len() > MAX_BINDINGS {
+            return Err(BindingError::Denied);
+        }
+        let actor = apps
+            .current_app(catalogues, app.verifier, app.evidence, app.manifest)
+            .map_err(BindingError::Client)?;
+        let plan = ApplicationClients::plan_verified(catalogues, &actor, app.manifest);
+        let mut report = BindingCoverage {
+            plan_state: plan.state,
+            missing_required: BTreeSet::new(),
+            missing_optional: BTreeSet::new(),
+        };
+        for requirement in &app.manifest.requirements {
+            let target = if requirement.required {
+                &mut report.missing_required
+            } else {
+                &mut report.missing_optional
+            };
+            for op in &requirement.operations {
+                target.insert((requirement.capability.clone(), op.clone()));
+            }
+        }
+        for binding in bindings {
+            self.revalidate_for_actor(catalogues, &actor, binding, authority)?;
+            let item = (
+                binding.scope.capability.clone(),
+                binding.scope.operation.clone(),
+            );
+            if !report.missing_required.remove(&item) && !report.missing_optional.remove(&item) {
+                return Err(BindingError::Denied);
+            }
+        }
+        Ok(report)
     }
 }
 
