@@ -144,6 +144,81 @@ impl QueuedFence {
     }
 }
 
+/// The native adapter associates a unique request with the exact queued
+/// CAS. The adapter must bind that request to the authenticated database
+/// scope and epoch; a receipt copied from a restored snapshot is not current
+/// evidence. This is not an application-supplied claim or a new wire format.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueuedFenceWrite {
+    pub proposal: QueuedFence,
+    pub request_id: [u8; 16],
+}
+
+/// Evidence from a verified exact write (or its authenticated receipt replay).
+/// The revision is the one written by that mutation, not a later store head.
+pub struct QueuedFenceReceipt {
+    pub write: QueuedFenceWrite,
+    pub written_revision: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FenceConfirmationError {
+    MissingReceipt,
+    WrongWrite,
+    EpochChanged,
+    RowChanged,
+}
+
+/// A fresh queued observation suitable only for considering a new admission.
+/// It cannot reserve capacity, claim an attempt or authorize a dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfirmedQueuedFence {
+    row: RecoveredRow,
+    epoch: NonZeroU64,
+}
+
+impl ConfirmedQueuedFence {
+    pub fn current_condition(&self) -> (&TaskKey, NonZeroU64, NonZeroU64, NonZeroU64) {
+        (
+            &self.row.key,
+            self.epoch,
+            self.row.row_revision,
+            self.row.last_attempt,
+        )
+    }
+}
+
+/// Join an exact committed CAS receipt with a separate fresh row read.
+pub fn confirm_queued_fence(
+    write: &QueuedFenceWrite,
+    receipt: Option<&QueuedFenceReceipt>,
+    current_epoch: NonZeroU64,
+    current: &RecoveredRow,
+) -> Result<ConfirmedQueuedFence, FenceConfirmationError> {
+    let proposal = &write.proposal;
+    if current_epoch != proposal.epoch {
+        return Err(FenceConfirmationError::EpochChanged);
+    }
+    let receipt = receipt.ok_or(FenceConfirmationError::MissingReceipt)?;
+    if &receipt.write != write
+        || write.request_id == [0; 16]
+        || receipt.written_revision <= proposal.expected_revision
+    {
+        return Err(FenceConfirmationError::WrongWrite);
+    }
+    if current.key != proposal.key
+        || current.state != RecordedState::Queued
+        || current.last_attempt != proposal.next_attempt
+        || current.row_revision != receipt.written_revision
+    {
+        return Err(FenceConfirmationError::RowChanged);
+    }
+    Ok(ConfirmedQueuedFence {
+        row: current.clone(),
+        epoch: current_epoch,
+    })
+}
+
 pub fn plan_scope(
     tenant: &TenantId,
     client: &ClientId,

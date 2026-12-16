@@ -8,8 +8,9 @@ mod recovery;
 
 use contracts::{ClientId, TenantId};
 use recovery::{
-    CommittedReceipt, CurrentDispatchRow, DispatchIdentity, IndependentClosure, QueuedFenceError,
-    RecordedState, RecoveredRow, TaskKey, guard_terminal_update, plan_scope,
+    CommittedReceipt, CurrentDispatchRow, DispatchIdentity, FenceConfirmationError,
+    IndependentClosure, QueuedFenceError, QueuedFenceReceipt, QueuedFenceWrite, RecordedState,
+    RecoveredRow, TaskKey, confirm_queued_fence, guard_terminal_update, plan_scope,
 };
 use ssdb_storage::{
     Error, Flat, FlatKey, Identity, Mutation, RequestId, RestoreSource, RestoreTarget, Scope,
@@ -302,8 +303,13 @@ fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
         expected_version: Some(revision.get()),
         value: &next,
     }];
+    let write = QueuedFenceWrite {
+        proposal,
+        request_id: [22; 16],
+    };
+    let native_id = RequestId(write.request_id);
     assert_eq!(
-        commit_once(&path, scope, &key, RequestId([22; 16]), &writes).unwrap(),
+        commit_once(&path, scope, &key, native_id, &writes).unwrap(),
         2
     );
     assert_eq!(ssdb_storage::recover_scoped(&path, scope, &key).unwrap(), 2);
@@ -321,5 +327,78 @@ fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
     assert_eq!(
         plan.guard_queued_fence(scope.epoch, &after),
         Err(QueuedFenceError::RowChanged)
+    );
+    let committed = commit_once(&path, scope, &key, native_id, &writes).unwrap();
+    let receipt = QueuedFenceReceipt {
+        write: write.clone(),
+        written_revision: number(committed),
+    };
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), scope.epoch, &after)
+            .unwrap()
+            .current_condition(),
+        (&task, scope.epoch, number(2), number(10))
+    );
+
+    // A later write with identical payload still changes the exact row revision.
+    assert_eq!(
+        commit_once(
+            &path,
+            scope,
+            &key,
+            RequestId([24; 16]),
+            &[Mutation::Put {
+                key: row_key,
+                value: &next,
+            }]
+        )
+        .unwrap(),
+        3
+    );
+    assert_eq!(
+        commit_once(&path, scope, &key, native_id, &writes).unwrap(),
+        2
+    );
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), scope.epoch, &read_row()),
+        Err(FenceConfirmationError::RowChanged)
+    );
+
+    // A byte-exact historical receipt surviving restore is not current proof.
+    let restored = temp.path().join("fence-restored");
+    let restored_key = FlatKey::generate().unwrap();
+    let restored_scope = Scope {
+        epoch: number(2),
+        ..scope
+    };
+    restore(
+        RestoreSource {
+            path: &path,
+            scope,
+            generation: 3,
+            key: &key,
+        },
+        RestoreTarget {
+            path: &restored,
+            epoch: restored_scope.epoch,
+            key: &restored_key,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        commit_once(&restored, restored_scope, &restored_key, native_id, &writes).unwrap(),
+        2
+    );
+    let reopened = Flat::open_scoped(&restored, restored_scope, &restored_key).unwrap();
+    let record = reopened.get(row_key).unwrap().unwrap();
+    assert_eq!(record.value(), &next);
+    let restored_row = RecoveredRow {
+        row_revision: number(record.version()),
+        ..after
+    };
+    reopened.abort();
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), restored_scope.epoch, &restored_row),
+        Err(FenceConfirmationError::EpochChanged)
     );
 }

@@ -2,7 +2,7 @@
 //! No session is dialed by this fixture and no credential or live data is used.
 
 use libssdb::client::{
-    encode_request, Endpoint, Error, Operation, Outcome, Profile, ScalarRef, Session,
+    Endpoint, Error, Operation, Outcome, Profile, ScalarRef, Session, encode_request,
 };
 use std::num::NonZeroU64;
 
@@ -32,9 +32,11 @@ struct ExpectedScope {
     flat: [u8; 16],
     reception: [u8; 16],
     principal: [u8; 16],
+    read_delegation: [u8; 16],
     write_delegation: [u8; 16],
     policy_epoch: u64,
     table: u64,
+    profile: Profile,
 }
 
 impl ExpectedScope {
@@ -45,9 +47,11 @@ impl ExpectedScope {
             flat: endpoint.flat,
             reception: endpoint.reception,
             principal: endpoint.principal,
+            read_delegation: endpoint.read_delegation,
             write_delegation: endpoint.write_delegation,
             policy_epoch: endpoint.policy_epoch,
             table: endpoint.table,
+            profile: endpoint.profile,
         }
     }
 }
@@ -66,6 +70,7 @@ enum Rejected {
     WrongEpoch,
     WrongScope,
     EmptyId,
+    ReusedId,
 }
 
 impl<'a> UpdateIntent<'a> {
@@ -92,6 +97,45 @@ impl<'a> UpdateIntent<'a> {
     fn submit(self, session: &Session) -> Result<ResultClass, Rejected> {
         let operation = self.operation(session.endpoint())?;
         Ok(classify(session.submit(self.id, &operation)))
+    }
+}
+
+/// Read from the same approved enrollment as the paired write, using a
+/// distinct request. An arbitrary read, a commit generation, and a miss are
+/// not positive evidence of a new row revision.
+struct ReadIntent<'a> {
+    write: UpdateIntent<'a>,
+    request: [u8; 16],
+    columns: &'a [u8],
+}
+
+impl<'a> ReadIntent<'a> {
+    fn operation(&self, endpoint: &Endpoint) -> Result<Operation<'a>, Rejected> {
+        self.write.operation(endpoint)?;
+        if self.request == [0; 16] {
+            return Err(Rejected::EmptyId);
+        }
+        if self.request == self.write.id {
+            return Err(Rejected::ReusedId);
+        }
+        Ok(Operation::Read {
+            row: self.write.row.get(),
+            columns: self.columns,
+        })
+    }
+
+    // Type-checked against libssdb only. Runtime integration must decode and
+    // validate the authenticated projected fields before accepting the row.
+    fn read_row(&self, session: &Session) -> Result<Option<NonZeroU64>, Rejected> {
+        let operation = self.operation(session.endpoint())?;
+        Ok(read_version(session.submit(self.request, &operation)))
+    }
+}
+
+fn read_version(result: Result<Outcome, Error>) -> Option<NonZeroU64> {
+    match result {
+        Ok(Outcome::Data { version, .. }) => NonZeroU64::new(version),
+        _ => None,
     }
 }
 
@@ -200,4 +244,76 @@ fn matching_restore_epoch_cannot_use_another_enrollment_or_policy() {
             Err(Rejected::WrongScope)
         ));
     }
+}
+
+#[test]
+fn fresh_row_read_is_pinned_to_the_same_enrollment_profile_and_distinct_request() {
+    let expected = endpoint();
+    let values = [ScalarRef::Integer(2)];
+    let write = UpdateIntent {
+        id: [5; 16],
+        expected_epoch: NonZeroU64::new(expected.epoch).unwrap(),
+        expected_scope: ExpectedScope::presented(&expected),
+        row: NonZeroU64::new(4).unwrap(),
+        expected_row_version: NonZeroU64::new(6).unwrap(),
+        values: &values,
+    };
+    let mut read = ReadIntent {
+        write,
+        request: [6; 16],
+        columns: &[0, 1],
+    };
+    let _compile_contract = ReadIntent::read_row;
+    let frame = encode_request(
+        &expected,
+        read.request,
+        &read.operation(&expected).ok().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(&frame[..6], b"NSOE");
+
+    let mut wrong_reader = expected.clone();
+    wrong_reader.read_delegation[0] ^= 1;
+    let mut wrong_profile = expected;
+    wrong_profile.profile = Profile::Public;
+    for endpoint in [&wrong_reader, &wrong_profile] {
+        assert!(matches!(
+            read.operation(endpoint),
+            Err(Rejected::WrongScope)
+        ));
+    }
+
+    wrong_profile.profile = Profile::Private;
+    read.request = write.id;
+    assert!(matches!(
+        read.operation(&wrong_profile),
+        Err(Rejected::ReusedId)
+    ));
+    read.request = [0; 16];
+    assert!(matches!(
+        read.operation(&wrong_profile),
+        Err(Rejected::EmptyId)
+    ));
+}
+
+#[test]
+fn only_a_versioned_row_response_supplies_the_read_side_of_confirmation() {
+    for result in [
+        Ok(Outcome::Committed(17)),
+        Ok(Outcome::Missing),
+        Err(Error::Protocol),
+        Ok(Outcome::Data {
+            version: 0,
+            bytes: vec![1].into(),
+        }),
+    ] {
+        assert_eq!(read_version(result), None);
+    }
+    assert_eq!(
+        read_version(Ok(Outcome::Data {
+            version: 5,
+            bytes: vec![1].into()
+        })),
+        NonZeroU64::new(5)
+    );
 }

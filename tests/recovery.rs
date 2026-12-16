@@ -299,3 +299,85 @@ fn queued_recovery_only_proposes_a_fence_for_the_exact_current_row_and_epoch() {
         Err(QueuedFenceError::Missing)
     );
 }
+
+#[test]
+fn requeue_consideration_needs_the_exact_committed_write_and_fresh_queued_row() {
+    use mini_horizon_v2::recovery::{
+        FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite, confirm_queued_fence,
+    };
+    let queued = sample(1, RecordedState::Queued);
+    let plan = plan_scope(
+        &queued.key.tenant,
+        &queued.key.client,
+        n(2),
+        n(3),
+        [queued.clone()],
+    )
+    .unwrap();
+    let proposal = plan.guard_queued_fence(n(3), &queued).unwrap();
+    let write = QueuedFenceWrite {
+        proposal,
+        request_id: [11; 16],
+    };
+    let mut fresh = queued.clone();
+    fresh.row_revision = n(7); // Other rows can advance the store generation.
+    fresh.last_attempt = n(10);
+    let mut receipt = QueuedFenceReceipt {
+        write: write.clone(),
+        written_revision: n(7),
+    };
+    assert_eq!(
+        confirm_queued_fence(&write, None, n(3), &fresh),
+        Err(FenceConfirmationError::MissingReceipt)
+    );
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), n(4), &fresh),
+        Err(FenceConfirmationError::EpochChanged)
+    );
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), n(3), &queued),
+        Err(FenceConfirmationError::RowChanged)
+    );
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh)
+            .unwrap()
+            .current_condition(),
+        (&fresh.key, n(3), n(7), n(10))
+    );
+
+    receipt.write.request_id = [12; 16];
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh),
+        Err(FenceConfirmationError::WrongWrite)
+    );
+    receipt.write = write.clone();
+    receipt.written_revision = queued.row_revision;
+    assert_eq!(
+        confirm_queued_fence(&write, Some(&receipt), n(3), &fresh),
+        Err(FenceConfirmationError::WrongWrite)
+    );
+    receipt.written_revision = n(7);
+    for changed in [
+        RecoveredRow {
+            row_revision: n(8),
+            ..fresh.clone()
+        },
+        RecoveredRow {
+            last_attempt: n(11),
+            ..fresh.clone()
+        },
+        RecoveredRow {
+            state: RecordedState::Dispatched,
+            ..fresh.clone()
+        },
+        RecoveredRow {
+            key: sample(2, RecordedState::Queued).key,
+            ..fresh.clone()
+        },
+    ] {
+        assert_eq!(
+            confirm_queued_fence(&write, Some(&receipt), n(3), &changed),
+            Err(FenceConfirmationError::RowChanged)
+        );
+    }
+}
