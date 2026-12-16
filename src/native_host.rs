@@ -33,6 +33,15 @@ pub enum ReservationError {
     Deadline,
 }
 
+/// A reservation against bounded budgets supplied by the host runtime.
+/// Nonzero requests for unknown capacity fail closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResourceRequest {
+    pub cpu: NonZeroUsize,
+    pub memory_bytes: u64,
+    pub storage_bytes: u64,
+}
+
 pub struct Reservation {
     id: u64,
     owner: Arc<()>,
@@ -40,7 +49,7 @@ pub struct Reservation {
 
 #[derive(Clone, Copy)]
 struct Slot {
-    cpu: NonZeroUsize,
+    resources: ResourceRequest,
     deadline: std::time::Instant,
 }
 
@@ -50,6 +59,8 @@ pub struct NativeHost {
     capacity: HostCapacity,
     ceiling: Option<NonZeroUsize>,
     used: usize,
+    memory_used: u64,
+    storage_used: u64,
     next: u64,
     runtime: Arc<()>,
     slots: BTreeMap<u64, Slot>,
@@ -63,6 +74,8 @@ impl NativeHost {
                 .parallelism
                 .map(|known| known.min(configured_ceiling)),
             used: 0,
+            memory_used: 0,
+            storage_used: 0,
             next: 0,
             runtime: Arc::new(()),
             slots: BTreeMap::new(),
@@ -79,23 +92,58 @@ impl NativeHost {
         deadline: std::time::Instant,
         now: std::time::Instant,
     ) -> Result<Reservation, ReservationError> {
+        self.reserve_resources(
+            ResourceRequest {
+                cpu,
+                memory_bytes: 0,
+                storage_bytes: 0,
+            },
+            deadline,
+            now,
+        )
+    }
+
+    pub fn reserve_resources(
+        &mut self,
+        resources: ResourceRequest,
+        deadline: std::time::Instant,
+        now: std::time::Instant,
+    ) -> Result<Reservation, ReservationError> {
         if now >= deadline {
             return Err(ReservationError::Deadline);
         }
         let ceiling = self.ceiling.ok_or(ReservationError::UnknownCapacity)?;
         let used = self
             .used
-            .checked_add(cpu.get())
+            .checked_add(resources.cpu.get())
             .ok_or(ReservationError::Saturated)?;
         if used > ceiling.get() {
             return Err(ReservationError::Saturated);
         }
+        let memory = checked_budget(
+            self.memory_used,
+            resources.memory_bytes,
+            self.capacity.memory_bytes,
+        )?;
+        let storage = checked_budget(
+            self.storage_used,
+            resources.storage_bytes,
+            self.capacity.storage_bytes,
+        )?;
         let id = self
             .next
             .checked_add(1)
             .ok_or(ReservationError::Exhausted)?;
-        self.slots.insert(id, Slot { cpu, deadline });
+        self.slots.insert(
+            id,
+            Slot {
+                resources,
+                deadline,
+            },
+        );
         self.used = used;
+        self.memory_used = memory;
+        self.storage_used = storage;
         self.next = id;
         Ok(Reservation {
             id,
@@ -137,6 +185,19 @@ impl NativeHost {
 
     fn release(&mut self, reservation: &Reservation, slot: Slot) {
         self.slots.remove(&reservation.id);
-        self.used -= slot.cpu.get();
+        self.used -= slot.resources.cpu.get();
+        self.memory_used -= slot.resources.memory_bytes;
+        self.storage_used -= slot.resources.storage_bytes;
+    }
+}
+
+fn checked_budget(used: u64, requested: u64, limit: Option<u64>) -> Result<u64, ReservationError> {
+    if requested == 0 {
+        return Ok(used);
+    }
+    let limit = limit.ok_or(ReservationError::UnknownCapacity)?;
+    match used.checked_add(requested) {
+        Some(total) if total <= limit => Ok(total),
+        _ => Err(ReservationError::Saturated),
     }
 }

@@ -126,10 +126,14 @@ impl NativeQueue {
         {
             return Err(TaskError::Unsupported);
         }
+        let now = Instant::now();
         let key = (scope.tenant.clone(), scope.client.clone(), idempotency);
         if let Some(id) = self.ids.get(&key) {
             let old = self.tasks.get(id).ok_or(TaskError::Missing)?;
             access.check(&old.binding)?;
+            if !retained(old.deadline, now) {
+                return Err(TaskError::Deadline);
+            }
             if old.input != input || old.binding.scope() != scope {
                 return Err(TaskError::Conflict);
             }
@@ -138,7 +142,6 @@ impl NativeQueue {
                 runtime: Arc::clone(&self.runtime),
             });
         }
-        let now = Instant::now();
         if deadline <= now || deadline.duration_since(now) > MAX_LIFETIME {
             return Err(TaskError::Deadline);
         }
@@ -215,7 +218,7 @@ impl NativeQueue {
 
     fn collect_at(&mut self, now: Instant) -> usize {
         let previous = self.tasks.len();
-        self.tasks.retain(|_, task| task.deadline > now);
+        self.tasks.retain(|_, task| retained(task.deadline, now));
         self.ids.retain(|_, id| self.tasks.contains_key(id));
         previous - self.tasks.len()
     }
@@ -262,5 +265,25 @@ impl NativeQueue {
         };
         task.result = result;
         Ok(task.state)
+    }
+}
+
+fn retained(deadline: Instant, now: Instant) -> bool {
+    now < deadline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retained;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn retention_and_retry_end_at_the_same_exclusive_deadline() {
+        let now = Instant::now();
+        let one = Duration::from_nanos(1);
+        let deadline = now + one;
+        assert!(retained(deadline, now));
+        assert!(!retained(deadline, deadline));
+        assert!(!retained(deadline, deadline + one));
     }
 }

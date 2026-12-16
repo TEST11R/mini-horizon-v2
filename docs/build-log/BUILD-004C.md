@@ -17,3 +17,5 @@ deadline does not remove either queued work or a retained result. Expiry cleanup
 needs a deterministic boundary regression; a real persistent restart remains
 out of scope. Next: qualify expiry and scoped resource control, then proceed to
 the isolated provider host when the Build 4 gates are documented.
+
+Published: `371b3a1fb6c0d74b7b0afc52bc6a600d51c8ab7d`.

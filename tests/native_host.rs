@@ -69,3 +69,49 @@ fn cancelled_expired_and_foreign_reservations_cannot_close_new_work() {
     assert_eq!(h.complete(&new, end), Err(ReservationError::StaleAttempt));
     assert_eq!(h.complete(&fresh, end), Ok(()));
 }
+
+#[test]
+fn memory_and_storage_budgets_deny_unknown_or_saturated_without_partial_reservations() {
+    use mini_horizon_v2::native_host::ResourceRequest;
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    let request = |memory_bytes, storage_bytes| ResourceRequest {
+        cpu: limit(1),
+        memory_bytes,
+        storage_bytes,
+    };
+    let mut h = host(Some(2), 2);
+    assert!(matches!(
+        h.reserve_resources(request(1, 0), deadline, now),
+        Err(ReservationError::UnknownCapacity)
+    ));
+    assert!(matches!(
+        h.reserve_resources(request(0, 1), deadline, now),
+        Err(ReservationError::UnknownCapacity)
+    ));
+
+    let mut h = NativeHost::new(
+        HostCapacity {
+            parallelism: Some(limit(2)),
+            memory_bytes: Some(8),
+            storage_bytes: Some(10),
+        },
+        limit(2),
+    );
+    let active = h.reserve_resources(request(4, 5), deadline, now).unwrap();
+    assert!(matches!(
+        h.reserve_resources(request(4, 6), deadline, now),
+        Err(ReservationError::Saturated)
+    ));
+    assert!(matches!(
+        h.reserve_resources(request(u64::MAX, 0), deadline, now),
+        Err(ReservationError::Saturated)
+    ));
+    let second = h.reserve_resources(request(4, 5), deadline, now).unwrap();
+    h.cancel(&active).unwrap();
+    assert_eq!(
+        h.complete(&second, deadline),
+        Err(ReservationError::Deadline)
+    );
+    assert!(h.reserve_resources(request(8, 10), deadline, now).is_ok());
+}
