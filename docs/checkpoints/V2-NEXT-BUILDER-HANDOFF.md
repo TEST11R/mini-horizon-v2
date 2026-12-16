@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: older queued backups cannot authorize replay
+
+[Restore epoch gate](../build-log/BUILD-006-RESTORED-QUEUE-FENCE.md)
+passed 62 core tests, strict Clippy, formatting and locked release on
+srv22075. Continue from
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-restore-queued-fence`.
+A row that looks queued in an older backup could have dispatched
+after that snapshot. The new epoch now treats it as an unknown
+outcome and refuses even a requeue-fence proposal. Same-epoch queued
+recovery still needs the exact native comparison, committed receipt,
+fresh read and new authorization before admission.
+
+The revised SSDB lab compiles offline with exact pins. Its recovered
+historical queued row must be refused; the receipt experiment now
+uses an independently fresh task inserted after re-enrollment.
+No service or live restore ran. A real socket-capable window and the
+protected canonical receipt remain separate from this core protection.
+
 ## Latest: exact-generation provider health cleanup
 
 [Build 5 probe cleanup](../build-log/BUILD-005-PROBE-CLEANUP.md)

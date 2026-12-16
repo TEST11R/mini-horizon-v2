@@ -35,8 +35,8 @@ pub struct RecoveredRow {
 pub enum RecoveryAction {
     /// Keep terminal custody; recovery does not authorize result disclosure.
     RetainTerminal,
-    /// Persisted queued work must not have dispatched. Fence the old
-    /// generation before reconsidering it under fresh authorization.
+    /// A current-epoch queued row can be fenced before fresh admission.
+    /// An older snapshot's queued row does not prove work never dispatched.
     FenceBeforeRequeue { next_attempt: NonZeroU64 },
     /// Dispatch may have caused an effect. Reconcile through exact receipt and
     /// destination evidence. Do not rerun from timeout, restore or crash alone.
@@ -247,6 +247,12 @@ pub fn plan_scope(
         let action = match row.state {
             RecordedState::Terminal => RecoveryAction::RetainTerminal,
             RecordedState::Reserved | RecordedState::Dispatched => {
+                RecoveryAction::ReconcileUnknownOutcome
+            }
+            // A restored prefix can predate dispatch (and even completion)
+            // of a task that still appeared queued at backup time. A new
+            // storage epoch cannot prove that such a task had no effect.
+            RecordedState::Queued if current_epoch > recovered_epoch => {
                 RecoveryAction::ReconcileUnknownOutcome
             }
             RecordedState::Queued => {

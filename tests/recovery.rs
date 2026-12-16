@@ -21,7 +21,7 @@ fn sample(task: u64, state: RecordedState) -> RecoveredRow {
 }
 
 #[test]
-fn restore_plan_fences_reservations_and_never_retries_unknown_effects() {
+fn restore_plan_never_requeues_older_epoch_work_even_if_it_looks_queued() {
     let queued = sample(1, RecordedState::Queued);
     let reserved = sample(2, RecordedState::Reserved);
     let sent = sample(3, RecordedState::Dispatched);
@@ -41,6 +41,10 @@ fn restore_plan_fences_reservations_and_never_retries_unknown_effects() {
         ],
     )
     .unwrap();
+    assert_eq!(
+        plan.guard_queued_fence(n(3), &queued),
+        Err(mini_horizon_v2::recovery::QueuedFenceError::UnsafeState)
+    );
     let plan = plan.rows();
     assert_eq!(
         plan.keys().map(|key| key.task.get()).collect::<Vec<_>>(),
@@ -48,6 +52,11 @@ fn restore_plan_fences_reservations_and_never_retries_unknown_effects() {
     );
     assert_eq!(
         plan[&queued.key].action,
+        RecoveryAction::ReconcileUnknownOutcome
+    );
+    let current_only = plan_scope(tenant, client, n(3), n(3), [queued.clone()]).unwrap();
+    assert_eq!(
+        current_only.rows()[&queued.key].action,
         RecoveryAction::FenceBeforeRequeue {
             next_attempt: n(10)
         }
@@ -234,7 +243,7 @@ fn queued_recovery_only_proposes_a_fence_for_the_exact_current_row_and_epoch() {
     let plan = plan_scope(
         &queued.key.tenant,
         &queued.key.client,
-        n(2),
+        n(3),
         n(3),
         [
             queued.clone(),
@@ -309,7 +318,7 @@ fn requeue_consideration_needs_the_exact_committed_write_and_fresh_queued_row() 
     let plan = plan_scope(
         &queued.key.tenant,
         &queued.key.client,
-        n(2),
+        n(3),
         n(3),
         [queued.clone()],
     )

@@ -150,7 +150,8 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         "fixturea",
         Profile::Private,
         &deploy::ResourcePolicy {
-            wake_maximum: 16,
+            // The fresh-epoch task needs separate insert and read requests.
+            wake_maximum: 18,
             ..deploy::ResourcePolicy::default()
         },
     )
@@ -247,6 +248,10 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
     stale.write(&stale_path).unwrap();
 
     let apps = ["fixturerestored", "fixtureb"];
+    let fresh_task = TaskKey {
+        task: NonZeroU64::new(10).unwrap(),
+        ..task.clone()
+    };
     let (write, first_observation) = with_service(&deployment, &apps, || {
         let stale = Session::open(&stale_path).unwrap();
         let refusal = stale.read([8; 16], 7, &[0, 1]);
@@ -278,7 +283,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             Outcome::Data { version, bytes: after } if version == updated_revision && after == bytes
         ));
 
-        let plan = plan_scope(
+        let historical = plan_scope(
             &task.tenant,
             &task.client,
             original_epoch,
@@ -286,14 +291,38 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             [queued_before_restore],
         )
         .unwrap();
-        let current = read_queued_fixture(&session, [15; 16], &task);
+        let restored_row = read_queued_fixture(&session, [15; 16], &task);
+        assert_eq!(
+            historical.guard_queued_fence(restored_epoch, &restored_row),
+            Err(QueuedFenceError::UnsafeState)
+        );
+
+        // The receipt experiment below uses work actually created in the
+        // newly enrolled epoch, not a restored historical queue row.
+        let task = &fresh_task;
+        session
+            .insert(
+                [28; 16],
+                task.task.get(),
+                &[ScalarRef::Text("queued"), ScalarRef::Integer(1)],
+            )
+            .unwrap();
+        let current = read_queued_fixture(&session, [29; 16], task);
+        let plan = plan_scope(
+            &task.tenant,
+            &task.client,
+            restored_epoch,
+            restored_epoch,
+            [current.clone()],
+        )
+        .unwrap();
         assert!(matches!(
             plan.guard_queued_fence(original_epoch, &current),
             Err(QueuedFenceError::EpochChanged)
         ));
         let proposal = plan.guard_queued_fence(restored_epoch, &current).unwrap();
         let (scope, epoch, revision, _) = proposal.condition();
-        assert_eq!((scope, epoch), (&task, restored_epoch));
+        assert_eq!((scope, epoch), (task, restored_epoch));
         let new_attempt = i64::try_from(proposal.fence().get()).unwrap();
         let write = QueuedFenceWrite {
             proposal,
@@ -319,7 +348,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         assert_ne!(commit_generation, 0);
         let receipt = read_fence_receipt(&session, [21; 16], &write);
         let read_id = [17; 16];
-        let observed = read_queued_fixture(&session, read_id, &task);
+        let observed = read_queued_fixture(&session, read_id, task);
         assert_eq!(observed.last_attempt, write.proposal.fence());
         assert!(observed.row_revision > revision);
         assert!(matches!(
@@ -337,7 +366,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
                 .unwrap()
                 .current_condition(),
             (
-                &task,
+                task,
                 restored_epoch,
                 observed.row_revision,
                 observed.last_attempt
@@ -346,6 +375,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         (write, observed)
     });
 
+    let task = fresh_task;
     with_service(&deployment, &["fixturerestored"], || {
         let session = Session::open(&restored).unwrap();
         let receipt = read_fence_receipt(&session, [22; 16], &write);
@@ -937,7 +967,7 @@ fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
     };
     let row = exact.scope.task.get();
     let attempt = i64::try_from(exact.attempt.get()).unwrap();
-    let dispatch_tag = format!("dispatched/{:02x?}", exact.dispatch_digest);
+    let queued_tag = format!("queued/{:02x?}", exact.dispatch_digest);
     let finished_tag = format!("terminal/{:02x?}", exact.dispatch_digest);
     let marker_row = 9;
     let before = with_service(&deployment, &["restorebase"], || {
@@ -945,7 +975,7 @@ fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
         s.insert(
             [41; 16],
             row,
-            &[ScalarRef::Text(&dispatch_tag), ScalarRef::Integer(attempt)],
+            &[ScalarRef::Text(&queued_tag), ScalarRef::Integer(attempt)],
         )
         .unwrap();
         let Outcome::Data { bytes, version } = s.read([42; 16], row, &[0, 1]).unwrap() else {
@@ -953,13 +983,13 @@ fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
         };
         assert_eq!(
             decode_scalars(&bytes).unwrap(),
-            vec![Scalar::Text(dispatch_tag.clone()), Scalar::Integer(attempt)]
+            vec![Scalar::Text(queued_tag.clone()), Scalar::Integer(attempt)]
         );
         RecoveredRow {
             key: exact.scope.clone(),
             row_revision: NonZeroU64::new(version).unwrap(),
             last_attempt: exact.attempt,
-            state: RecordedState::Dispatched,
+            state: RecordedState::Queued,
         }
     });
 
@@ -1013,7 +1043,7 @@ fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
         assert_eq!(version, before.row_revision.get());
         assert_eq!(
             decode_scalars(&bytes).unwrap(),
-            vec![Scalar::Text(dispatch_tag), Scalar::Integer(attempt)]
+            vec![Scalar::Text(queued_tag), Scalar::Integer(attempt)]
         );
         let plan = plan_scope(
             &exact.scope.tenant,
