@@ -248,3 +248,10 @@ live SSDB restart. The original client write acknowledgement is out of
 scope. A competing commit with an occupied witness key is rejected
 atomically, and the task row stays unchanged. The production adapter still
 needs protected witness custody and a durable exact-request allocation.
+
+## Build 6Z update
+
+[Build 6Z](../build-log/BUILD-006Z.md) showed that an ordinary enrolled write
+grant can rewrite the witness, even with identical bytes. The new revision
+fails confirmation against the unchanged task. Production admission
+requires protecting witness custody under the same atomic write boundary.

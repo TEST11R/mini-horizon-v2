@@ -150,7 +150,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         "fixturea",
         Profile::Private,
         &deploy::ResourcePolicy {
-            wake_maximum: 13,
+            wake_maximum: 16,
             ..deploy::ResourcePolicy::default()
         },
     )
@@ -375,6 +375,32 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         assert!(matches!(collision, Err(Error::Rejected)), "{collision:?}");
         assert_eq!(read_queued_fixture(&session, [24; 16], &task), reopened);
         let attempt = i64::try_from(reopened.last_attempt.get()).unwrap();
+        // The ordinary enrolled write grant also permits updating the
+        // witness. Exercise that limitation as disposable fault injection.
+        let witness = fence_witness_text(&write);
+        session
+            .update(
+                [25; 16],
+                FENCE_WITNESS_ROW,
+                receipt.written_revision.get(),
+                &[ScalarRef::Text(&witness), ScalarRef::Integer(attempt)],
+            )
+            .unwrap();
+        let rewritten_receipt = read_fence_receipt(&session, [26; 16], &write);
+        assert!(rewritten_receipt.written_revision > receipt.written_revision);
+        let unchanged = read_queued_fixture(&session, [27; 16], &task);
+        assert_eq!(unchanged, reopened);
+        assert_eq!(
+            confirm_queued_fence(
+                &write,
+                Some(&rewritten_receipt),
+                restored_epoch,
+                &unchanged,
+                [27; 16]
+            ),
+            Err(FenceConfirmationError::RowChanged)
+        );
+
         session
             .update(
                 [19; 16],
@@ -388,6 +414,16 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         assert_eq!(later.last_attempt, first_observation.last_attempt);
         assert!(later.row_revision > first_observation.row_revision);
 
+        assert_eq!(
+            confirm_queued_fence(
+                &write,
+                Some(&rewritten_receipt),
+                restored_epoch,
+                &later,
+                read_id
+            ),
+            Err(FenceConfirmationError::RowChanged)
+        );
         // An identical queued value at a newer revision cannot prove which
         // request wrote it. A client response only supplies commit generation.
         assert_eq!(
