@@ -74,7 +74,8 @@ Adapters to independent Arcum systems: Auth, AMF, ANP, SSDB GRID, ZERO and trans
 | Lifecycle manager | Install/register, enable, drain, disable, upgrade, revoke | Destroy in-flight state without policy |
 | Binding manager | Bind app + tenant + capability + provider + grant | Share credentials or app state |
 | Policy/authority | Validate grants and effects at use time | Trust caller-supplied tenant IDs |
-| Scheduler | Async task lifecycle and worker leases | Execute without destination authorization |
+| Worker catalogue / workforce adapter | Reconcile local workers and Horizon-assigned remote workers | Become a second global workforce authority or issue remote workforce leases |
+| Scheduler | Async task lifecycle and task-specific execution leases | Confuse a Horizon workforce lease with a task lease or execute without destination authorization |
 | Event fabric | Progress, completion, failure and subscription | Leak cross-tenant event payloads |
 | Resource manager | CPU, memory, concurrency, storage and rate quotas | Permit unbounded provider allocation |
 | Persistence adapter | Durable records, checkpoints and recovery | Claim durability without SSDB qualification |
@@ -122,7 +123,23 @@ Application binding lifecycle:
 11. Provider emits progress and terminal result; events are tenant-scoped.
 12. Result reference and audit record are persisted; resources and leases are released.
 
-## 7. Deployment topologies
+## 7. Workforce catalogue and worker sources
+
+Mini Horizon maintains one zone-local, execution-facing worker catalogue with two distinct sources:
+
+- **Local/system workers:** owned and managed inside the zone. They use local system capacity; lease-out/export is disabled by default. They can receive Mini Horizon task-execution leases without an Arcum Horizon workforce lease.
+- **Remote/leased workers:** owned outside the zone and made available only through an exact Arcum Horizon assignment and valid, time-bounded workforce lease for this tenant and zone.
+
+Arcum Horizon owns global worker definitions, remote workforce inventory, assignment and workforce lease issue/renewal/revocation. Mini Horizon owns local worker registration, local capacity, the zone-local catalogue projection, scheduling and task execution leases. The catalogue must keep worker type, worker instance, source, assignment, workforce lease, task execution lease, health evidence and execution receipt as separate records.
+
+**Two lease layers are mandatory:**
+
+1. Horizon workforce lease: authorizes/reserves a remote worker for a zone until expiry or revocation.
+2. Mini Horizon execution lease: reserves a worker for one task attempt with a fenced generation and deadline.
+
+A task lease cannot outlive the usable workforce lease. Horizon connectivity loss cannot extend a remote lease. A healthy or connected worker is not thereby authorized. Local/remote fallback is permitted only when explicit placement and effect policy allows it. See [Workforce Integration](WORKFORCE-INTEGRATION.md) for the proposed contract and acceptance tests.
+
+## 8. Deployment topologies
 
 - **Embedded:** runtime hosted in an application process. Appropriate for development and tightly controlled local deployment. Does not imply process isolation.
 - **Sidecar:** application communicates with a local authenticated runtime service. Preferred isolation boundary for independently managed providers on one host.
@@ -130,7 +147,7 @@ Application binding lifecycle:
 
 A deployment mode is a topology, not a security level. Production readiness is independently gated.
 
-## 8. Trust boundaries
+## 9. Trust boundaries
 
 - Application to runtime SDK/API.
 - Runtime control plane to provider host.
@@ -142,7 +159,7 @@ A deployment mode is a topology, not a security level. Production readiness is i
 
 All boundaries need authenticated identity, explicit contract version, bounded input, timeout, cancellation behavior, audit and fail-closed error semantics.
 
-## 9. Architectural decisions
+## 10. Architectural decisions
 
 1. Use capability descriptors and provider implementations as separate concepts.
 2. Use stable, versioned contracts; never expose crate-internal Rust types as a cross-process ABI.
@@ -155,7 +172,7 @@ All boundaries need authenticated identity, explicit contract version, bounded i
 9. MCP is an integration capability/provider family, not the whole capability system.
 10. Dynamic native library loading is not a default extension mechanism. Third-party extensions start isolated.
 
-## 10. Explicit non-goals
+## 11. Explicit non-goals
 
 - Rewriting every original crate before establishing contracts.
 - Copying the original repository and renaming it V2.
@@ -165,7 +182,7 @@ All boundaries need authenticated identity, explicit contract version, bounded i
 - Allowing apps to pass arbitrary authority claims or tenant identifiers.
 - Claiming production readiness based on unit tests or a single-host lab.
 
-## 11. Open design decisions before implementation
+## 12. Open design decisions before implementation
 
 - Exact capability descriptor serialization and signature envelope.
 - Whether registry metadata is stored directly in SSDB GRID or through a dedicated AMF service boundary.
@@ -179,7 +196,7 @@ All boundaries need authenticated identity, explicit contract version, bounded i
 These decisions must be closed in design reviews and architecture decision records before implementation milestones depend on them.
 
 
-## 12. Core-independent extensibility requirement
+## 13. Core-independent extensibility requirement
 
 A compatible future component MUST be addable without editing or recompiling Mini Horizon core source. The core provides stable, versioned extension contracts; a package supplies a signed manifest, provider artifact, declared capabilities, dependencies, configuration schema, resource bounds and lifecycle protocol.
 
