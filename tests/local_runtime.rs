@@ -495,6 +495,65 @@ fn native_progress_replay_is_incremental_and_reauthorized() {
 }
 
 #[test]
+fn a_saturated_native_start_reclaims_an_expired_slot_without_replaying_it() {
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, one, two) = setup(&authority);
+    let requirement = &one.requirements[0];
+    let mut owner = runtime.client(&one, b"app-one").unwrap();
+    let binding = owner
+        .bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let old = owner
+        .submit(
+            binding,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 5, right: 7 },
+            deadline,
+        )
+        .unwrap();
+    let Start::Started(old_attempt) = runtime.start_native(&one, b"app-one", &old).unwrap() else {
+        panic!("fixture must reserve its only slot before the deadline");
+    };
+    let waiting = submit(&mut runtime, &two, b"app-two", 1, 19);
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    // Hold the other app's first authority check until the occupant has
+    // expired. This is not a sleep-based guess about when it expired.
+    authority.on_check.set(Some((1, deadline)));
+    let Start::Started(new_attempt) = runtime.start_native(&two, b"app-two", &waiting).unwrap()
+    else {
+        panic!("a currently authorized waiting task should get the reclaimed slot");
+    };
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &old_attempt),
+        Err(TaskError::StaleAttempt)
+    );
+    assert_eq!(
+        runtime.finish_native(&two, b"app-two", &new_attempt),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    let mut owner = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(owner.observe(&old), Ok((TaskState::Expired, None)));
+    assert_eq!(
+        owner.progress(&old).unwrap(),
+        vec![
+            TaskEvent::Queued,
+            TaskEvent::Started,
+            TaskEvent::Terminal(TaskState::Expired)
+        ]
+    );
+    assert_eq!(
+        runtime.client(&two, b"app-two").unwrap().observe(&waiting),
+        Ok((TaskState::Completed, Some(20)))
+    );
+}
+
+#[test]
 fn registration_view_is_exact_current_app_metadata_not_a_grant() {
     let authority = FixtureAuthority::enabled();
     let (mut runtime, one, two) = setup(&authority);

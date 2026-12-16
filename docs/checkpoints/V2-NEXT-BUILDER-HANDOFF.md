@@ -5,6 +5,18 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: two-app native reclamation integration passed
+
+[Build 4 two-app native capacity test](../build-log/BUILD-004-NATIVE-RECLAIM-INTEGRATION.md)
+verified the old expired attempt releases the built-in slot, a second
+authorized app gets that slot, and late completion from the first
+cannot publish or release the new attempt. The old task remains
+observable as Expired with no result, so it was not replayed.
+All 66 core tests, formatting, strict Clippy and locked release
+passed on srv22075. Source stage:
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-native-reclaim-integration`.
+No external provider or real Terminal call was exercised.
+
 ## Latest: reclaim expired native reservations at saturation
 
 [Build 4 reservation reclamation](../build-log/BUILD-004-EXPIRED-NATIVE-CAPACITY.md)
