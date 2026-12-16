@@ -68,4 +68,4 @@ with open(sys.argv[1]) as output:
 print(executable)
 PY
 )
-"$test_binary" terminal_contract_keeps_discovery_read_only --exact
+"$test_binary" terminal_contract_

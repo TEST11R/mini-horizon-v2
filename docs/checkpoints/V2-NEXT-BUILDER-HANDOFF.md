@@ -374,3 +374,14 @@ fallback. Do not call this a new VPS release pass. The separate pinned
 Terminal fixture must still prove scope handoff in its lab; a real pilot
 needs verified Terminal enrollment and current Ship authority tied to
 the exact V2 app and operation.
+
+## Build 8C: Terminal scope separation verified against pinned source
+
+[Build 8C](../build-log/BUILD-008C.md) connects the typed Terminal
+Ship/resource/device/generation tuple to the new V2 resource gate in the
+inert pinned-client fixture. Separate offline Rust 1.89.0 verification
+passed both Terminal contract tests with Git disabled after the VPS
+compile timed out. The two fixture file hashes match the VPS authored
+source. Do not open Terminal's unqualified production selector: the
+remaining gate is an authentic enrollment and live Ship decision bound
+to this exact application and operation, not another synthetic grant.
