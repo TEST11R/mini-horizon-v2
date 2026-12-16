@@ -6,12 +6,13 @@ use crate::contracts::Version;
 use crate::provider_wire::unix::{
     Health, ProbeError,
     linux_peer::{ExpectedPeer, PeerError, PeerHealthChannel},
+    probe_deadline,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_CANDIDATES: usize = 256;
 
@@ -147,10 +148,16 @@ impl ProbeSupervisor {
         timeout: Duration,
     ) -> Result<Health, SupervisionError> {
         let result = (|| {
-            self.candidate(package, &observed.ticket)?;
+            let deadline = probe_deadline(timeout).map_err(SupervisionError::Probe)?;
             let live = observed.channel.as_mut().ok_or(SupervisionError::Stale)?;
-            let health = live.probe(timeout).map_err(SupervisionError::Probe)?;
             self.candidate(package, &observed.ticket)?;
+            let health = live
+                .probe_until(deadline)
+                .map_err(SupervisionError::Probe)?;
+            self.candidate(package, &observed.ticket)?;
+            if Instant::now() >= deadline {
+                return Err(SupervisionError::Probe(ProbeError::Deadline));
+            }
             Ok(health)
         })();
         if result.is_err() {

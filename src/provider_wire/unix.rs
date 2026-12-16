@@ -42,10 +42,11 @@ impl HealthChannel {
     /// from an unknown frame boundary. A valid unhealthy response is not an
     /// I/O failure, and never counts as qualification.
     pub fn probe(&mut self, timeout: Duration) -> Result<Health, ProbeError> {
-        if timeout.is_zero() || timeout > super::MAX_WAIT {
-            return Err(ProbeError::InvalidTimeout);
-        }
-        let result = self.probe_once(timeout);
+        self.probe_until(probe_deadline(timeout)?)
+    }
+
+    fn probe_until(&mut self, deadline: Instant) -> Result<Health, ProbeError> {
+        let result = self.probe_once(deadline);
         if result.is_err() {
             if let Some(stream) = self.stream.take() {
                 let _ = stream.shutdown(Shutdown::Both);
@@ -54,11 +55,15 @@ impl HealthChannel {
         result
     }
 
-    fn probe_once(&mut self, timeout: Duration) -> Result<Health, ProbeError> {
+    fn probe_once(&mut self, end: Instant) -> Result<Health, ProbeError> {
         let stream = self.stream.as_mut().ok_or(ProbeError::Closed)?;
-        let now = Instant::now();
-        let end = now.checked_add(timeout).ok_or(ProbeError::InvalidTimeout)?;
-        let id = self.fence.begin(now, end).map_err(ProbeError::Protocol)?;
+        let id = self.fence.begin(Instant::now(), end).map_err(|error| {
+            if error == WireError::Expired {
+                ProbeError::Deadline
+            } else {
+                ProbeError::Protocol(error)
+            }
+        })?;
         let request = encode(Kind::HealthRequest, id, &[]).map_err(ProbeError::Protocol)?;
         let mut offset = 0;
         while offset < request.len() {
@@ -102,6 +107,15 @@ impl HealthChannel {
             _ => Err(ProbeError::Protocol(WireError::Malformed)),
         }
     }
+}
+
+pub(crate) fn probe_deadline(timeout: Duration) -> Result<Instant, ProbeError> {
+    if timeout.is_zero() || timeout > super::MAX_WAIT {
+        return Err(ProbeError::InvalidTimeout);
+    }
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or(ProbeError::InvalidTimeout)
 }
 
 fn remaining(deadline: Instant) -> Result<Duration, ProbeError> {

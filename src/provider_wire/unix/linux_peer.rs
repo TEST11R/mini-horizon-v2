@@ -7,7 +7,7 @@ use rustix::net::sockopt::socket_peercred;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The supervisor, not an incoming package, supplies these identities. Use a
 /// fresh accepted stream for each replacement process; do not reuse a pair
@@ -48,5 +48,9 @@ impl PeerHealthChannel {
     /// A health response remains advisory. It is not launch or call authority.
     pub fn probe(&mut self, timeout: Duration) -> Result<Health, ProbeError> {
         self.0.probe(timeout)
+    }
+
+    pub(crate) fn probe_until(&mut self, deadline: Instant) -> Result<Health, ProbeError> {
+        self.0.probe_until(deadline)
     }
 }

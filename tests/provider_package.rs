@@ -321,3 +321,108 @@ fn health_custody_requires_current_stage_generation_and_trust() {
         Err(SupervisionError::Stale)
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn supervised_probe_budgets_both_publisher_checks_in_one_deadline() {
+    use mini_horizon_v2::provider_package::Quarantine;
+    use mini_horizon_v2::provider_package::supervised_health::{
+        PackageContext, ProbeSupervisor, SupervisionError,
+    };
+    use mini_horizon_v2::provider_wire::{
+        HEADER_BYTES, Header, Kind, encode,
+        unix::{ProbeError, linux_peer::ExpectedPeer},
+    };
+    use rustix::process::{getegid, geteuid};
+    use std::cell::Cell;
+    use std::io::{Read, Write};
+    use std::num::NonZeroUsize;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    struct SlowTrust<'a> {
+        pinned: &'a Trust,
+        slow_on: usize,
+        checks: Cell<usize>,
+    }
+    impl PublisherTrust for SlowTrust<'_> {
+        fn public_key(&self, manifest: &PackageManifest) -> Option<[u8; 32]> {
+            let check = self.checks.get() + 1;
+            self.checks.set(check);
+            if check == self.slow_on {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            self.pinned.public_key(manifest)
+        }
+    }
+
+    let (Some(uid), Some(gid)) = (
+        NonZeroU32::new(geteuid().as_raw()),
+        NonZeroU32::new(getegid().as_raw()),
+    ) else {
+        return;
+    };
+    let expected = ExpectedPeer {
+        pid: NonZeroU32::new(std::process::id()).unwrap(),
+        uid,
+        gid,
+    };
+    let (key, trust, manifest) = fixture();
+    let signature = key.sign(&manifest.signing_bytes().unwrap()).to_bytes();
+    let mut quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let stage = quarantine
+        .stage(verify(manifest, &signature, ARTIFACT, v(0), &trust).unwrap())
+        .unwrap();
+    let context = PackageContext {
+        quarantine: &quarantine,
+        core: v(0),
+        trust: &trust,
+    };
+    let mut supervisor = ProbeSupervisor::default();
+
+    for slow_on in [1, 2] {
+        let ticket = supervisor.prepare(&context, &stage, expected).unwrap();
+        let (local, mut peer) = UnixStream::pair().unwrap();
+        let mut channel = supervisor.attach(&context, ticket, local).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let peer_fixture = std::thread::spawn(move || {
+            let mut header = [0; HEADER_BYTES];
+            if slow_on == 1 {
+                assert_eq!(
+                    peer.read(&mut header).unwrap(),
+                    0,
+                    "expired pre-check sent a request"
+                );
+                return;
+            }
+            peer.read_exact(&mut header).unwrap();
+            let packet = Header::parse(&header).unwrap();
+            peer.write_all(&encode(Kind::HealthReply, packet.request_id, &[1]).unwrap())
+                .unwrap();
+            assert_eq!(
+                peer.read(&mut header).unwrap(),
+                0,
+                "expired post-check left channel open"
+            );
+        });
+        let delayed = SlowTrust {
+            pinned: &trust,
+            slow_on,
+            checks: Cell::new(0),
+        };
+        let delayed_context = PackageContext {
+            trust: &delayed,
+            ..context
+        };
+        assert_eq!(
+            supervisor.probe(&delayed_context, &mut channel, Duration::from_millis(500)),
+            Err(SupervisionError::Probe(ProbeError::Deadline)),
+        );
+        assert_eq!(delayed.checks.get(), slow_on);
+        assert_eq!(
+            supervisor.probe(&context, &mut channel, Duration::from_secs(1)),
+            Err(SupervisionError::Stale),
+        );
+        peer_fixture.join().unwrap();
+    }
+}
