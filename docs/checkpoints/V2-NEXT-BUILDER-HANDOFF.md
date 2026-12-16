@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: reusable full Terminal check and real SSDB file crash coverage
+
+[Build 8 full Terminal check](../build-log/BUILD-008-ALL-TERMINAL-TESTS.md)
+adds the optional `--all-tests` flag. It passed all 18 tests on
+srv22075 with the exact pinned three-file Terminal export, offline
+and without Git. Default invocation still selects the five
+Terminal-specific tests.
+
+[Build 6 native SSDB crash coverage](../build-log/BUILD-006-PINNED-STORAGE-CRASH.md)
+passed 19 file-backed tests and four upstream abrupt-child-exit
+matrices on a disposable cloud workspace. This proves native
+file recovery, not an enrolled service, protected wire witness,
+or live app operation. Keep the strict provider gate unchanged.
+
 ## Latest: keep native snapshots borrowed until admission
 
 [Build 4 snapshot allocation](../build-log/BUILD-004-SNAPSHOT-ADMISSION-BYTES.md)

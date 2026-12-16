@@ -1,14 +1,26 @@
 #!/bin/sh
 # Lab-only composition using the pinned Terminal V4 infrastructure contract.
 set -eu
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--source-export" ]; }; then
-    printf '%s\n' "Usage: sh ci/check-terminal-v4-client.sh PATH_TO_PINNED_TERMINAL [--source-export]" >&2
+usage() {
+    printf '%s\n' "Usage: sh ci/check-terminal-v4-client.sh PATH_TO_PINNED_TERMINAL [--source-export] [--all-tests]" >&2
     exit 2
-fi
+}
+[ "$#" -ge 1 ] || usage
+source_path=$1
+shift
+source_export=false
+all_tests=false
+for option do
+    case "$option" in
+        --source-export) [ "$source_export" = false ] || usage; source_export=true ;;
+        --all-tests) [ "$all_tests" = false ] || usage; all_tests=true ;;
+        *) usage ;;
+    esac
+done
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-terminal=$(CDPATH= cd -- "$1" && pwd -P)
+terminal=$(CDPATH= cd -- "$source_path" && pwd -P)
 pin=a7563bd182940c294979f164f079b25e31c9add6
-if [ "$#" -eq 2 ]; then
+if [ "$source_export" = true ]; then
     # The export labels its upstream revision; the pinned hashes below
     # independently verify every file the lab consumes. This is not proof
     # of checkout history or of files outside the three-file fixture.
@@ -68,4 +80,8 @@ with open(sys.argv[1]) as output:
 print(executable)
 PY
 )
-"$test_binary" terminal_contract_
+if [ "$all_tests" = true ]; then
+    "$test_binary"
+else
+    "$test_binary" terminal_contract_
+fi
