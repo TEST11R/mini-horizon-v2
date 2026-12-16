@@ -20,6 +20,9 @@ while read -r expected name; do
     cp -- "$source_file" "$lab/$name"
 done < "$here/fixtures/ssdb-service-8cf908c.blobs"
 cp -- "$here/fixtures/ssdb_service_smoke.rs" "$lab/crates/ssdb-reception/tests/v2_service_smoke.rs"
+support="$lab/crates/ssdb-reception/tests/v2_support"
+mkdir -p "$support"
+cp -- "$here/../src/contracts.rs" "$here/../src/recovery.rs" "$support/"
 cd "$lab"
 cargo +1.89.0 build --locked --offline -p ssdb-desk -p ssdb-guardian
 cargo +1.89.0 test --locked --offline -p ssdb-reception --test app_flow libssdb_frames_and_proofs_match_the_engine -- --exact

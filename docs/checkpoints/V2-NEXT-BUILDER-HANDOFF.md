@@ -103,3 +103,13 @@ enrolled client read the recovered row at the higher epoch. The service
 explicitly rejected both the old enrollment on the restored socket and a
 stale row-version update. Use this path to qualify the Mini Horizon task
 recovery adapter with its own scoped rows and exact receipts.
+
+## Build 6O update
+
+[Build 6O](../build-log/BUILD-006O.md) exercised the existing queued recovery
+guard against a task fixture through the live pinned SSDB service. The
+guard fenced the queued row after reconnect and rejected the old epoch and
+stale plan. A live commit generation and a later read still leave
+confirmation at `MissingReceipt`. The next gate is verified exact mutation
+receipt evidence for the written row revision before reconsidering task
+admission.

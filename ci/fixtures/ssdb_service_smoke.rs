@@ -4,6 +4,19 @@ use libssdb::client::{
     Endpoint, Error, Outcome, Profile, Scalar, ScalarRef, Session, decode_scalars,
 };
 use ssdb_reception::deploy;
+use std::num::NonZeroU64;
+
+#[allow(dead_code)]
+#[path = "v2_support/contracts.rs"]
+mod contracts;
+#[allow(dead_code)]
+#[path = "v2_support/recovery.rs"]
+mod recovery;
+use contracts::{ClientId, TenantId};
+use recovery::{
+    FenceConfirmationError, QueuedFenceError, QueuedFenceWrite, RecordedState, RecoveredRow,
+    TaskKey, confirm_queued_fence, plan_scope,
+};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -56,16 +69,48 @@ fn with_service<T>(deployment: &Path, apps: &[&str], check: impl FnOnce() -> T) 
     })
 }
 
+fn read_queued_fixture(session: &Session, request: [u8; 16], key: &TaskKey) -> RecoveredRow {
+    let Outcome::Data { version, bytes } = session.read(request, key.task.get(), &[0, 1]).unwrap()
+    else {
+        panic!("queued task fixture was missing");
+    };
+    let values = decode_scalars(&bytes).unwrap();
+    let [Scalar::Text(state), Scalar::Integer(attempt)] = values.as_slice() else {
+        panic!("unexpected task fixture row shape");
+    };
+    assert_eq!(state, "queued");
+    RecoveredRow {
+        key: key.clone(),
+        row_revision: NonZeroU64::new(version).unwrap(),
+        last_attempt: NonZeroU64::new((*attempt).try_into().unwrap()).unwrap(),
+        state: RecordedState::Queued,
+    }
+}
+
 #[test]
 fn enrolled_client_updates_only_its_own_disposable_scope() {
     let root = TempDir::new().unwrap();
     let deployment = root.path().join("db");
     deploy::init(&deployment).unwrap();
     deploy::upgrade(&deployment).unwrap();
-    let a = deploy::enroll(&deployment, "fixturea", Profile::Private).unwrap();
+    let a = deploy::enroll_with_policy(
+        &deployment,
+        "fixturea",
+        Profile::Private,
+        &deploy::ResourcePolicy {
+            wake_maximum: 7,
+            ..deploy::ResourcePolicy::default()
+        },
+    )
+    .unwrap();
     let b = deploy::enroll(&deployment, "fixtureb", Profile::Private).unwrap();
 
-    let (old_revision, updated_revision) =
+    let task = TaskKey {
+        tenant: TenantId::new("fixture-tenant").unwrap(),
+        client: ClientId::new("fixture-client").unwrap(),
+        task: NonZeroU64::new(8).unwrap(),
+    };
+    let (old_revision, updated_revision, queued_before_restore) =
         with_service(&deployment, &["fixturea", "fixtureb"], || {
             let a = Session::open(&a).unwrap();
             let b = Session::open(&b).unwrap();
@@ -115,7 +160,17 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
                 Outcome::Missing
             ));
 
-            (version, updated_revision)
+            a.insert(
+                [13; 16],
+                task.task.get(),
+                &[ScalarRef::Text("queued"), ScalarRef::Integer(1)],
+            )
+            .unwrap();
+            (
+                version,
+                updated_revision,
+                read_queued_fixture(&a, [14; 16], &task),
+            )
         });
     let backup = root.path().join("fixturea.bak");
     deploy::backup(&deployment, "fixturea", &backup).unwrap();
@@ -132,6 +187,8 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
     assert_ne!(fresh.read_delegation, original.read_delegation);
     assert_ne!(fresh.write_delegation, original.write_delegation);
 
+    let original_epoch = NonZeroU64::new(original.epoch).unwrap();
+    let restored_epoch = NonZeroU64::new(fresh.epoch).unwrap();
     let stale_path = root.path().join("stale-connection");
     let mut stale = original;
     stale.socket = fresh.socket;
@@ -167,5 +224,49 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             session.read([12; 16], 7, &[0, 1]).unwrap(),
             Outcome::Data { version, bytes: after } if version == updated_revision && after == bytes
         ));
+
+        let plan = plan_scope(
+            &task.tenant,
+            &task.client,
+            original_epoch,
+            restored_epoch,
+            [queued_before_restore],
+        )
+        .unwrap();
+        let current = read_queued_fixture(&session, [15; 16], &task);
+        assert!(matches!(
+            plan.guard_queued_fence(original_epoch, &current),
+            Err(QueuedFenceError::EpochChanged)
+        ));
+        let proposal = plan.guard_queued_fence(restored_epoch, &current).unwrap();
+        let (scope, epoch, revision, _) = proposal.condition();
+        assert_eq!((scope, epoch), (&task, restored_epoch));
+        let new_attempt = i64::try_from(proposal.fence().get()).unwrap();
+        let write = QueuedFenceWrite {
+            proposal,
+            request_id: [16; 16],
+        };
+        let commit_generation = session
+            .update(
+                write.request_id,
+                task.task.get(),
+                revision.get(),
+                &[ScalarRef::Text("queued"), ScalarRef::Integer(new_attempt)],
+            )
+            .unwrap();
+        assert_ne!(commit_generation, 0);
+        let observed = read_queued_fixture(&session, [17; 16], &task);
+        assert_eq!(observed.last_attempt, write.proposal.fence());
+        assert!(observed.row_revision > revision);
+        assert!(matches!(
+            plan.guard_queued_fence(restored_epoch, &observed),
+            Err(QueuedFenceError::RowChanged)
+        ));
+        // Update returns a commit generation; an exact mutation receipt
+        // carrying its row revision is still required for confirmation.
+        assert_eq!(
+            confirm_queued_fence(&write, None, restored_epoch, &observed),
+            Err(FenceConfirmationError::MissingReceipt)
+        );
     });
 }
