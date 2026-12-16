@@ -148,3 +148,11 @@ Terminal scope checks and V2 operation-grant denial both passed. The
 production selector still rejects the Mini Horizon path. The real pilot
 needs verified Terminal enrollment, live Ship authority and a qualified
 application composition before enabling that path.
+
+## Build 5P update
+
+[Build 5P](../build-log/BUILD-005P.md) gates sealed-image handoff on an
+acknowledged launch intent, then rechecks current trust and authority.
+The local test uses an in-memory audit stand-in. Qualify a real SSDB
+audit adapter with durable installation identity and separate launch
+outcome evidence before production activation.

@@ -20,7 +20,8 @@ mod linux {
         PublisherKeyId, SupportedVersions, TenantId, Version,
     };
     use mini_horizon_v2::provider_package::launch::{
-        LaunchAuthority, LaunchError, LaunchRefusal, LaunchScope, with_authorized_image,
+        LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError, LaunchRefusal, LaunchScope,
+        with_authorized_image,
     };
     use mini_horizon_v2::provider_package::supervised_health::{
         PackageContext, ProbeSupervisor, SupervisionError,
@@ -37,7 +38,7 @@ mod linux {
     use sha2::{Digest, Sha256};
     use std::fs::File;
     use std::io::{self, Read, Write};
-    use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+    use std::num::{NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize};
     use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -165,6 +166,33 @@ mod linux {
         }
     }
 
+    // In-memory stand-in used only to exercise the callback contract.
+    struct LabAudit<'a> {
+        scope: &'a LaunchScope<'a>,
+        manifest: &'a PackageManifest,
+        submitted: std::cell::Cell<u128>,
+        fail: bool,
+    }
+
+    impl LaunchAudit for LabAudit<'_> {
+        fn record_intent(
+            &self,
+            scope: &LaunchScope<'_>,
+            manifest: &PackageManifest,
+            revision: NonZeroU64,
+        ) -> Result<NonZeroU128, LaunchAuditFailure> {
+            assert_eq!(scope, self.scope);
+            assert_eq!(manifest, self.manifest);
+            if self.fail {
+                return Err(LaunchAuditFailure::Unconfirmed);
+            }
+            assert_eq!(revision, NonZeroU64::MIN);
+            let next = self.submitted.get() + 1;
+            self.submitted.set(next);
+            Ok(NonZeroU128::new(next).unwrap())
+        }
+    }
+
     fn supervised_fixture(
         listener: &UnixListener,
         socket: &Path,
@@ -191,6 +219,12 @@ mod linux {
             core: CORE,
             trust: &package,
         };
+        let mut audit = LabAudit {
+            scope: &scope,
+            manifest: &package.manifest,
+            submitted: std::cell::Cell::new(0),
+            fail: false,
+        };
         let mut authority = LabLaunchAuthority {
             scope: &scope,
             manifest: &package.manifest,
@@ -198,7 +232,7 @@ mod linux {
             stable: false,
         };
         assert!(matches!(
-            with_authorized_image(&context, &scope, None, |_, _| panic!(
+            with_authorized_image(&context, &scope, None, Some(&audit), |_, _, _| panic!(
                 "missing authority handed off"
             )),
             Err(LaunchError::Authority(LaunchRefusal::Unavailable))
@@ -209,20 +243,53 @@ mod linux {
             ..scope
         };
         assert!(matches!(
-            with_authorized_image(&context, &wrong_scope, Some(&authority), |_, _| panic!(
-                "wrong host handed off"
-            )),
+            with_authorized_image(
+                &context,
+                &wrong_scope,
+                Some(&authority),
+                Some(&audit),
+                |_, _, _| panic!("wrong host handed off")
+            ),
             Err(LaunchError::Authority(LaunchRefusal::Denied))
         ));
         assert!(matches!(
-            with_authorized_image(&context, &scope, Some(&authority), |_, _| panic!(
-                "changed approval handed off"
-            )),
+            with_authorized_image(
+                &context,
+                &scope,
+                Some(&authority),
+                Some(&audit),
+                |_, _, _| panic!("changed approval handed off")
+            ),
             Err(LaunchError::AuthorityChanged)
         ));
+        assert_eq!(audit.submitted.get(), 1);
+        assert!(matches!(
+            with_authorized_image(&context, &scope, Some(&authority), None, |_, _, _| panic!(
+                "missing audit handed off"
+            )),
+            Err(LaunchError::Audit(LaunchAuditFailure::Unavailable))
+        ));
+        audit.fail = true;
+        assert!(matches!(
+            with_authorized_image(
+                &context,
+                &scope,
+                Some(&authority),
+                Some(&audit),
+                |_, _, _| panic!("unconfirmed audit handed off")
+            ),
+            Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
+        ));
+        assert_eq!(audit.submitted.get(), 1);
+        audit.fail = false;
         authority.stable = true;
-        let (mut child, pid) =
-            with_authorized_image(&context, &scope, Some(&authority), |image, revision| {
+        let (mut child, pid) = with_authorized_image(
+            &context,
+            &scope,
+            Some(&authority),
+            Some(&audit),
+            |image, revision, intent| {
+                assert_eq!(intent.get(), 2);
                 assert_eq!(revision, NonZeroU64::MIN);
                 let verified = quarantine.reverify(&stage, CORE, &package).unwrap();
                 assert_eq!(image.metadata().unwrap().permissions().mode() & 0o111, 0);
@@ -253,8 +320,9 @@ mod linux {
                 assert_eq!(original, verified.artifact());
 
                 isolated_fixture(socket, image, Path::new(&args[1]))
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
         let context = PackageContext {
             quarantine: &quarantine,
@@ -301,7 +369,8 @@ mod linux {
                 &context,
                 &replacement_scope,
                 Some(&authority),
-                |_, _| panic!("restaged image handed off")
+                Some(&audit),
+                |_, _, _| panic!("restaged image handed off")
             ),
             Err(LaunchError::Authority(LaunchRefusal::Denied))
         ));

@@ -5,7 +5,7 @@ use super::{PackageManifest, StageId, StagingError};
 use crate::contracts::{NativeHostId, TenantId};
 use std::fs::File;
 use std::io;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroU128};
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct LaunchScope<'a> {
@@ -30,25 +30,46 @@ pub trait LaunchAuthority {
     ) -> Result<NonZeroU64, LaunchRefusal>;
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchAuditFailure {
+    Unavailable,
+    Unconfirmed,
+}
+
+/// Commit a launch intent and return its durable identity. The record
+/// describes the observed authorization revision, before a possible spawn.
+/// A sink must report unconfirmed writes without granting a handoff.
+pub trait LaunchAudit {
+    fn record_intent(
+        &self,
+        scope: &LaunchScope<'_>,
+        manifest: &PackageManifest,
+        authority_revision: NonZeroU64,
+    ) -> Result<NonZeroU128, LaunchAuditFailure>;
+}
+
 #[derive(Debug)]
 pub enum LaunchError {
     Stage(StagingError),
     Authority(LaunchRefusal),
     AuthorityChanged,
+    Audit(LaunchAuditFailure),
     Custody(io::Error),
 }
 
-/// Verify current stage custody, check authority on both sides of sealing,
-/// and pass the image directly to the trusted local backend. The backend
+/// Verify current stage custody and authority, commit a launch intent, and
+/// recheck before passing the image to the trusted local backend. The backend
 /// must enforce the host and isolation policy and initiate any launch
 /// synchronously. This function has no default backend or authority.
 pub fn with_authorized_image<T>(
     package: &PackageContext<'_>,
     scope: &LaunchScope<'_>,
     authority: Option<&dyn LaunchAuthority>,
-    use_image: impl FnOnce(File, NonZeroU64) -> T,
+    audit: Option<&dyn LaunchAudit>,
+    use_image: impl FnOnce(File, NonZeroU64, NonZeroU128) -> T,
 ) -> Result<T, LaunchError> {
     let authority = authority.ok_or(LaunchError::Authority(LaunchRefusal::Unavailable))?;
+    let audit = audit.ok_or(LaunchError::Audit(LaunchAuditFailure::Unavailable))?;
     let verified = package
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
@@ -57,6 +78,9 @@ pub fn with_authorized_image<T>(
         .launch_revision(scope, verified.manifest())
         .map_err(LaunchError::Authority)?;
     let image = verified.seal_artifact().map_err(LaunchError::Custody)?;
+    let intent = audit
+        .record_intent(scope, verified.manifest(), revision)
+        .map_err(LaunchError::Audit)?;
     let verified = package
         .quarantine
         .reverify(scope.installation, package.core, package.trust)
@@ -67,5 +91,5 @@ pub fn with_authorized_image<T>(
     if revision != current {
         return Err(LaunchError::AuthorityChanged);
     }
-    Ok(use_image(image, current))
+    Ok(use_image(image, current, intent))
 }
