@@ -12,3 +12,5 @@ Rust 1.85.0 `sh ci/check.sh`: formatting, Clippy, 34 tests (zero failed or
 ignored), and release passed. The new test covers a successful exact guard,
 missing closure, a changed revision, an already terminal row and a newer
 attempt. No real SSDB engine or isolation/launch qualification was performed.
+
+Published: `c2ce3ecb621d93f4369fbf8e0c86c7bcc96a6d87`.
