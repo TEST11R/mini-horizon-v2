@@ -220,3 +220,104 @@ fn canonical_detached_manifest_is_the_only_accepted_encoding() {
         Err(PackageError::InvalidManifest)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn health_custody_requires_current_stage_generation_and_trust() {
+    use mini_horizon_v2::provider_package::supervised_health::{
+        PackageContext, ProbeSupervisor, SupervisionError,
+    };
+    use mini_horizon_v2::provider_package::{Quarantine, StagingError};
+    use mini_horizon_v2::provider_wire::{
+        HEADER_BYTES, Header, Kind, encode,
+        unix::{Health, linux_peer::ExpectedPeer},
+    };
+    use rustix::process::{getegid, geteuid};
+    use std::io::{Read, Write};
+    use std::num::NonZeroUsize;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let (Some(uid), Some(gid)) = (
+        NonZeroU32::new(geteuid().as_raw()),
+        NonZeroU32::new(getegid().as_raw()),
+    ) else {
+        return;
+    };
+    let expected = ExpectedPeer {
+        pid: NonZeroU32::new(std::process::id()).unwrap(),
+        uid,
+        gid,
+    };
+    let (key, mut trust, manifest) = fixture();
+    let signature = key.sign(&manifest.signing_bytes().unwrap()).to_bytes();
+    let mut quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let stage = quarantine
+        .stage(verify(manifest.clone(), &signature, ARTIFACT, v(0), &trust).unwrap())
+        .unwrap();
+    let mut supervisor = ProbeSupervisor::default();
+    let context = PackageContext {
+        quarantine: &quarantine,
+        core: v(0),
+        trust: &trust,
+    };
+
+    let stale = supervisor.prepare(&context, &stage, expected).unwrap();
+    let fresh = supervisor.prepare(&context, &stage, expected).unwrap();
+    let (local, _unused) = UnixStream::pair().unwrap();
+    assert!(matches!(
+        supervisor.attach(&context, stale, local),
+        Err(SupervisionError::Stale)
+    ));
+
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    let mut channel = supervisor.attach(&context, fresh, local).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let fixture = std::thread::spawn(move || {
+        let mut header = [0; HEADER_BYTES];
+        peer.read_exact(&mut header).unwrap();
+        let packet = Header::parse(&header).unwrap();
+        peer.write_all(&encode(Kind::HealthReply, packet.request_id, &[1]).unwrap())
+            .unwrap();
+    });
+    assert_eq!(
+        supervisor.probe(&context, &mut channel, Duration::from_secs(2)),
+        Ok(Health::Healthy)
+    );
+    fixture.join().unwrap();
+    trust.revoked = true;
+    let revoked = PackageContext {
+        quarantine: &quarantine,
+        core: v(0),
+        trust: &trust,
+    };
+    assert_eq!(
+        supervisor.probe(&revoked, &mut channel, Duration::from_secs(2)),
+        Err(SupervisionError::Stage(StagingError::Verification(
+            PackageError::UntrustedPublisher
+        ))),
+    );
+
+    trust.revoked = false;
+    let context = PackageContext {
+        quarantine: &quarantine,
+        core: v(0),
+        trust: &trust,
+    };
+    let ticket = supervisor.prepare(&context, &stage, expected).unwrap();
+    quarantine.remove(&stage).unwrap();
+    let restaged = quarantine
+        .stage(verify(manifest, &signature, ARTIFACT, v(0), &trust).unwrap())
+        .unwrap();
+    assert_eq!(restaged, stage);
+    let new_context = PackageContext {
+        quarantine: &quarantine,
+        core: v(0),
+        trust: &trust,
+    };
+    let (local, _unused) = UnixStream::pair().unwrap();
+    assert!(matches!(
+        supervisor.attach(&new_context, ticket, local),
+        Err(SupervisionError::Stale)
+    ));
+}

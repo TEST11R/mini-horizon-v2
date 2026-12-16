@@ -43,7 +43,7 @@ Mini Horizon maintains an application-client catalogue for apps such as Terminal
 
 ## Repository status
 
-See [Build 5A evidence](docs/build-log/BUILD-005A.md) and [the foundation ADR](docs/adr/0001-foundation.md). Authorization is an embedding interface; no canonical Auth/AMF adapter or provider process launcher is included.
+See [Build 5H evidence and remaining isolation checks](docs/build-log/BUILD-005H.md) and [the foundation ADR](docs/adr/0001-foundation.md). Authorization is an embedding interface; no canonical Auth/AMF adapter or provider process launcher is included.
 
 With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and then `sh ci/check.sh` for the offline checks.
 

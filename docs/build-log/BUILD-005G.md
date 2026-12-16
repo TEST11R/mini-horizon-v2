@@ -14,3 +14,5 @@ locked offline tests (29 passed, zero failed/ignored), and release. The new
 test checks every truncated prefix, duplicate/unsorted operations, oversized
 and extended inputs, and the actual signature of a round-tripped manifest.
 Independent confinement and separate child tests remain blocked on this host.
+
+Published: `db38aae830eb3a716d75f536d3a5b5e1500898ad`.

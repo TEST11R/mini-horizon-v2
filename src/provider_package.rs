@@ -9,6 +9,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 
 const FORMAT: u16 = 1;
 const DOMAIN: &[u8] = b"mini-horizon/isolated-provider-package\0";
@@ -256,6 +258,8 @@ pub enum StagingError {
 }
 
 struct Staged {
+    #[cfg(target_os = "linux")]
+    identity: Arc<()>,
     manifest: PackageManifest,
     artifact: Box<[u8]>,
     signature: [u8; 64],
@@ -305,6 +309,8 @@ impl Quarantine {
         self.packages.insert(
             id.clone(),
             Staged {
+                #[cfg(target_os = "linux")]
+                identity: Arc::new(()),
                 manifest: verified.manifest,
                 artifact: Box::from(verified.artifact),
                 signature: verified.signature,
@@ -337,3 +343,7 @@ impl Quarantine {
         Ok(())
     }
 }
+
+/// Health observation for quarantine candidates, with no activation path.
+#[cfg(target_os = "linux")]
+pub mod supervised_health;
