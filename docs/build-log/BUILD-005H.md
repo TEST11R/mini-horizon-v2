@@ -25,3 +25,5 @@ On an already authorized suitable Linux lab host, run the unchanged
 launcher. Both are necessary but not sufficient: still verify process limits,
 publisher/operation approval, upgrade/rollback and removal with a real sample.
 Do not replace either failed probe with a weaker isolation setting.
+
+Published: `630940bdfb4562c89334dd2d5666caf9c5186829`.

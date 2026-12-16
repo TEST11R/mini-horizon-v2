@@ -25,5 +25,6 @@ pub mod contracts;
 pub mod native_host;
 pub mod provider_package;
 pub mod provider_wire;
+pub mod recovery;
 pub mod registry;
 pub mod tasks;
