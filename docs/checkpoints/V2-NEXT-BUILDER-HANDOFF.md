@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal workload polling lab passed
+
+[Terminal workload lab](../build-log/BUILD-008-PROGRESS.md) passed all
+three selected contract tests on srv22075 with Rust 1.89.0, fully
+offline and with Git stubbed to fail. The real Terminal v1 Workloads
+start/cancel trait is linked from the exact verified export; the poll
+is lab-only because the trait has no progress method. Do not repin the
+export for this lab: the Rust contract already matches the newer
+Terminal integration head, whose manifests are different.
+
+Continue from the verified VPS source
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-terminal-progress`.
+Next product gate: authentic Terminal app enrollment plus current
+exact Ship authorization through the product path, independently of
+strict provider isolation and protected SSDB witness custody. Keep
+Terminal first, then the roadmap's R2D2 and SellxBuy. No live selector
+or successor app work was activated by this lab.
+
 ## Latest: native progress polling verified on srv22075
 
 [Native progress build](../build-log/BUILD-004-PROGRESS.md) passed 58

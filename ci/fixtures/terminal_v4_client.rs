@@ -214,3 +214,138 @@ fn terminal_contract_requires_current_resource_grant() {
         Err(RuntimeUnavailable::MiniHorizonUnqualified)
     ));
 }
+
+// The real pinned Workloads trait covers start/cancel, not progress. The
+// lab adapter exercises the additional V2 poll locally and never selects
+// the production Mini Horizon provider.
+struct LabWorkloadRequest {
+    device: DeviceScope,
+}
+
+struct LabWorkloadHandle {
+    device: DeviceScope,
+    ticket: Ticket,
+}
+
+struct LabWorkloads<'run, 'trust, 'app> {
+    client: std::cell::RefCell<LocalClient<'run, 'trust, 'app>>,
+    device: DeviceScope,
+    requirement: &'app Requirement,
+}
+
+impl LabWorkloads<'_, '_, '_> {
+    fn check_device(&self, device: DeviceScope) -> Result<(), TaskError> {
+        if device != self.device {
+            return Err(TaskError::Binding(BindingError::Denied));
+        }
+        Ok(())
+    }
+
+    fn progress(
+        &self,
+        handle: &LabWorkloadHandle,
+        after_revision: u64,
+    ) -> Result<mini_horizon_v2::tasks::TaskProgress, TaskError> {
+        self.check_device(handle.device)?;
+        self.client
+            .borrow_mut()
+            .progress_since(&handle.ticket, after_revision)
+    }
+}
+
+impl v1::Workloads for LabWorkloads<'_, '_, '_> {
+    type AuthorizedWorkload = LabWorkloadRequest;
+    type Handle = LabWorkloadHandle;
+    type Error = TaskError;
+
+    fn start(&self, authorization: &LabWorkloadRequest) -> Result<LabWorkloadHandle, TaskError> {
+        self.check_device(authorization.device)?;
+        let mut client = self.client.borrow_mut();
+        let binding = client
+            .bind(BindRequest {
+                capability: &self.requirement.capability,
+                operation: self.requirement.operations.first().unwrap(),
+            })
+            .map_err(TaskError::Binding)?;
+        let ticket = client.submit(
+            binding,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 4, right: 5 },
+            Instant::now() + Duration::from_secs(30),
+        )?;
+        Ok(LabWorkloadHandle {
+            device: authorization.device,
+            ticket,
+        })
+    }
+
+    fn cancel(&self, handle: &LabWorkloadHandle) -> Result<(), TaskError> {
+        self.check_device(handle.device)?;
+        self.client.borrow_mut().cancel(&handle.ticket)
+    }
+}
+
+#[test]
+fn terminal_contract_native_workload_progress_obeys_grant_revocation() {
+    use arcum_infra::v1::Workloads;
+
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, manifest, _) = setup(&authority);
+    let device = DeviceScope {
+        ship: NonZeroU128::MIN,
+        resource: NonZeroU128::MIN,
+        device: NonZeroU128::MIN,
+        generation: NonZeroU64::MIN,
+    };
+    let handle = {
+        let adapter = LabWorkloads {
+            client: std::cell::RefCell::new(runtime.client(&manifest, b"app-one").unwrap()),
+            device,
+            requirement: &manifest.requirements[0],
+        };
+        let wrong_ship = DeviceScope {
+            ship: NonZeroU128::new(2).unwrap(),
+            ..device
+        };
+        assert!(matches!(
+            adapter.start(&LabWorkloadRequest { device: wrong_ship }),
+            Err(TaskError::Binding(BindingError::Denied))
+        ));
+        let handle = adapter.start(&LabWorkloadRequest { device }).unwrap();
+        assert_eq!(
+            adapter.progress(&handle, 0).unwrap().events,
+            vec![TaskEvent::Queued]
+        );
+        handle
+    };
+
+    let Start::Started(attempt) = runtime
+        .start_native(&manifest, b"app-one", &handle.ticket)
+        .unwrap()
+    else {
+        panic!("inert native test workload did not start");
+    };
+    let adapter = LabWorkloads {
+        client: std::cell::RefCell::new(runtime.client(&manifest, b"app-one").unwrap()),
+        device,
+        requirement: &manifest.requirements[0],
+    };
+    let new = adapter.progress(&handle, 1).unwrap();
+    assert_eq!(new.revision, 2);
+    assert_eq!(new.events, vec![TaskEvent::Started]);
+
+    authority.enabled.set(false);
+    assert_eq!(
+        adapter.progress(&handle, new.revision),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(
+        adapter.cancel(&handle),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert!(matches!(
+        Compatibility::select(RuntimePath::MiniHorizon, v1::VERSION, adapter),
+        Err(RuntimeUnavailable::MiniHorizonUnqualified)
+    ));
+    assert_eq!(runtime.abandon_native(&attempt), Ok(()));
+}
