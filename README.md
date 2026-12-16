@@ -14,10 +14,15 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 4. [Application bootstrap](docs/APPLICATION-BOOTSTRAP.md) — manifests, resolution, provisioning and readiness.
 5. [Execution model](docs/EXECUTION-MODEL.md) — asynchronous tasks, events, workers, quotas and recovery.
 6. [Security model](docs/SECURITY-MODEL.md) — authority, tenancy, isolation and fail-closed behavior.
-7. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
+7. [Workforce integration](docs/WORKFORCE-INTEGRATION.md) — local/system workers, Arcum Horizon leased workers, assignments and two distinct lease layers.
+8. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
 8. [Roadmap](ROADMAP.md) — staged design and qualification gates.
 
 ## Design principles
+
+- **Horizon-owned remote workforce:** Arcum Horizon assigns remote workers to zones under explicit workforce leases; Mini Horizon reconciles and schedules them locally.
+- **Local workers stay local:** local/system workers use zone capacity and have lease-out/export disabled by default. They do not require a Horizon workforce lease, but still require local authorization.
+- **Two lease layers:** a Horizon workforce lease grants zone availability; a Mini Horizon execution lease reserves a worker for one task attempt. They are never interchangeable.
 
 - **Capabilities, not application-owned infrastructure:** applications consume shared runtime abilities.
 - **One provider, many isolated consumers:** sharing implementation never shares tenant authority or private application state.
@@ -28,6 +33,10 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 - **Secure extension boundary:** native providers are trusted runtime code; external or third-party providers require process isolation and explicit contracts.
 - **Reuse before rewrite:** original components are mapped individually; no blind crate copying or premature framework rewrite.
 - **No false readiness:** unqualified ANP, ZERO, SSDB, AMF, Auth and remote execution remain unavailable.
+
+## Worker workforce boundary
+
+Mini Horizon maintains an execution-facing catalogue containing local/system worker instances and remote workers assigned by Arcum Horizon. It does not own the global remote workforce catalogue or issue remote workforce leases. See [Workforce Integration](docs/WORKFORCE-INTEGRATION.md). This is a proposed contract, not an implemented integration.
 
 ## Repository status
 
