@@ -16,7 +16,7 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 6. [Security model](docs/SECURITY-MODEL.md) — authority, tenancy, isolation and fail-closed behavior.
 7. [Workforce integration](docs/WORKFORCE-INTEGRATION.md) — local/system workers, Arcum Horizon leased workers, assignments and two distinct lease layers.
 8. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
-8. [Roadmap](ROADMAP.md) — staged design and qualification gates.
+9. [Roadmap](ROADMAP.md) — staged design and qualification gates.
 
 ## Design principles
 
