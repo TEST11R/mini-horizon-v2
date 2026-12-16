@@ -5,6 +5,26 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: atomic resource policy installation
+
+The trusted embedding can apply one bounded policy group all at
+once. Empty, duplicate and oversized input, or insufficient rule
+capacity, changes nothing. Successful policies remain monotonic;
+a repeated group does not consume additional capacity, and its
+rules affect only the named tenant. This does not grant any app
+access, mint operation handles or activate a provider.
+
+Use the verified source staging tree
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-resource-policy`. See
+[build evidence](../build-log/BUILD-003-RESOURCE-POLICY.md).
+For the actual Terminal pilot, bind authentic Arcum Auth caller
+and publisher evidence to the exact Terminal app identity, then
+follow the existing native Bridge `authorize_file` path:
+`workspace_with_member`, current exact grant-bearing tool and
+device generation, followed by fresh `FileAuthorization::matches`
+checks before release. A member grant list or a synthetic verifier
+is not a substitute. Leave the live selector closed until proven.
+
 ## Latest: fresh VPS reproducibility passed
 
 Two independently rooted, locked offline builds on srv22075 of the

@@ -124,11 +124,45 @@ impl BindingManager {
         capability: &CapabilityId,
         operation: &OperationId,
     ) -> Result<(), BindingError> {
-        let entry = (tenant.clone(), capability.clone(), operation.clone());
-        if self.resource_required.len() >= 4096 && !self.resource_required.contains(&entry) {
+        self.require_resources(
+            tenant,
+            &[BindRequest {
+                capability,
+                operation,
+            }],
+        )
+    }
+
+    /// Install a complete tenant policy group or leave the existing policy
+    /// unchanged. The trusted embedding must not expose app access until
+    /// all configured operations have been accepted.
+    pub fn require_resources(
+        &mut self,
+        tenant: &TenantId,
+        requests: &[BindRequest<'_>],
+    ) -> Result<(), BindingError> {
+        const MAX_REQUESTS: usize = 32;
+        const MAX_RESOURCE_RULES: usize = 4096;
+        if requests.is_empty() || requests.len() > MAX_REQUESTS {
             return Err(BindingError::InvalidTransition);
         }
-        self.resource_required.insert(entry);
+
+        let mut entries = BTreeSet::new();
+        for request in requests {
+            if !entries.insert((
+                tenant.clone(),
+                request.capability.clone(),
+                request.operation.clone(),
+            )) {
+                return Err(BindingError::InvalidTransition);
+            }
+        }
+
+        let additions = entries.difference(&self.resource_required).count();
+        if self.resource_required.len() + additions > MAX_RESOURCE_RULES {
+            return Err(BindingError::InvalidTransition);
+        }
+        self.resource_required.extend(entries);
         Ok(())
     }
 
@@ -555,5 +589,75 @@ impl Binding {
 
     pub(crate) fn scope(&self) -> &Scope {
         &self.scope
+    }
+}
+
+#[cfg(test)]
+mod resource_policy_tests {
+    use super::{BindRequest, BindingError, BindingManager, CapabilityId, OperationId, TenantId};
+
+    #[test]
+    fn resource_policy_groups_are_atomic_at_capacity_and_tenant_scoped() {
+        let first = TenantId::new("fixture.first").unwrap();
+        let second = TenantId::new("fixture.second").unwrap();
+        let capability = CapabilityId::new("fixture.resource").unwrap();
+        let read = OperationId::new("read").unwrap();
+        let list = OperationId::new("list").unwrap();
+        let request = |operation| BindRequest {
+            capability: &capability,
+            operation,
+        };
+        let mut manager = BindingManager::default();
+
+        assert_eq!(
+            manager.require_resources(&first, &[request(&read), request(&read)]),
+            Err(BindingError::InvalidTransition)
+        );
+        assert_eq!(
+            manager.require_resources(&first, &[]),
+            Err(BindingError::InvalidTransition)
+        );
+        let oversized_operations: Vec<_> = (0..33)
+            .map(|i| OperationId::new(&format!("unique-{i}")).unwrap())
+            .collect();
+        let oversized: Vec<_> = oversized_operations.iter().map(request).collect();
+        assert_eq!(
+            manager.require_resources(&first, &oversized),
+            Err(BindingError::InvalidTransition)
+        );
+        assert!(manager.resource_required.is_empty());
+        assert_eq!(
+            manager.require_resources(&second, &[request(&read), request(&list)]),
+            Ok(())
+        );
+        assert!(!manager.resource_is_required(&first, &capability, &read));
+        assert!(!manager.resource_is_required(&first, &capability, &list));
+
+        for i in 0..4093 {
+            manager
+                .require_resource(
+                    &second,
+                    &capability,
+                    &OperationId::new(&format!("reserved-{i}")).unwrap(),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            manager.require_resources(&first, &[request(&read), request(&list)]),
+            Err(BindingError::InvalidTransition)
+        );
+        assert!(!manager.resource_is_required(&first, &capability, &read));
+        assert!(!manager.resource_is_required(&first, &capability, &list));
+        assert!(manager.resource_is_required(&second, &capability, &read));
+
+        assert_eq!(manager.require_resource(&first, &capability, &read), Ok(()));
+        assert_eq!(manager.require_resources(&first, &[request(&read)]), Ok(()));
+        assert_eq!(
+            manager.require_resources(&first, &[request(&read), request(&list)]),
+            Err(BindingError::InvalidTransition)
+        );
+        assert!(manager.resource_is_required(&first, &capability, &read));
+        assert!(!manager.resource_is_required(&first, &capability, &list));
+        assert_eq!(manager.resource_required.len(), 4096);
     }
 }
