@@ -5,6 +5,24 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: native previews can consume one verified capture window
+
+[Build 4 capture window](../build-log/BUILD-004-CAPTURED-PREVIEW-WINDOW.md)
+passed 69 VPS core tests, formatting, strict Clippy and locked release.
+The trusted embedding can supply the already verified bytes for one
+bounded preview without first copying the whole file. Native callers
+still need a separately authorized preview and exact resource scope.
+It rejects out-of-budget and overflowing ranges, does not reslice
+at the source offset, and records a distinct captured-window mode
+with no source EOF claim. Staged on srv22075 at
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-captured-preview`.
+
+For Terminal, verify the existing signed dispatch and result under
+the current Ship, device and member authorization before handing a
+window to V2. The wire reply is not a complete file, and its mere
+byte length does not grant authority or prove source identity. Keep
+the production selector closed until the actual pilot passes.
+
 ## Latest: isolate two members sharing the same Terminal app and device
 
 [Build 8 member boundary lab](../build-log/BUILD-008-SAME-APP-MEMBER-FENCE.md)

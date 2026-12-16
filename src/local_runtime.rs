@@ -33,6 +33,19 @@ pub struct NativeSnapshotSubmission<'a> {
     pub deadline: Instant,
 }
 
+/// A bounded window already obtained by the trusted host for this exact
+/// preview. The host must independently verify the source's authorization,
+/// requested offset, length and returned bytes. No path or file handle crosses
+/// this interface, and the app-facing client cannot construct a native task.
+pub struct NativeCapturedPreviewSubmission<'a> {
+    pub resource: &'a ResourceScope,
+    pub binding: Binding,
+    pub idempotency: NonZeroU64,
+    pub read: SnapshotRead,
+    pub bytes: &'a [u8],
+    pub deadline: Instant,
+}
+
 pub struct LocalRuntime<'trust> {
     catalogues: Catalogues,
     clients: ApplicationClients,
@@ -267,6 +280,26 @@ impl<'trust> LocalRuntime<'trust> {
                 input.idempotency,
                 input.read,
                 input.snapshot,
+                input.deadline,
+            )
+        })
+    }
+
+    /// Use a verified, already captured preview window without reading or
+    /// copying an entire file. A short response is data, not an EOF assertion.
+    pub fn submit_native_captured_preview(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        input: NativeCapturedPreviewSubmission<'_>,
+    ) -> Result<Ticket, TaskError> {
+        self.with_task_access(manifest, evidence, Some(input.resource), |queue, access| {
+            queue.submit_captured_preview(
+                access,
+                input.binding,
+                input.idempotency,
+                input.read,
+                input.bytes,
                 input.deadline,
             )
         })

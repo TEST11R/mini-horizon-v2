@@ -138,7 +138,11 @@ pub struct SnapshotRead {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotReadMode {
     Exact,
+    /// Slice an already complete immutable snapshot.
     Preview,
+    /// The trusted host already captured the requested window. It did
+    /// not assert a complete snapshot or prove source EOF to this queue.
+    CapturedPreview,
 }
 
 /// Integrity metadata for this authorized local result; not a signature,
@@ -335,6 +339,37 @@ impl NativeQueue {
         self.submit_work(access, binding, idempotency, input, deadline)
     }
 
+    pub(crate) fn submit_captured_preview(
+        &mut self,
+        access: &Access<'_>,
+        binding: Binding,
+        idempotency: NonZeroU64,
+        read: SnapshotRead,
+        bytes: &[u8],
+        deadline: Instant,
+    ) -> Result<Ticket, TaskError> {
+        access.check(&binding)?;
+        let requested = read.length.get();
+        if requested > MAX_SNAPSHOT_PREVIEW
+            || bytes.len() > requested
+            || read.offset.checked_add(requested).is_none()
+        {
+            return Err(TaskError::Unsupported);
+        }
+        self.submit_work(
+            access,
+            binding,
+            idempotency,
+            TaskWork::Snapshot {
+                read,
+                mode: SnapshotReadMode::CapturedPreview,
+                end_of_snapshot: false,
+                bytes,
+            },
+            deadline,
+        )
+    }
+
     fn snapshot_input(
         read: SnapshotRead,
         snapshot: &[u8],
@@ -343,6 +378,7 @@ impl NativeQueue {
         let limit = match mode {
             SnapshotReadMode::Exact => MAX_SNAPSHOT_SLICE,
             SnapshotReadMode::Preview => MAX_SNAPSHOT_PREVIEW,
+            SnapshotReadMode::CapturedPreview => return Err(TaskError::Unsupported),
         };
         if read.length.get() > limit {
             return Err(TaskError::Unsupported);
@@ -354,6 +390,7 @@ impl NativeQueue {
         let end = match mode {
             SnapshotReadMode::Exact => requested_end,
             SnapshotReadMode::Preview => requested_end.min(snapshot.len()),
+            SnapshotReadMode::CapturedPreview => return Err(TaskError::Unsupported),
         };
         let slice = snapshot
             .get(read.offset..end)
@@ -383,7 +420,7 @@ impl NativeQueue {
                 ..
             } => ("arcum.host.snapshot", "read-slice"),
             TaskWork::Snapshot {
-                mode: SnapshotReadMode::Preview,
+                mode: SnapshotReadMode::Preview | SnapshotReadMode::CapturedPreview,
                 ..
             } => ("arcum.host.snapshot", "read-preview"),
         };

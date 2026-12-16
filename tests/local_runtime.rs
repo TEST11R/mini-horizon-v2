@@ -1145,7 +1145,9 @@ fn resource_bootstrap_is_all_or_nothing_and_freshly_revalidated() {
 fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     use mini_horizon_v2::bindings::ResourceScope;
     use mini_horizon_v2::contracts::AppResourceId;
-    use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
+    use mini_horizon_v2::local_runtime::{
+        NativeCapturedPreviewSubmission, NativeSnapshotSubmission,
+    };
     use mini_horizon_v2::tasks::{SnapshotRead, SnapshotReadMode};
 
     struct SnapshotAuthority {
@@ -1603,6 +1605,118 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             },
         ),
         Err(TaskError::Conflict)
+    ));
+
+    // The trusted capture service returned only this window from a larger
+    // resource. Its source offset is not an index into a complete copy.
+    let window = SnapshotRead {
+        offset: 4096,
+        length: NonZeroUsize::new(4).unwrap(),
+    };
+    let key = NonZeroU64::new(100).unwrap();
+    let submit_window = |runtime: &mut LocalRuntime<'_>, read, key, bytes: &[u8]| {
+        let binding = preview_binding(runtime);
+        runtime.submit_native_captured_preview(
+            &one,
+            b"app-one",
+            NativeCapturedPreviewSubmission {
+                resource: &exact,
+                binding,
+                idempotency: key,
+                read,
+                bytes,
+                deadline,
+            },
+        )
+    };
+    assert!(matches!(
+        submit_window(&mut runtime, window, key, b"extra"),
+        Err(TaskError::Unsupported)
+    ));
+    assert!(matches!(
+        submit_window(
+            &mut runtime,
+            SnapshotRead {
+                offset: usize::MAX,
+                ..window
+            },
+            key,
+            b""
+        ),
+        Err(TaskError::Unsupported)
+    ));
+    let exact_only = binding(&mut runtime);
+    assert!(matches!(
+        runtime.submit_native_captured_preview(
+            &one,
+            b"app-one",
+            NativeCapturedPreviewSubmission {
+                resource: &exact,
+                binding: exact_only,
+                idempotency: key,
+                read: window,
+                bytes: b"XYZ",
+                deadline,
+            },
+        ),
+        Err(TaskError::Unsupported)
+    ));
+    let captured = submit_window(&mut runtime, window, key, b"XYZ").unwrap();
+    let replay = submit_window(&mut runtime, window, key, b"XYZ").unwrap();
+    assert!(matches!(
+        submit_window(&mut runtime, window, key, b"XYW"),
+        Err(TaskError::Conflict)
+    ));
+    let mut complete = vec![0; window.offset];
+    complete.extend_from_slice(b"XYZ");
+    let full_binding = preview_binding(&mut runtime);
+    assert!(matches!(
+        runtime.submit_native_snapshot_preview(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: full_binding,
+                idempotency: key,
+                read: window,
+                snapshot: &complete,
+                deadline,
+            },
+        ),
+        Err(TaskError::Conflict)
+    ));
+    for (ticket, bytes) in [
+        (captured, b"XYZ".as_slice()),
+        (
+            submit_window(&mut runtime, window, NonZeroU64::new(101).unwrap(), b"").unwrap(),
+            b"".as_slice(),
+        ),
+    ] {
+        let Start::Started(attempt) = runtime
+            .start_native_for_resource(&one, b"app-one", &exact, &ticket)
+            .unwrap()
+        else {
+            panic!("an authorized bounded capture must start");
+        };
+        assert_eq!(
+            runtime.finish_native_for_resource(&one, b"app-one", &exact, &attempt),
+            Ok(TaskState::Completed)
+        );
+        let output = runtime
+            .client(&one, b"app-one")
+            .unwrap()
+            .read_snapshot_output(&exact, &ticket)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.bytes.as_ref(), bytes);
+        assert_eq!(output.receipt.offset, 4096);
+        assert_eq!(output.receipt.requested_length, 4);
+        assert_eq!(output.receipt.mode, SnapshotReadMode::CapturedPreview);
+        assert!(!output.receipt.end_of_snapshot);
+    }
+    assert!(matches!(
+        runtime.start_native_for_resource(&one, b"app-one", &exact, &replay),
+        Ok(Start::Unchanged(TaskState::Completed))
     ));
 
     // A fenced app's retained bytes must no longer consume another
