@@ -5,6 +5,17 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed witness recovery detects an intervening SSDB commit
+
+[Build 6 generation fence](../build-log/BUILD-006-SIGNED-WITNESS-GENERATION-FENCE.md)
+passed all three selected checks on disposable Cloud. A successful
+preflight does not reserve storage. A different write advances the
+native generation and the exact old proposal fails, even though its
+task row did not change. Re-read the signed witness and current task
+before a new generation-bound write; the exact receipt replays only
+under the original generation precondition. No change to the live
+wire, product enrollment or provider settings.
+
 ## Latest: signed ordered witness gates V2 recovery in the file-backed lab
 
 [Build 6 V2 signed witness](../build-log/BUILD-006-SIGNED-V2-WITNESS.md)

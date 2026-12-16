@@ -277,28 +277,117 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         nsoe::decode_projection(witness.value()).unwrap(),
         [Value::Bytes(&mark)]
     );
-    let verified = CommittedReceipt {
+    // A valid earlier witness does not reserve the RACK. Change a different
+    // record after preflight while keeping the guarded task version intact.
+    let first_receipt = CommittedReceipt {
         dispatch: dispatch.clone(),
         row_revision: current.row_revision,
         epoch: current.epoch,
     };
+    let first =
+        guard_terminal_update(&dispatch, &current, Some(&first_receipt), Some(&closure)).unwrap();
+    let (_, _, first_revision) = first.condition();
+    let terminal_cas = |revision: NonZeroU64| {
+        [Mutation::CompareAndSet {
+            key: task_row,
+            expected_version: Some(revision.get()),
+            value: b"terminal",
+        }]
+    };
+    let stale_request = RequestId([205; 16]);
+    assert_eq!(
+        ssdb_storage::preflight_write_at_generation(
+            &path,
+            TARGET.into(),
+            &key,
+            stale_request,
+            append_generation,
+            &terminal_cas(first_revision),
+        )
+        .unwrap(),
+        4
+    );
+    assert_eq!(
+        ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
+        3
+    );
+    assert_eq!(
+        commit_once(
+            &path,
+            TARGET,
+            &key,
+            RequestId([207; 16]),
+            &[Mutation::Put {
+                key: b"unrelated-local-write",
+                value: b"new"
+            }],
+        )
+        .unwrap(),
+        4
+    );
+    assert!(matches!(
+        ssdb_storage::commit_once_at_generation(
+            &path,
+            TARGET.into(),
+            &key,
+            stale_request,
+            append_generation,
+            &terminal_cas(first_revision),
+        ),
+        Err(ssdb_storage::Error::Conflict)
+    ));
+    let fresh = read_task(RecordedState::Dispatched, b"dispatched", &dispatch);
+    assert_eq!(fresh.row_revision, first_revision);
+    let reread = read_witness().unwrap().unwrap();
+    assert_eq!(reread.version(), append_generation);
+    assert_eq!(
+        nsoe::decode_projection(reread.value()).unwrap(),
+        [Value::Bytes(&mark)]
+    );
+    let fresh_base = ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap();
+    assert_eq!(fresh_base, 4);
+    let verified = CommittedReceipt {
+        dispatch: dispatch.clone(),
+        row_revision: fresh.row_revision,
+        epoch: fresh.epoch,
+    };
     let proposal =
-        guard_terminal_update(&dispatch, &current, Some(&verified), Some(&closure)).unwrap();
+        guard_terminal_update(&dispatch, &fresh, Some(&verified), Some(&closure)).unwrap();
     let (_, _, expected) = proposal.condition();
-    let writer_request = RequestId([205; 16]);
-    let written = commit_once(
+    let writer_request = RequestId([208; 16]);
+    let written = ssdb_storage::commit_once_at_generation(
         &path,
-        TARGET,
+        TARGET.into(),
         &key,
         writer_request,
-        &[Mutation::CompareAndSet {
-            key: task_row,
-            expected_version: Some(expected.get()),
-            value: b"terminal",
-        }],
+        fresh_base,
+        &terminal_cas(expected),
     )
     .unwrap();
-    assert_eq!(written, 4);
+    assert_eq!(written, 5);
+    assert_eq!(
+        ssdb_storage::commit_once_at_generation(
+            &path,
+            TARGET.into(),
+            &key,
+            writer_request,
+            fresh_base,
+            &terminal_cas(expected),
+        )
+        .unwrap(),
+        written
+    );
+    assert!(matches!(
+        ssdb_storage::commit_once_at_generation(
+            &path,
+            TARGET.into(),
+            &key,
+            writer_request,
+            written,
+            &terminal_cas(expected),
+        ),
+        Err(ssdb_storage::Error::RequestConflict)
+    ));
     let observed = read_task(RecordedState::Terminal, b"terminal", &dispatch);
     let write = TerminalUpdateWrite {
         proposal,
@@ -324,6 +413,6 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     assert!(matches!(read_witness(), Err(Error::Forbidden)));
     assert_eq!(
         ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
-        4
+        written
     );
 }
