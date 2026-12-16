@@ -5,6 +5,17 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: the pinned Terminal lab signs exact manifest and tenant evidence
+
+[Build 8 signed lab enrollment](../build-log/BUILD-008-SIGNED-FIXTURE-MANIFEST.md)
+passed all 18 VPS composition tests. The pinned Terminal v1
+Enrollment trait submits real Ed25519 fixture signatures that
+bind the exact V2 manifest fingerprint and tenant. The wrong
+tenant and changed requested operations are rejected even when
+the version is unchanged. An enrolled test app still lacks an
+operation grant. The test-only signer, proof encoding, and
+in-process verifier are not an Arcum Auth product integration.
+
 ## Latest: the catalogue identifies the exact accepted app manifest
 
 [Build 2 manifest fingerprint](../build-log/BUILD-002-EXACT-MANIFEST-FINGERPRINT.md)

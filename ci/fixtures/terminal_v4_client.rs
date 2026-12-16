@@ -389,9 +389,36 @@ fn terminal_contract_native_workload_progress_obeys_grant_revocation() {
     assert_eq!(runtime.abandon_native(&attempt), Ok(()));
 }
 
-// The upstream v1 trait is real; this claim and verifier remain lab
-// doubles. A production client must bring authenticated publisher,
-// exact manifest and current product enrollment from its own authority.
+// Test-only signing domain. The pinned Terminal trait is real, but a lab
+// signing key cannot establish an authenticated product enrollment or grant.
+fn signed_lab_enrollment(
+    tenant: &TenantId,
+    manifest: &Manifest,
+) -> Result<Vec<u8>, BootstrapError> {
+    let mut bytes = b"mh-v2/terminal-enrollment-fixture/v1\0".to_vec();
+    bytes.extend_from_slice(&(tenant.as_str().len() as u16).to_be_bytes());
+    bytes.extend_from_slice(tenant.as_str().as_bytes());
+    bytes.extend_from_slice(manifest.fingerprint()?.as_bytes());
+    Ok(bytes)
+}
+
+struct LabPublisherVerifier {
+    app: VerifiedApp,
+    public_key: ed25519_dalek::VerifyingKey,
+}
+
+impl AppVerifier for LabPublisherVerifier {
+    fn verify(&self, evidence: &[u8], manifest: &Manifest) -> Result<VerifiedApp, BootstrapError> {
+        let signature =
+            ed25519_dalek::Signature::from_slice(evidence).map_err(|_| BootstrapError::Denied)?;
+        let signed = signed_lab_enrollment(&self.app.tenant, manifest)?;
+        self.public_key
+            .verify_strict(&signed, &signature)
+            .map_err(|_| BootstrapError::Denied)?;
+        Ok(self.app.clone())
+    }
+}
+
 struct LabTerminalClaim<'a> {
     evidence: &'a [u8],
     manifest: &'a Manifest,
@@ -424,12 +451,33 @@ impl<'run, 'trust> v1::Enrollment for LabTerminalEnrollment<'run, 'trust> {
 #[test]
 fn terminal_contract_enrollment_receipt_is_exact_and_not_an_operation_grant() {
     use arcum_infra::v1::Enrollment;
+    use ed25519_dalek::{Signer, SigningKey};
 
     let authority = FixtureAuthority::enabled();
     authority.enabled.set(false);
-    let mut runtime =
-        LocalRuntime::new(&authority, &authority, NonZeroUsize::MIN, NonZeroUsize::MIN);
     let manifest = manifest("fixture.one");
+    let signer = SigningKey::from_bytes(&[61; 32]);
+    let verifier = LabPublisherVerifier {
+        app: VerifiedApp {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: manifest.client.id.clone(),
+            publisher: manifest.client.publisher.clone(),
+        },
+        public_key: signer.verifying_key(),
+    };
+    let signature = signer
+        .sign(&signed_lab_enrollment(&verifier.app.tenant, &manifest).unwrap())
+        .to_bytes();
+    let neighbor = TenantId::new("fixture.neighbor").unwrap();
+    let wrong_tenant = signer
+        .sign(&signed_lab_enrollment(&neighbor, &manifest).unwrap())
+        .to_bytes();
+    let mut subtle = manifest.clone();
+    subtle.requirements[0]
+        .operations
+        .insert(OperationId::new("preview").unwrap());
+    let mut runtime =
+        LocalRuntime::new(&verifier, &authority, NonZeroUsize::MIN, NonZeroUsize::MIN);
     let adapter = LabTerminalEnrollment::new(&mut runtime);
 
     assert_eq!(
@@ -439,14 +487,32 @@ fn terminal_contract_enrollment_receipt_is_exact_and_not_an_operation_grant() {
         }),
         Err(BootstrapError::Denied)
     );
+    assert_eq!(
+        adapter.enroll(&LabTerminalClaim {
+            evidence: &wrong_tenant,
+            manifest: &manifest
+        }),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        adapter.enroll(&LabTerminalClaim {
+            evidence: &signature,
+            manifest: &subtle
+        }),
+        Err(BootstrapError::Denied)
+    );
     let claim = LabTerminalClaim {
-        evidence: b"app-one",
+        evidence: &signature,
         manifest: &manifest,
     };
     let receipt = adapter.enroll(&claim).unwrap();
     assert_eq!(receipt.identity.client, manifest.client.id);
     assert_eq!(receipt.identity.publisher, manifest.client.publisher);
     assert_eq!(receipt.manifest_version, manifest.client.manifest_version);
+    assert_eq!(
+        receipt.manifest_fingerprint,
+        manifest.fingerprint().unwrap()
+    );
     assert_eq!(receipt.deployment_revision, NonZeroU64::MIN);
     assert!(matches!(
         adapter.enroll(&claim),
@@ -456,7 +522,11 @@ fn terminal_contract_enrollment_receipt_is_exact_and_not_an_operation_grant() {
         Compatibility::select(RuntimePath::MiniHorizon, v1::VERSION, adapter),
         Err(RuntimeUnavailable::MiniHorizonUnqualified)
     ));
-    let client = runtime.client(&manifest, b"app-one").unwrap();
+    assert!(matches!(
+        runtime.client(&subtle, &signature),
+        Err(BootstrapError::Denied)
+    ));
+    let client = runtime.client(&manifest, &signature).unwrap();
     let requirement = &manifest.requirements[0];
     assert!(client
         .bind(BindRequest {
