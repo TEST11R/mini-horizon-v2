@@ -1168,7 +1168,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
             if self.verifier.enabled.get()
                 && scope.tenant.as_str() == "fixture.tenant"
-                && scope.client.as_str() == "fixture.one"
+                && matches!(scope.client.as_str(), "fixture.one" | "fixture.two")
                 && matches!(scope.operation.as_str(), "read-slice" | "read-preview")
                 && scope.resource.as_ref() == Some(&self.expected)
             {
@@ -1604,4 +1604,105 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         ),
         Err(TaskError::Conflict)
     ));
+
+    // A fenced app's retained bytes must no longer consume another
+    // authorized app's byte budget. No backing path or provider is involved.
+    let active_binding = preview_binding(&mut runtime);
+    let active = runtime
+        .submit_native_snapshot_preview(
+            &one,
+            b"app-one",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: active_binding,
+                idempotency: NonZeroU64::new(4).unwrap(),
+                read: preview_window,
+                snapshot: tiny,
+                deadline,
+            },
+        )
+        .unwrap();
+    let Start::Started(active_attempt) = runtime
+        .start_native_for_resource(&one, b"app-one", &exact, &active)
+        .unwrap()
+    else {
+        panic!("fixture preview must hold the native reservation");
+    };
+    let whole = [7u8; 1024];
+    let admit_other = |runtime: &mut LocalRuntime<'_>| {
+        let approved = runtime
+            .client(&two, b"app-two")
+            .unwrap()
+            .bind_resource(
+                BindRequest {
+                    capability: &capability,
+                    operation: &operation,
+                },
+                exact.clone(),
+            )
+            .unwrap();
+        runtime.submit_native_snapshot(
+            &two,
+            b"app-two",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: approved,
+                idempotency: NonZeroU64::MIN,
+                read: SnapshotRead {
+                    offset: 0,
+                    length: NonZeroUsize::new(whole.len()).unwrap(),
+                },
+                snapshot: &whole,
+                deadline,
+            },
+        )
+    };
+    assert!(matches!(admit_other(&mut runtime), Err(TaskError::Full)));
+    assert!(
+        runtime
+            .retire_client(&one, b"app-two", NonZeroU64::MIN)
+            .is_err()
+    );
+    assert!(matches!(admit_other(&mut runtime), Err(TaskError::Full)));
+    assert_eq!(
+        runtime.native_usage().memory_reserved_bytes,
+        tiny.len() as u64
+    );
+
+    let retired = runtime
+        .retire_client(&one, b"app-one", NonZeroU64::MIN)
+        .unwrap();
+    assert_eq!(retired.native_cleanup.cancelled, 1);
+    assert_eq!(retired.native_cleanup.pending, 0);
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert!(runtime.client(&one, b"app-one").is_err());
+    assert!(
+        runtime
+            .finish_native_for_resource(&one, b"app-one", &exact, &active_attempt)
+            .is_err()
+    );
+    let other = admit_other(&mut runtime).unwrap();
+    let Start::Started(other_attempt) = runtime
+        .start_native_for_resource(&two, b"app-two", &exact, &other)
+        .unwrap()
+    else {
+        panic!("the independently authorized app must have capacity");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&two, b"app-two", &exact, &other_attempt),
+        Ok(TaskState::Completed)
+    );
+    let mut other_client = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        other_client.read_snapshot_result(&exact, &ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(
+        other_client
+            .read_snapshot_result(&exact, &other)
+            .unwrap()
+            .unwrap()
+            .as_ref(),
+        &whole
+    );
 }

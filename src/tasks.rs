@@ -163,6 +163,8 @@ pub struct NativeSnapshotResult {
 #[derive(Eq, PartialEq)]
 enum TaskWork {
     Add(CheckedAdd),
+    // A permanently fenced app revision keeps its task record, not its bytes.
+    RetiredSnapshot,
     Snapshot {
         read: SnapshotRead,
         mode: SnapshotReadMode,
@@ -174,7 +176,7 @@ enum TaskWork {
 impl TaskWork {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Add(_) => 0,
+            Self::Add(_) | Self::RetiredSnapshot => 0,
             Self::Snapshot { bytes, .. } => bytes.len(),
         }
     }
@@ -332,6 +334,7 @@ impl NativeQueue {
         let scope = binding.scope();
         let (capability, operation) = match &input {
             TaskWork::Add(_) => ("arcum.host.arithmetic", "checked-add"),
+            TaskWork::RetiredSnapshot => return Err(TaskError::Unsupported),
             TaskWork::Snapshot {
                 mode: SnapshotReadMode::Exact,
                 ..
@@ -581,12 +584,17 @@ impl NativeQueue {
             if scope.tenant == app.tenant
                 && scope.client == app.client
                 && task.binding.client_revision() == old_revision
-                && matches!(task.state, TaskState::Queued | TaskState::Running)
             {
-                if Self::cancel_active(&mut self.host, task).is_ok() {
+                if matches!(task.state, TaskState::Queued | TaskState::Running) {
+                    if Self::cancel_active(&mut self.host, task).is_err() {
+                        cleanup.pending += 1;
+                        continue;
+                    }
                     cleanup.cancelled += 1;
-                } else {
-                    cleanup.pending += 1;
+                }
+                if matches!(task.input, TaskWork::Snapshot { .. }) {
+                    task.input = TaskWork::RetiredSnapshot;
+                    task.snapshot_digest = None;
                 }
             }
         }
@@ -725,6 +733,7 @@ impl NativeQueue {
                 None => (TaskState::Failed, None),
             },
             TaskWork::Snapshot { .. } => (TaskState::Completed, None),
+            TaskWork::RetiredSnapshot => (TaskState::Failed, None),
         };
         task.finish(outcome, result);
         task.snapshot_digest = snapshot_digest;

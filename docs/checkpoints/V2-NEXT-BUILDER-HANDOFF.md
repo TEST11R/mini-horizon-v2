@@ -5,6 +5,25 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: retire an app without retaining its captured bytes
+
+[Build 4 data cleanup](../build-log/BUILD-004-RETIRED-SNAPSHOT-CLEANUP.md)
+passed all 67 core tests, strict Clippy, formatting and locked release
+on srv22075. Work from `/mnt/arcum-lab/mini-horizon-v2/dot-build-retire-snap`.
+Once the exact app revision is fenced and its native reservation
+released, the queue drops its snapshot bytes and digest, preserving
+task and idempotency records until their deadlines. An incorrect
+retirement changes nothing and the other app still needs its own
+current grant. This is neither secure erasure nor recall of bytes
+previously delivered to an authorized app.
+
+Two clean offline Rust 1.85 releases of the preceding snapshot
+preview tree, `5f883fd7e737a11f94cb9ea9cd10dd8dafd3a3e3`, produced identical libraries
+and lab example binaries. For the product pilot the unclosed gates
+remain authenticated app enrollment, current Ship authority and the
+trusted capture handoff. Keep provider isolation, SSDB service
+and remote deployment qualifications separate.
+
 ## Latest: pinned Terminal contract accepts short and empty previews
 
 [Build 8 preview fixture](../build-log/BUILD-008-SNAPSHOT-PREVIEW.md)
@@ -20,8 +39,7 @@ The adapter and capture are lab fixtures. Nothing connects to the
 real File Manager, opens a host path, or issues an authentic grant.
 The next product gate is an exact app/publisher/manifest enrollment
 and current Ship grant supplying a trusted capture; do not qualify
-production from this fixture. Latest reproducibility needs rerun
-for the preceding native snapshot changes.
+production from this fixture. The build log above records the verified offline release pair.
 
 ## Latest: native snapshot previews preserve short and empty EOF
 
