@@ -20,9 +20,11 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 
 ## Design principles
 
-- **Horizon-owned remote workforce:** Arcum Horizon assigns remote workers to zones under explicit workforce leases; Mini Horizon reconciles and schedules them locally.
-- **Local workers stay local:** local/system workers use zone capacity and have lease-out/export disabled by default. They do not require a Horizon workforce lease, but still require local authorization.
-- **Two lease layers:** a Horizon workforce lease grants zone availability; a Mini Horizon execution lease reserves a worker for one task attempt. They are never interchangeable.
+- **Applications are clients:** Terminal V4 and future products register with the current Mini Horizon instance through the application-client interface. Client registration, manifests, identities and app-scoped bindings are separate from execution workers.
+- **Capability/provider catalogue:** apps request versioned capabilities; Mini Horizon resolves those requirements to eligible built-in, installed or remote providers and returns scoped bindings. Catalogue visibility never grants permission.
+- **Native host execution first:** Mini Horizon's own host is its built-in default execution target. Its CPU, memory, storage and installed capabilities are managed locally; the host is not a worker entry and requires no Arcum Horizon workforce lease.
+- **Remote workforce is optional capacity:** Arcum Horizon may assign external worker instances to a zone under workforce leases. These are separate from the native host and are used only when app placement and authorization policies permit.
+- **Distinct reservation semantics:** native host execution uses local scheduler reservations/fencing. Remote execution uses both a Horizon workforce lease (worker availability to the zone) and a Mini Horizon task execution lease (one attempt).
 
 - **Capabilities, not application-owned infrastructure:** applications consume shared runtime abilities.
 - **One provider, many isolated consumers:** sharing implementation never shares tenant authority or private application state.
@@ -34,9 +36,9 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 - **Reuse before rewrite:** original components are mapped individually; no blind crate copying or premature framework rewrite.
 - **No false readiness:** unqualified ANP, ZERO, SSDB, AMF, Auth and remote execution remain unavailable.
 
-## Worker workforce boundary
+## Client, capability and workforce boundaries
 
-Mini Horizon maintains an execution-facing catalogue containing local/system worker instances and remote workers assigned by Arcum Horizon. It does not own the global remote workforce catalogue or issue remote workforce leases. See [Workforce Integration](docs/WORKFORCE-INTEGRATION.md). This is a proposed contract, not an implemented integration.
+Mini Horizon maintains an application-client catalogue for apps such as Terminal V4, a capability/provider catalogue for the abilities those apps may consume, and a separate remote-workforce projection for external workers assigned by Arcum Horizon. Mini Horizon's own host is the native default execution target, not an entry in the remote workforce catalogue. See [Architecture](docs/ARCHITECTURE.md), [Application Bootstrap](docs/APPLICATION-BOOTSTRAP.md), [Execution Model](docs/EXECUTION-MODEL.md) and [Workforce Integration](docs/WORKFORCE-INTEGRATION.md). These are proposed contracts, not implemented integrations.
 
 ## Repository status
 
