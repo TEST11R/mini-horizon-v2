@@ -21,3 +21,5 @@ client/negotiation tests; zero failed or ignored. Local V2 Rust 1.85.0
 (zero failed/ignored), and release build. Aligned V2's Linux rustix pin to
 1.1.6 to match the reviewed client line. This doesn't add libssdb to V2
 or claim an engine-backed restore.
+
+Published: `d94210ae8304ac21a9d39691bdad8d55f7b5d457`.

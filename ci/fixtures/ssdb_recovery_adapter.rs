@@ -1,0 +1,131 @@
+//! Compile and test the recovery boundary against the pinned upstream SDK.
+//! No session is dialed by this fixture and no credential or live data is used.
+
+use libssdb::client::{
+    encode_request, Endpoint, Error, Operation, Outcome, Profile, ScalarRef, Session,
+};
+use std::num::NonZeroU64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResultClass {
+    CommitGeneration(NonZeroU64),
+    Unknown,
+}
+
+fn classify(outcome: Result<Outcome, Error>) -> ResultClass {
+    match outcome {
+        Ok(Outcome::Committed(generation)) => NonZeroU64::new(generation)
+            .map(ResultClass::CommitGeneration)
+            .unwrap_or(ResultClass::Unknown),
+        // Keep exactly the same request identity for any later receipt
+        // reconciliation. Do not treat a protocol or I/O error as a retry grant.
+        _ => ResultClass::Unknown,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct UpdateIntent<'a> {
+    id: [u8; 16],
+    expected_epoch: NonZeroU64,
+    row: NonZeroU64,
+    expected_row_version: NonZeroU64,
+    values: &'a [ScalarRef<'a>],
+}
+
+enum Rejected {
+    WrongEpoch,
+    EmptyId,
+}
+
+impl<'a> UpdateIntent<'a> {
+    fn operation(self, endpoint: &Endpoint) -> Result<Operation<'a>, Rejected> {
+        if endpoint.epoch != self.expected_epoch.get() {
+            return Err(Rejected::WrongEpoch);
+        }
+        if self.id == [0; 16] {
+            return Err(Rejected::EmptyId);
+        }
+        Ok(Operation::Update {
+            row: self.row.get(),
+            version: self.expected_row_version.get(),
+            values: self.values,
+        })
+    }
+
+    // This wrapper is type-checked against the real client but never invoked
+    // by the fixture. An adapter still needs trusted current enrollment and
+    // separate authenticated effect/closure evidence.
+    fn submit(self, session: &Session) -> Result<ResultClass, Rejected> {
+        let operation = self.operation(session.endpoint())?;
+        Ok(classify(session.submit(self.id, &operation)))
+    }
+}
+
+fn endpoint() -> Endpoint {
+    Endpoint {
+        socket: "/tmp/ssdb-fixture-unused.sock".into(),
+        uid: 1,
+        gid: 1,
+        key: "/tmp/ssdb-fixture-unused.key".into(),
+        reception: [2; 16],
+        principal: [3; 16],
+        read_delegation: [4; 16],
+        write_delegation: [14; 16],
+        building: [5; 16],
+        floor: [9; 16],
+        flat: [6; 16],
+        epoch: 2,
+        policy_epoch: 1,
+        table: 1,
+        request_bytes: 256,
+        output_bytes: 128,
+        records: 1,
+        profile: Profile::Private,
+        tables: Vec::new(),
+    }
+}
+
+#[test]
+fn stale_restore_epoch_is_refused_before_request_encoding() {
+    let endpoint = endpoint();
+    let values = [ScalarRef::Integer(1)];
+    let mut intent = UpdateIntent {
+        id: [1; 16],
+        expected_epoch: NonZeroU64::MIN,
+        row: NonZeroU64::new(4).unwrap(),
+        expected_row_version: NonZeroU64::new(5).unwrap(),
+        values: &values,
+    };
+    assert!(matches!(
+        intent.operation(&endpoint),
+        Err(Rejected::WrongEpoch)
+    ));
+    intent.expected_epoch = NonZeroU64::new(endpoint.epoch).unwrap();
+    let first = intent.operation(&endpoint).ok().unwrap();
+    let frame = encode_request(&endpoint, intent.id, &first).unwrap();
+    assert_eq!(&frame[..6], b"NSOE\x01\x03");
+    let mut changed = intent;
+    changed.expected_row_version = NonZeroU64::new(6).unwrap();
+    let next = changed.operation(&endpoint).ok().unwrap();
+    assert_ne!(frame, encode_request(&endpoint, intent.id, &next).unwrap());
+    changed.id = [0; 16];
+    assert!(matches!(
+        changed.operation(&endpoint),
+        Err(Rejected::EmptyId)
+    ));
+}
+
+#[test]
+fn real_client_outcomes_do_not_turn_ambiguity_into_a_retry_or_row_version() {
+    let _compile_contract = UpdateIntent::submit;
+    assert_eq!(classify(Err(Error::Protocol)), ResultClass::Unknown);
+    assert_eq!(
+        classify(Err(Error::Exchange(std::io::ErrorKind::TimedOut.into()))),
+        ResultClass::Unknown
+    );
+    assert_eq!(classify(Ok(Outcome::Committed(0))), ResultClass::Unknown);
+    assert_eq!(
+        classify(Ok(Outcome::Committed(17))),
+        ResultClass::CommitGeneration(NonZeroU64::new(17).unwrap())
+    );
+}

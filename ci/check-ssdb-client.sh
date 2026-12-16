@@ -29,6 +29,7 @@ e51c91e51943a4c4b55b913d4e8338c4f979256c src/lib.rs
 c38758ec63fb689ef89e03ef0229cd728c00107e tests/upgrade.rs
 FILES
 cp -- "$here/fixtures/libssdb-8cf908c.Cargo.lock" "$lab/Cargo.lock"
+cp -- "$here/fixtures/ssdb_recovery_adapter.rs" "$lab/tests/v2_recovery_adapter.rs"
 if [ "${2:-}" = "--fetch" ]; then
     cargo +1.89.0 fetch --locked --manifest-path "$lab/Cargo.toml"
 fi
