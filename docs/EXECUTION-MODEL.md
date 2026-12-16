@@ -64,20 +64,17 @@ Caller-supplied tenant/app fields are not trusted. They are compared against aut
 
 Quotas are hierarchical: global runtime -> node -> tenant -> app -> capability binding -> task. Track CPU, memory, concurrency, network, storage, rate, queue depth, payload bytes and execution time. Reservations must be released on failure, cancellation, timeout and provider death. Prevent one tenant from starving shared providers.
 
-## 7. Worker and provider placement
+## 7. Native host first, remote workforce as extension
 
-Workers advertise supported capability contracts, provider version, health, locality, resource capacity and qualification evidence. Scheduler selection filters by authorization and policy first, then compatibility, locality and capacity. A worker registration or placement suggestion never authorizes an operation.
+The scheduler's default execution target is Mini Horizon's own host through its built-in Host Execution Provider. This is not a worker instance and is not placed in a worker catalogue. The provider exposes the host's actual resource capacity and native capabilities to the scheduler. It executes a task directly when the app's binding and grant, requested capability/operation, provider qualification, host health, resource budget, quota, effect rules and destination authorization all pass. Mini Horizon uses local reservations and attempt fencing for native execution; no Arcum Horizon workforce lease is involved.
 
-## 8. Worker sources, workforce leases and task leases
+## 8. Optional remote worker scheduling
 
-The scheduler consumes one candidate interface but must preserve source ownership:
+Remote workers are additional execution capacity, not the default execution target. They are considered only when the app's placement policy permits remote placement and the native host cannot satisfy the request or the policy explicitly prefers remote execution. A remote candidate is eligible only when Arcum Horizon has assigned that exact worker instance to this tenant and zone and its workforce lease is authenticated, fresh, unexpired and unrevoked.
 
-- Local/system workers are owned by the zone and use local system capacity. Lease-out/export is disabled by default. They can be scheduled without a Horizon workforce lease, subject to local identity, health, capability, grant and quota checks.
-- Remote workers are eligible only when Arcum Horizon has assigned the exact worker instance to this tenant and zone and the current workforce lease is authenticated, unexpired, unrevoked and fresh.
+For a remote attempt, the Horizon workforce lease makes the worker available to the zone; the separate Mini Horizon task execution lease reserves it for one attempt. The task lease has its own ID, fencing generation and deadline and cannot outlive the workforce lease's usable validity. Expiry/revocation blocks new dispatch even if a socket remains connected. Stale worker completions cannot overwrite a newer attempt.
 
-Keep the two reservation layers separate. The Horizon workforce lease makes a remote worker available to a zone; the Mini Horizon execution lease reserves it for one task attempt. The execution lease carries a separate ID and fencing generation and cannot exceed the workforce lease's usable validity. Expiry/revocation blocks new dispatch even if a socket is connected. A stale worker cannot complete or commit over a newer attempt.
-
-Placement policy may be local-only, remote-only, local-preferred, remote-preferred or policy-driven. No automatic local/remote fallback is allowed unless the task's grant, data-residency, effect, cost and application policy explicitly permits both. Horizon outage never extends a remote lease; fresh reconciliation is required after reconnect. See [Workforce Integration](WORKFORCE-INTEGRATION.md).
+Placement modes include `host_only`, `remote_only`, `host_preferred`, `remote_preferred` and `policy_driven`. Remote fallback is never automatic where grant, app policy, data-residency, effect, cost or destination rules prohibit it. A Horizon outage never extends a remote lease; fresh reconciliation is required after reconnect.
 
 ## 9. Persistence and recovery
 
