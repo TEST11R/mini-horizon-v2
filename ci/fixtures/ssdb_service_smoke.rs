@@ -912,3 +912,134 @@ fn ssdb_commit_generation_is_not_terminal_custody_confirmation() {
         );
     });
 }
+
+#[test]
+fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
+    use mini_horizon_v2::recovery::{
+        DispatchIdentity, IndependentClosure, QueuedFenceError, ReceiptDecision, RecoveryAction,
+        reconcile_dispatch,
+    };
+
+    let root = TempDir::new().unwrap();
+    let deployment = root.path().join("db");
+    deploy::init(&deployment).unwrap();
+    deploy::upgrade(&deployment).unwrap();
+    let original = deploy::enroll(&deployment, "restorebase", Profile::Private).unwrap();
+    let old_epoch = NonZeroU64::new(Endpoint::read(&original).unwrap().epoch).unwrap();
+    let exact = DispatchIdentity {
+        scope: TaskKey {
+            tenant: TenantId::new("fixture-tenant").unwrap(),
+            client: ClientId::new("fixture-client").unwrap(),
+            task: NonZeroU64::new(8).unwrap(),
+        },
+        attempt: NonZeroU64::new(4).unwrap(),
+        dispatch_digest: [29; 32],
+    };
+    let row = exact.scope.task.get();
+    let attempt = i64::try_from(exact.attempt.get()).unwrap();
+    let dispatch_tag = format!("dispatched/{:02x?}", exact.dispatch_digest);
+    let finished_tag = format!("terminal/{:02x?}", exact.dispatch_digest);
+    let marker_row = 9;
+    let before = with_service(&deployment, &["restorebase"], || {
+        let s = Session::open(&original).unwrap();
+        s.insert(
+            [41; 16],
+            row,
+            &[ScalarRef::Text(&dispatch_tag), ScalarRef::Integer(attempt)],
+        )
+        .unwrap();
+        let Outcome::Data { bytes, version } = s.read([42; 16], row, &[0, 1]).unwrap() else {
+            panic!("original dispatch row missing");
+        };
+        assert_eq!(
+            decode_scalars(&bytes).unwrap(),
+            vec![Scalar::Text(dispatch_tag.clone()), Scalar::Integer(attempt)]
+        );
+        RecoveredRow {
+            key: exact.scope.clone(),
+            row_revision: NonZeroU64::new(version).unwrap(),
+            last_attempt: exact.attempt,
+            state: RecordedState::Dispatched,
+        }
+    });
+
+    let backup = root.path().join("before-completion.bak");
+    deploy::backup(&deployment, "restorebase", &backup).unwrap();
+    with_service(&deployment, &["restorebase"], || {
+        let s = Session::open(&original).unwrap();
+        s.commit(
+            [43; 16],
+            &[
+                Change::Update {
+                    row,
+                    version: before.row_revision.get(),
+                    values: &[ScalarRef::Text(&finished_tag), ScalarRef::Integer(attempt)],
+                },
+                Change::Insert {
+                    row: marker_row,
+                    // A disposable marker, not a native authenticated receipt.
+                    values: &[ScalarRef::Text("after-backup"), ScalarRef::Integer(attempt)],
+                },
+            ],
+        )
+        .unwrap();
+        let Outcome::Data { version, bytes } = s.read([44; 16], row, &[0, 1]).unwrap() else {
+            panic!("post-backup terminal row missing");
+        };
+        assert!(version > before.row_revision.get());
+        assert_eq!(
+            decode_scalars(&bytes).unwrap(),
+            vec![Scalar::Text(finished_tag), Scalar::Integer(attempt)]
+        );
+        assert!(matches!(
+            s.read([45; 16], marker_row, &[0]).unwrap(),
+            Outcome::Data { .. }
+        ));
+    });
+
+    deploy::restore(&deployment, "restorebase", &backup, "restorecopy").unwrap();
+    let mapped = deploy::reconnect(&deployment, "restorecopy", "restoremapped").unwrap();
+    let new_epoch = NonZeroU64::new(Endpoint::read(&mapped).unwrap().epoch).unwrap();
+    assert!(new_epoch > old_epoch);
+    with_service(&deployment, &["restoremapped"], || {
+        let s = Session::open(&mapped).unwrap();
+        assert!(matches!(
+            s.read([46; 16], marker_row, &[0]).unwrap(),
+            Outcome::Missing
+        ));
+        let Outcome::Data { version, bytes } = s.read([47; 16], row, &[0, 1]).unwrap() else {
+            panic!("restored dispatch row missing");
+        };
+        assert_eq!(version, before.row_revision.get());
+        assert_eq!(
+            decode_scalars(&bytes).unwrap(),
+            vec![Scalar::Text(dispatch_tag), Scalar::Integer(attempt)]
+        );
+        let plan = plan_scope(
+            &exact.scope.tenant,
+            &exact.scope.client,
+            old_epoch,
+            new_epoch,
+            [before.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            plan.rows()[&exact.scope].action,
+            RecoveryAction::ReconcileUnknownOutcome
+        );
+        assert_eq!(
+            plan.guard_queued_fence(new_epoch, &before),
+            Err(QueuedFenceError::UnsafeState)
+        );
+
+        // A separately known closure is an inert fixture input. Neither
+        // it nor the historical image establishes a committed current receipt.
+        let closure = IndependentClosure {
+            dispatch: exact.clone(),
+        };
+        assert_eq!(
+            reconcile_dispatch(&exact, new_epoch, None, Some(&closure)),
+            Ok(ReceiptDecision::AwaitCommittedReceipt)
+        );
+    });
+}

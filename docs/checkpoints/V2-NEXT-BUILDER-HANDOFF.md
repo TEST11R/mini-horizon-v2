@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: compiled a restore-before-completion drill
+
+[Build 6 restore fixture](../build-log/BUILD-006-SSDB-RESTORE-UNKNOWN.md)
+backs up a disposable dispatched task, then completes it outside the
+checkpoint. The opt-in service case verifies restored history has a
+new enrolled epoch, the original dispatched row and no post-backup
+marker. Neither the missing marker nor a fixture closure may authorize
+a replay. The marker is not a native protected receipt.
+
+Use `/mnt/arcum-lab/mini-horizon-v2/dot-build-ssdb-restore-unknown`.
+Exact source compiled offline on the cloud fallback against the pinned
+SSDB build and both upstream parity tests passed. The new service case
+was listed, not run. Next run under short TMPDIR only on an authorized
+socket-capable disposable host with the exact source. Still not a
+live backup drill, guaranteed custody, provider isolation, or Terminal
+app enrollment.
+
 ## Latest: preflight live SSDB socket path length
 
 The Linux live-service harness now rejects an overlong Unix socket
