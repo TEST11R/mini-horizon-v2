@@ -1,5 +1,6 @@
 //! Opt-in canonical client/service probe. Builds against the pinned upstream
 //! workspace and uses isolated temporary state, never a production service.
+use libssdb::client::Change;
 use libssdb::client::{
     Endpoint, Error, Outcome, Profile, Scalar, ScalarRef, Session, decode_scalars,
 };
@@ -22,8 +23,8 @@ use mini_horizon_v2::provider_package::{
 };
 use mini_horizon_v2::provider_wire::unix::{Health, linux_peer::ExpectedPeer};
 use mini_horizon_v2::recovery::{
-    FenceConfirmationError, QueuedFenceError, QueuedFenceWrite, RecordedState, RecoveredRow,
-    TaskKey, confirm_queued_fence, plan_scope,
+    FenceConfirmationError, QueuedFenceError, QueuedFenceReceipt, QueuedFenceWrite, RecordedState,
+    RecoveredRow, TaskKey, confirm_queued_fence, plan_scope,
 };
 use sha2::{Digest, Sha256};
 use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
@@ -208,7 +209,7 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
     stale.write(&stale_path).unwrap();
 
     let apps = ["fixturerestored", "fixtureb"];
-    let (write, first_observation) = with_service(&deployment, &apps, || {
+    let (write, first_observation, receipt) = with_service(&deployment, &apps, || {
         let stale = Session::open(&stale_path).unwrap();
         let refusal = stale.read([8; 16], 7, &[0, 1]);
         assert!(matches!(refusal, Err(Error::Rejected)), "{refusal:?}");
@@ -260,15 +261,48 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             proposal,
             request_id: [16; 16],
         };
+        let witness_row = 9;
+        let witness = format!(
+            "fence:{}/{}/{}/{}/{}/{:02x?}",
+            task.tenant.as_str(),
+            task.client.as_str(),
+            task.task,
+            restored_epoch,
+            revision,
+            write.request_id
+        );
         let commit_generation = session
-            .update(
+            .commit(
                 write.request_id,
-                task.task.get(),
-                revision.get(),
-                &[ScalarRef::Text("queued"), ScalarRef::Integer(new_attempt)],
+                &[
+                    Change::Update {
+                        row: task.task.get(),
+                        version: revision.get(),
+                        values: &[ScalarRef::Text("queued"), ScalarRef::Integer(new_attempt)],
+                    },
+                    Change::Insert {
+                        row: witness_row,
+                        values: &[ScalarRef::Text(&witness), ScalarRef::Integer(new_attempt)],
+                    },
+                ],
             )
             .unwrap();
         assert_ne!(commit_generation, 0);
+        // This disposable adapter owns the witness row and uses only Insert.
+        // Its row version comes from a separate authenticated read.
+        let Outcome::Data { version, bytes } =
+            session.read([21; 16], witness_row, &[0, 1]).unwrap()
+        else {
+            panic!("the atomic fence write did not publish its witness");
+        };
+        assert_eq!(
+            decode_scalars(&bytes).unwrap(),
+            vec![Scalar::Text(witness.into()), Scalar::Integer(new_attempt)]
+        );
+        let receipt = QueuedFenceReceipt {
+            write: write.clone(),
+            written_revision: NonZeroU64::new(version).unwrap(),
+        };
         let read_id = [17; 16];
         let observed = read_queued_fixture(&session, read_id, &task);
         assert_eq!(observed.last_attempt, write.proposal.fence());
@@ -283,7 +317,18 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             confirm_queued_fence(&write, None, restored_epoch, &observed, read_id),
             Err(FenceConfirmationError::MissingReceipt)
         );
-        (write, observed)
+        assert_eq!(
+            confirm_queued_fence(&write, Some(&receipt), restored_epoch, &observed, read_id)
+                .unwrap()
+                .current_condition(),
+            (
+                &task,
+                restored_epoch,
+                observed.row_revision,
+                observed.last_attempt
+            )
+        );
+        (write, observed, receipt)
     });
 
     with_service(&deployment, &["fixturerestored"], || {
@@ -309,6 +354,10 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         assert_eq!(
             confirm_queued_fence(&write, None, restored_epoch, &later, read_id),
             Err(FenceConfirmationError::MissingReceipt)
+        );
+        assert_eq!(
+            confirm_queued_fence(&write, Some(&receipt), restored_epoch, &later, read_id),
+            Err(FenceConfirmationError::RowChanged)
         );
     });
 }

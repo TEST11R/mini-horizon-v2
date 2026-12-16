@@ -232,3 +232,11 @@ existing job returned exit 0 after formatting, Clippy, all 51 tests and
 the locked release build. The evidence is in
 `/mnt/arcum-lab/mini-horizon-v2/.build-tools/ci-2c29c13/output`
 and the sibling `exit` file.
+
+## Build 6X update
+
+[Build 6X](../build-log/BUILD-006X.md) confirms the queued fence in the
+live fixture using an insert-only witness written atomically with the
+task row. The witness read supplies the exact written revision. A later
+same-value rewrite fails confirmation. Before production use, qualify
+witness allocation, write authority and append-only custody.
