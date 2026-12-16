@@ -5,7 +5,7 @@ use crate::contracts::{
     CapabilityId, ClientDescriptor, ClientId, OperationId, ProviderId, PublisherId,
     SupportedVersions, TenantId, Version,
 };
-use crate::registry::{Catalogues, RegistryError, prefer_provider};
+use crate::registry::{Catalogues, INITIAL_CATALOGUE_REVISION, RegistryError, prefer_provider};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
@@ -140,12 +140,31 @@ impl ApplicationClients {
         evidence: &[u8],
         manifest: Manifest,
     ) -> Result<ClientState, BootstrapError> {
-        let app = authenticate(verifier, evidence, &manifest)?;
+        self.enroll(catalogues, verifier, evidence, manifest)
+            .map(|_| ClientState::Registered)
+    }
+
+    /// Register and return the exact local catalogue receipt using one
+    /// verification. This does not issue a credential or grant.
+    pub fn enroll(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        manifest: Manifest,
+    ) -> Result<RegistrationView, BootstrapError> {
+        let identity = authenticate(verifier, evidence, &manifest)?;
+        let manifest_version = manifest.client.manifest_version;
         catalogues
-            .register_client(&app.tenant, manifest.client.clone())
+            .register_client(&identity.tenant, manifest.client.clone())
             .map_err(BootstrapError::Registry)?;
-        self.manifests.insert((app.tenant, app.client), manifest);
-        Ok(ClientState::Registered)
+        self.manifests
+            .insert((identity.tenant.clone(), identity.client.clone()), manifest);
+        Ok(RegistrationView {
+            identity,
+            manifest_version,
+            deployment_revision: INITIAL_CATALOGUE_REVISION,
+        })
     }
 
     /// Immediately revoke this exact app's in-memory deployment generation.

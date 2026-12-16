@@ -35,6 +35,8 @@ pub struct Catalogues {
     providers: Registry<ProviderId, ProviderDescriptor>,
 }
 
+pub(crate) const INITIAL_CATALOGUE_REVISION: NonZeroU64 = NonZeroU64::MIN;
+
 fn register<K: Ord, D>(
     map: &mut Registry<K, D>,
     key: (TenantId, K),
@@ -44,7 +46,7 @@ fn register<K: Ord, D>(
         Entry::Occupied(_) => Err(RegistryError::Duplicate),
         Entry::Vacant(slot) => {
             slot.insert(Record {
-                revision: NonZeroU64::MIN,
+                revision: INITIAL_CATALOGUE_REVISION,
                 descriptor,
             });
             Ok(())

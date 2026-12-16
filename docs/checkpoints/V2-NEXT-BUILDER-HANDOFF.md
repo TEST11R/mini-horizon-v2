@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: one-pass application enrollment receipt
+
+[Build 2 enrollment receipt](../build-log/BUILD-002-SINGLE-PASS-ENROLLMENT.md)
+passed 64 core tests, strict Clippy, formatting and locked release
+on srv22075. Use
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-single-pass-enrollment`.
+Initial registration can return the exact local catalogue record
+from the same verification without resubmitting the presentation.
+The legacy registration method still returns its prior state and
+later reads/operations still verify current identity and policy.
+
+Next bind real Terminal enrollment to canonical authenticated app
+and publisher evidence plus its exact manifest. The local receipt is
+not an Auth credential, operation grant, or production readiness
+claim. For Terminal file execution, separately require the actual
+current Ship decision and qualified provider path.
+
 ## Latest: authenticated app catalogue registration view
 
 [Build 2 registration view](../build-log/BUILD-002-REGISTRATION-VIEW.md)

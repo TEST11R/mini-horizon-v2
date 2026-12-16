@@ -148,6 +148,21 @@ impl<'trust> LocalRuntime<'trust> {
         )
     }
 
+    /// Returns the app's exact registration receipt from the successful
+    /// admission, without presenting the same proof to the verifier again.
+    pub fn enroll_client(
+        &mut self,
+        evidence: &[u8],
+        manifest: Manifest,
+    ) -> Result<RegistrationView, BootstrapError> {
+        self.clients.enroll(
+            &mut self.catalogues,
+            Some(self.verifier),
+            evidence,
+            manifest,
+        )
+    }
+
     pub fn client<'run, 'app>(
         &'run mut self,
         manifest: &'app Manifest,

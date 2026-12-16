@@ -197,6 +197,46 @@ fn malformed_bootstrap_never_reaches_the_external_verifier() {
 }
 
 #[test]
+fn enrollment_receipt_does_not_resubmit_single_use_proof() {
+    use std::cell::Cell;
+    use std::num::NonZeroU64;
+
+    struct SingleUseProof<'a>(&'a TestVerifier, Cell<bool>);
+    impl AppVerifier for SingleUseProof<'_> {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            if self.1.replace(true) {
+                return Err(BootstrapError::Denied);
+            }
+            self.0.verify(evidence, manifest)
+        }
+    }
+
+    let (verifier, manifest) = fixture();
+    let proof = SingleUseProof(&verifier, Cell::new(false));
+    let mut catalogue = Catalogues::default();
+    let mut apps = ApplicationClients::default();
+    let receipt = apps
+        .enroll(&mut catalogue, Some(&proof), b"fixture", manifest.clone())
+        .unwrap();
+    assert!(proof.1.get());
+    assert_eq!(receipt.identity, verifier.0);
+    assert_eq!(receipt.manifest_version, manifest.client.manifest_version);
+    assert_eq!(receipt.deployment_revision, NonZeroU64::MIN);
+    assert_eq!(
+        apps.registration(&catalogue, Some(&proof), b"fixture", &manifest),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        apps.registration(&catalogue, Some(&verifier), b"fixture", &manifest),
+        Ok(receipt)
+    );
+}
+
+#[test]
 fn duplicate_manifest_requests_are_rejected() {
     let (v, mut manifest) = fixture();
     manifest.requirements.push(manifest.requirements[0].clone());
