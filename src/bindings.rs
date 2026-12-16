@@ -225,6 +225,46 @@ impl BindingManager {
         Ok(())
     }
 
+    fn require_live_dependencies(
+        &self,
+        catalogues: &Catalogues,
+        actor: &VerifiedApp,
+        manifest: &Manifest,
+        capability: &CapabilityId,
+    ) -> Result<(), BindingError> {
+        let requirement = manifest
+            .requirements
+            .iter()
+            .find(|r| &r.capability == capability)
+            .ok_or(BindingError::Denied)?;
+        let scoped = Manifest {
+            client: manifest.client.clone(),
+            requirements: vec![requirement.clone()],
+        };
+        let plan = ApplicationClients::plan_verified(catalogues, actor, &scoped);
+        if !matches!(
+            plan.selections.get(capability),
+            Some(Selection::Candidate { .. })
+        ) {
+            return Err(BindingError::Unqualified);
+        }
+        for dependency in plan.startup_order.iter().filter(|id| *id != capability) {
+            let available = catalogues
+                .providers_for(&actor.tenant, dependency)
+                .any(|candidate| {
+                    self.providers
+                        .get(&(actor.tenant.clone(), candidate.descriptor.id.clone()))
+                        .is_some_and(|p| {
+                            p.state == ProviderState::Enabled && p.healthy && p.qualified
+                        })
+                });
+            if !available {
+                return Err(BindingError::Unqualified);
+            }
+        }
+        Ok(())
+    }
+
     pub fn bind(
         &self,
         apps: &ApplicationClients,
@@ -252,6 +292,7 @@ impl BindingManager {
         else {
             return Err(BindingError::Denied);
         };
+        self.require_live_dependencies(catalogues, &actor, app.manifest, request.capability)?;
         let record = catalogues
             .client(&actor.tenant, &actor.client)
             .ok_or(BindingError::Denied)?;
@@ -304,13 +345,14 @@ impl BindingManager {
         let actor = apps
             .current_app(catalogues, app.verifier, app.evidence, app.manifest)
             .map_err(BindingError::Client)?;
-        self.revalidate_for_actor(catalogues, &actor, binding, authority)
+        self.revalidate_for_actor(catalogues, &actor, app.manifest, binding, authority)
     }
 
     fn revalidate_for_actor(
         &self,
         catalogues: &Catalogues,
         actor: &VerifiedApp,
+        manifest: &Manifest,
         binding: &Binding,
         authority: &dyn OperationAuthority,
     ) -> Result<(), BindingError> {
@@ -328,6 +370,7 @@ impl BindingManager {
             return Err(BindingError::Stale);
         }
         self.enabled(scope)?;
+        self.require_live_dependencies(catalogues, actor, manifest, &scope.capability)?;
         if authority.grant_revision(scope)? == binding.grant_revision {
             Ok(())
         } else {
@@ -370,7 +413,7 @@ impl BindingManager {
             }
         }
         for binding in bindings {
-            self.revalidate_for_actor(catalogues, &actor, binding, authority)?;
+            self.revalidate_for_actor(catalogues, &actor, app.manifest, binding, authority)?;
             let item = (
                 binding.scope.capability.clone(),
                 binding.scope.operation.clone(),

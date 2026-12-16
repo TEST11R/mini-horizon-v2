@@ -850,6 +850,107 @@ mod binding_cases {
             Err(BindingError::Denied)
         );
     }
+
+    #[test]
+    fn binding_requires_live_dependencies_and_revalidates_after_dependency_loss() {
+        let (v, manifest) = fixture();
+        let mut c = Catalogues::default();
+        let mut apps = ApplicationClients::default();
+        let mut manager = BindingManager::default();
+        let op = OperationId::new("read").unwrap();
+        let root = &manifest.requirements[0];
+        let dependency = requirement("fixture.support", true);
+        let grant = Grant(Cell::new(Some(NonZeroU64::MIN)));
+        let high = ProviderId::new("fixture.root").unwrap();
+        let need = ProviderId::new("fixture.support").unwrap();
+        c.register_capability(
+            &v.0.tenant,
+            CapabilityDescriptor {
+                id: root.capability.clone(),
+                contract_version: version(),
+                dependencies: [(dependency.capability.clone(), dependency.versions)].into(),
+            },
+        )
+        .unwrap();
+        c.register_capability(
+            &v.0.tenant,
+            CapabilityDescriptor {
+                id: dependency.capability.clone(),
+                contract_version: version(),
+                dependencies: Default::default(),
+            },
+        )
+        .unwrap();
+        for (p, r) in [(&high, root), (&need, &dependency)] {
+            c.register_provider(
+                &v.0.tenant,
+                ProviderDescriptor {
+                    id: p.clone(),
+                    implementation_version: version(),
+                    capability: r.capability.clone(),
+                    supports: r.versions,
+                },
+            )
+            .unwrap();
+            manager
+                .register(&v.0.tenant, p, [op.clone()].into())
+                .unwrap();
+        }
+        apps.register(&mut c, Some(&v), b"fixture", manifest.clone())
+            .unwrap();
+        manager
+            .observe(&v.0.tenant, &high, NonZeroU64::MIN, true, true)
+            .unwrap();
+        manager
+            .transition(&v.0.tenant, &high, NonZeroU64::MIN, ProviderState::Enabled)
+            .unwrap();
+        assert!(matches!(
+            manager.bind(
+                &apps,
+                &c,
+                context(&v, &manifest),
+                request(&manifest, &op),
+                Some(&grant)
+            ),
+            Err(BindingError::Unqualified)
+        ));
+        manager
+            .observe(&v.0.tenant, &need, NonZeroU64::MIN, true, true)
+            .unwrap();
+        let enabled = manager
+            .transition(&v.0.tenant, &need, NonZeroU64::MIN, ProviderState::Enabled)
+            .unwrap();
+        let root_binding = manager
+            .bind(
+                &apps,
+                &c,
+                context(&v, &manifest),
+                request(&manifest, &op),
+                Some(&grant),
+            )
+            .unwrap();
+        let dep_request = BindRequest {
+            capability: &dependency.capability,
+            operation: &op,
+        };
+        assert!(matches!(
+            manager.bind(&apps, &c, context(&v, &manifest), dep_request, Some(&grant)),
+            Err(BindingError::Denied)
+        ));
+        manager
+            .observe(&v.0.tenant, &need, enabled, false, true)
+            .unwrap();
+        assert_eq!(
+            manager.revalidate(
+                &apps,
+                &c,
+                context(&v, &manifest),
+                &root_binding,
+                Some(&grant)
+            ),
+            Err(BindingError::Unqualified)
+        );
+    }
 }
 
 #[test]

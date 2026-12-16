@@ -14,3 +14,5 @@ or ignored) and release all passed. The assembly regression revokes access
 after start, verifies finish denied, reclaims capacity, rejects duplicate
 abandon and late result, then completes newly authorized work. No server
 or isolated provider was launched.
+
+Published: `d9e91174b3101834e78aefd04a022e27dd1baa1f`.
