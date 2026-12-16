@@ -5,6 +5,16 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: pinned Terminal lab refuses a different exact file version
+
+[Build 8 exact captured window](../build-log/BUILD-008-PINNED-EXACT-TERMINAL-WINDOW.md)
+passed all 18 pinned tests on srv22075. The adapter preserves
+separate expected and verified source pins through the exact
+read, refuses a different pin, and returns exact bytes only
+under the matching preview-or-download contract. Earlier member
+and replay fences remain. The bytes and credentials are
+fixtures, not a live FileStat or an Arcum Auth pilot.
+
 ## Latest: native exact-window capture keeps the authorized source pin
 
 [Build 4 exact window](../build-log/BUILD-004-PINNED-EXACT-WINDOW.md)
