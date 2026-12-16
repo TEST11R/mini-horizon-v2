@@ -46,6 +46,7 @@ pub enum RecoveryAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlannedRow {
     pub recovered_revision: NonZeroU64,
+    pub recovered_attempt: NonZeroU64,
     pub recovered_epoch: NonZeroU64,
     pub current_epoch: NonZeroU64,
     pub action: RecoveryAction,
@@ -60,13 +61,96 @@ pub enum RecoveryError {
     AttemptExhausted,
 }
 
+/// An inert scoped plan. The map is inspectable but cannot be rewritten
+/// before checking an authenticated observation against its source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecoveryPlan {
+    rows: BTreeMap<TaskKey, PlannedRow>,
+}
+
+impl RecoveryPlan {
+    pub fn rows(&self) -> &BTreeMap<TaskKey, PlannedRow> {
+        &self.rows
+    }
+
+    /// Produce only a comparison and a new fence value for a still-queued
+    /// row. The caller must read this row using current scoped enrollment.
+    /// No attempt may start based on this proposal, even if CAS later wins.
+    pub fn guard_queued_fence(
+        &self,
+        current_epoch: NonZeroU64,
+        current: &RecoveredRow,
+    ) -> Result<QueuedFence, QueuedFenceError> {
+        let from = self
+            .rows
+            .get(&current.key)
+            .ok_or(QueuedFenceError::Missing)?;
+        if current_epoch != from.current_epoch {
+            return Err(QueuedFenceError::EpochChanged);
+        }
+        let RecoveryAction::FenceBeforeRequeue { next_attempt } = from.action else {
+            return Err(QueuedFenceError::UnsafeState);
+        };
+        if current.state != RecordedState::Queued {
+            return Err(QueuedFenceError::UnsafeState);
+        }
+        if current.row_revision != from.recovered_revision
+            || current.last_attempt != from.recovered_attempt
+        {
+            return Err(QueuedFenceError::RowChanged);
+        }
+        Ok(QueuedFence {
+            key: current.key.clone(),
+            epoch: current_epoch,
+            expected_revision: current.row_revision,
+            expected_attempt: current.last_attempt,
+            next_attempt,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueuedFenceError {
+    Missing,
+    EpochChanged,
+    UnsafeState,
+    RowChanged,
+}
+
+/// Compare-only proposal for a native atomic write. Persist a new fence
+/// without changing the row to Reserved or Dispatched. The compare must
+/// include the same epoch and native row version in the active scope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueuedFence {
+    key: TaskKey,
+    epoch: NonZeroU64,
+    expected_revision: NonZeroU64,
+    expected_attempt: NonZeroU64,
+    next_attempt: NonZeroU64,
+}
+
+impl QueuedFence {
+    pub fn condition(&self) -> (&TaskKey, NonZeroU64, NonZeroU64, NonZeroU64) {
+        (
+            &self.key,
+            self.epoch,
+            self.expected_revision,
+            self.expected_attempt,
+        )
+    }
+
+    pub fn fence(&self) -> NonZeroU64 {
+        self.next_attempt
+    }
+}
+
 pub fn plan_scope(
     tenant: &TenantId,
     client: &ClientId,
     recovered_epoch: NonZeroU64,
     current_epoch: NonZeroU64,
     rows: impl IntoIterator<Item = RecoveredRow>,
-) -> Result<BTreeMap<TaskKey, PlannedRow>, RecoveryError> {
+) -> Result<RecoveryPlan, RecoveryError> {
     if current_epoch < recovered_epoch {
         return Err(RecoveryError::EpochRegressed);
     }
@@ -98,6 +182,7 @@ pub fn plan_scope(
             Entry::Vacant(slot) => {
                 slot.insert(PlannedRow {
                     recovered_revision: row.row_revision,
+                    recovered_attempt: row.last_attempt,
                     recovered_epoch,
                     current_epoch,
                     action,
@@ -105,7 +190,7 @@ pub fn plan_scope(
             }
         }
     }
-    Ok(plan)
+    Ok(RecoveryPlan { rows: plan })
 }
 
 /// Identifies one exact dispatch, not just the logical task or its latest ID.

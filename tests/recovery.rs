@@ -41,6 +41,7 @@ fn restore_plan_fences_reservations_and_never_retries_unknown_effects() {
         ],
     )
     .unwrap();
+    let plan = plan.rows();
     assert_eq!(
         plan.keys().map(|key| key.task.get()).collect::<Vec<_>>(),
         [1, 2, 3, 4]
@@ -220,5 +221,81 @@ fn exact_evidence_cannot_overwrite_a_changed_current_row() {
     assert_eq!(
         guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure)),
         Err(TerminalGuardError::RetiredAttempt)
+    );
+}
+
+#[test]
+fn queued_recovery_only_proposes_a_fence_for_the_exact_current_row_and_epoch() {
+    use mini_horizon_v2::recovery::QueuedFenceError;
+    let queued = sample(1, RecordedState::Queued);
+    let dispatched = sample(2, RecordedState::Dispatched);
+    let reserved = sample(3, RecordedState::Reserved);
+    let finished = sample(4, RecordedState::Terminal);
+    let plan = plan_scope(
+        &queued.key.tenant,
+        &queued.key.client,
+        n(2),
+        n(3),
+        [
+            queued.clone(),
+            dispatched.clone(),
+            reserved.clone(),
+            finished.clone(),
+        ],
+    )
+    .unwrap();
+    let proposal = plan.guard_queued_fence(n(3), &queued).unwrap();
+    assert_eq!(proposal.condition(), (&queued.key, n(3), n(3), n(9)));
+    assert_eq!(proposal.fence(), n(10));
+    for epoch in [n(2), n(4)] {
+        assert_eq!(
+            plan.guard_queued_fence(epoch, &queued),
+            Err(QueuedFenceError::EpochChanged)
+        );
+    }
+    for mut other in [dispatched, reserved, finished] {
+        // A current row that looks queued cannot erase known prior effects.
+        other.state = RecordedState::Queued;
+        assert_eq!(
+            plan.guard_queued_fence(n(3), &other),
+            Err(QueuedFenceError::UnsafeState)
+        );
+    }
+    for state in [
+        RecordedState::Reserved,
+        RecordedState::Dispatched,
+        RecordedState::Terminal,
+    ] {
+        let mut moved = queued.clone();
+        moved.state = state;
+        assert_eq!(
+            plan.guard_queued_fence(n(3), &moved),
+            Err(QueuedFenceError::UnsafeState)
+        );
+    }
+
+    let mut changed = queued.clone();
+    changed.last_attempt = proposal.fence();
+    assert_eq!(
+        plan.guard_queued_fence(n(3), &changed),
+        Err(QueuedFenceError::RowChanged)
+    );
+    changed.last_attempt = queued.last_attempt;
+    changed.row_revision = n(4);
+    assert_eq!(
+        plan.guard_queued_fence(n(3), &changed),
+        Err(QueuedFenceError::RowChanged)
+    );
+    let mut foreign = queued.clone();
+    foreign.key.tenant = TenantId::new("tenant.b").unwrap();
+    assert_eq!(
+        plan.guard_queued_fence(n(3), &foreign),
+        Err(QueuedFenceError::Missing)
+    );
+    foreign = queued.clone();
+    foreign.key.client = ClientId::new("app.b").unwrap();
+    assert_eq!(
+        plan.guard_queued_fence(n(3), &foreign),
+        Err(QueuedFenceError::Missing)
     );
 }

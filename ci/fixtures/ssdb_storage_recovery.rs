@@ -8,8 +8,8 @@ mod recovery;
 
 use contracts::{ClientId, TenantId};
 use recovery::{
-    CommittedReceipt, CurrentDispatchRow, DispatchIdentity, IndependentClosure, RecordedState,
-    TaskKey, guard_terminal_update,
+    CommittedReceipt, CurrentDispatchRow, DispatchIdentity, IndependentClosure, QueuedFenceError,
+    RecordedState, RecoveredRow, TaskKey, guard_terminal_update, plan_scope,
 };
 use ssdb_storage::{
     Error, Flat, FlatKey, Identity, Mutation, RequestId, RestoreSource, RestoreTarget, Scope,
@@ -231,4 +231,95 @@ fn guarded_terminal_write_replays_only_its_receipt_after_native_reopen() {
     let reopened = Flat::open_scoped(&path, scope, &key).unwrap();
     assert_eq!(reopened.generation(), 2);
     assert_eq!(reopened.get(row_key).unwrap().unwrap().value(), b"terminal");
+}
+
+#[test]
+fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("queued-flat");
+    let identity = Identity {
+        building: [51; 16],
+        flat: [53; 16],
+    };
+    let scope = Scope::initial(identity);
+    let key = FlatKey::generate().unwrap();
+    provision(&path, identity, &key).unwrap();
+    let row_key = b"queued-task";
+    // Lab-only row bytes: a queued marker followed by a one-byte attempt.
+    let seed = [b'Q', 9];
+    assert_eq!(
+        commit_once(
+            &path,
+            scope,
+            &key,
+            RequestId([21; 16]),
+            &[Mutation::Put {
+                key: row_key,
+                value: &seed,
+            }]
+        )
+        .unwrap(),
+        1
+    );
+    let task = TaskKey {
+        tenant: TenantId::new("fixture.tenant").unwrap(),
+        client: ClientId::new("fixture.app").unwrap(),
+        task: number(5),
+    };
+    let read_row = || {
+        let flat = Flat::open_scoped(&path, scope, &key).unwrap();
+        let row = flat.get(row_key).unwrap().unwrap();
+        let [b'Q', attempt] = row.value() else {
+            panic!("row is no longer queued")
+        };
+        let snapshot = RecoveredRow {
+            key: task.clone(),
+            row_revision: number(row.version()),
+            last_attempt: number(u64::from(*attempt)),
+            state: RecordedState::Queued,
+        };
+        flat.abort();
+        snapshot
+    };
+    let before = read_row();
+    let plan = plan_scope(
+        &task.tenant,
+        &task.client,
+        scope.epoch,
+        scope.epoch,
+        [before.clone()],
+    )
+    .unwrap();
+    let proposal = plan.guard_queued_fence(scope.epoch, &read_row()).unwrap();
+    let (exact, epoch, revision, old_attempt) = proposal.condition();
+    assert_eq!(
+        (exact, epoch, revision, old_attempt),
+        (&task, scope.epoch, before.row_revision, number(9))
+    );
+    let next = [b'Q', u8::try_from(proposal.fence().get()).unwrap()];
+    let writes = [Mutation::CompareAndSet {
+        key: row_key,
+        expected_version: Some(revision.get()),
+        value: &next,
+    }];
+    assert_eq!(
+        commit_once(&path, scope, &key, RequestId([22; 16]), &writes).unwrap(),
+        2
+    );
+    assert_eq!(ssdb_storage::recover_scoped(&path, scope, &key).unwrap(), 2);
+    assert_eq!(
+        commit_once(&path, scope, &key, RequestId([22; 16]), &writes).unwrap(),
+        2
+    );
+    assert!(matches!(
+        commit_once(&path, scope, &key, RequestId([23; 16]), &writes),
+        Err(Error::Conflict)
+    ));
+    let after = read_row();
+    assert_eq!(after.state, RecordedState::Queued);
+    assert_eq!(after.last_attempt, number(10));
+    assert_eq!(
+        plan.guard_queued_fence(scope.epoch, &after),
+        Err(QueuedFenceError::RowChanged)
+    );
 }

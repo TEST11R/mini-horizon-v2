@@ -1,6 +1,6 @@
 # Mini Horizon V2
 
-**Status: Build 5 in progress. Local native tasks run in memory; detached provider packages can be verified but not activated. No federation or production qualification.**
+**Status: Native tasks run in memory. Isolated provider activation and the enrolled SSDB service are not qualified. Terminal V4 is not yet connected.**
 
 Mini Horizon V2 is the capability-oriented successor to [Mini Horizon](https://github.com/TEST11R/mini-horizon). V2 is designed as a shared runtime in which applications declare the abilities they need, the runtime resolves and binds qualified capability providers, and applications consume those abilities through versioned asynchronous contracts.
 
@@ -43,7 +43,11 @@ Mini Horizon maintains an application-client catalogue for apps such as Terminal
 
 ## Repository status
 
-See [Build 5H evidence and remaining isolation checks](docs/build-log/BUILD-005H.md) and [the foundation ADR](docs/adr/0001-foundation.md). Authorization is an embedding interface; no canonical Auth/AMF adapter or provider process launcher is included.
+- [Native application cutover](docs/build-log/BUILD-004J.md) drains only the retiring deployment. [Deadline checks](docs/build-log/BUILD-004K.md) keep late authorization from publishing results.
+- [Provider package and health checks](docs/build-log/BUILD-005H.md) do not activate a process. The real isolation and process-launch gates remain open.
+- [SSDB recovery checks](docs/build-log/BUILD-006K.md) use pinned, disposable native storage. Passing them does not qualify an enrolled SSDB service or authorize recovered work to run.
+
+Authorization remains a trusted embedding interface. No canonical Auth/AMF adapter, remote workforce route, or production provider launcher is included. See [the foundation ADR](docs/adr/0001-foundation.md).
 
 With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and then `sh ci/check.sh` for the offline checks.
 
