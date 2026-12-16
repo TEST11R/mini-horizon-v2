@@ -544,10 +544,25 @@ struct LabSnapshotClaim {
     idempotency: NonZeroU64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct LabMemberGrant {
+    member: NonZeroU64,
+    revision: NonZeroU64,
+    device: DeviceScope,
+}
+
+struct LabSnapshotHandle {
+    ticket: Ticket,
+    owner: LabMemberGrant,
+}
+
 struct LabSnapshotWorkloads<'run, 'trust, 'app> {
     runtime: std::cell::RefCell<&'run mut LocalRuntime<'trust>>,
     manifest: &'app Manifest,
     selected: DeviceScope,
+    member: NonZeroU64,
+    member_grant: &'app Cell<Option<LabMemberGrant>>,
+    owners: &'app std::cell::RefCell<std::collections::BTreeMap<NonZeroU64, LabMemberGrant>>,
 }
 
 impl LabSnapshotWorkloads<'_, '_, '_> {
@@ -558,8 +573,24 @@ impl LabSnapshotWorkloads<'_, '_, '_> {
         Ok(fixture_resource(requested))
     }
 
-    fn read(&self, handle: &LabWorkloadHandle) -> Result<Option<std::sync::Arc<[u8]>>, TaskError> {
-        let resource = self.exact_resource(handle.device)?;
+    // Lab stand-in for the existing Terminal member/grant boundary. A
+    // real device or app match alone is never the owner of a result.
+    fn current_member(&self, device: DeviceScope) -> Result<LabMemberGrant, TaskError> {
+        self.member_grant
+            .get()
+            .filter(|grant| grant.member == self.member && grant.device == device)
+            .ok_or(TaskError::Binding(BindingError::Denied))
+    }
+
+    fn result_scope(&self, handle: &LabSnapshotHandle) -> Result<ResourceScope, TaskError> {
+        if self.current_member(handle.owner.device)? != handle.owner {
+            return Err(TaskError::Binding(BindingError::Denied));
+        }
+        self.exact_resource(handle.owner.device)
+    }
+
+    fn read(&self, handle: &LabSnapshotHandle) -> Result<Option<std::sync::Arc<[u8]>>, TaskError> {
+        let resource = self.result_scope(handle)?;
         self.runtime
             .borrow_mut()
             .client(self.manifest, b"app-one")
@@ -570,14 +601,22 @@ impl LabSnapshotWorkloads<'_, '_, '_> {
 
 impl v1::Workloads for LabSnapshotWorkloads<'_, '_, '_> {
     type AuthorizedWorkload = LabSnapshotClaim;
-    type Handle = LabWorkloadHandle;
+    type Handle = LabSnapshotHandle;
     type Error = TaskError;
 
-    fn start(&self, authorization: &LabSnapshotClaim) -> Result<LabWorkloadHandle, TaskError> {
+    fn start(&self, authorization: &LabSnapshotClaim) -> Result<LabSnapshotHandle, TaskError> {
         use mini_horizon_v2::local_runtime::NativeSnapshotSubmission;
         use mini_horizon_v2::tasks::SnapshotRead;
 
         let resource = self.exact_resource(authorization.device)?;
+        let owner = self.current_member(authorization.device)?;
+        let mut owners = self.owners.borrow_mut();
+        if owners
+            .get(&authorization.idempotency)
+            .is_some_and(|saved| *saved != owner)
+        {
+            return Err(TaskError::Binding(BindingError::Denied));
+        }
         let mut runtime = self.runtime.borrow_mut();
         let requirement = &self.manifest.requirements[0];
         let operation = OperationId::new(if authorization.preview {
@@ -614,14 +653,12 @@ impl v1::Workloads for LabSnapshotWorkloads<'_, '_, '_> {
         } else {
             runtime.submit_native_snapshot(self.manifest, b"app-one", input)
         }?;
-        Ok(LabWorkloadHandle {
-            device: authorization.device,
-            ticket,
-        })
+        owners.entry(authorization.idempotency).or_insert(owner);
+        Ok(LabSnapshotHandle { ticket, owner })
     }
 
-    fn cancel(&self, handle: &LabWorkloadHandle) -> Result<(), TaskError> {
-        let resource = self.exact_resource(handle.device)?;
+    fn cancel(&self, handle: &LabSnapshotHandle) -> Result<(), TaskError> {
+        let resource = self.result_scope(handle)?;
         self.runtime
             .borrow_mut()
             .client(self.manifest, b"app-one")
@@ -654,7 +691,7 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
     );
     // Keep each terminal result available for its separately authorized readback.
     let mut runtime =
-        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(4).unwrap());
+        LocalRuntime::with_native_host(&authority, &authority, host, NonZeroUsize::new(5).unwrap());
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
     let capability = CapabilityId::new("arcum.host.snapshot").unwrap();
@@ -720,6 +757,13 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         .unwrap();
     runtime.enroll_client(b"app-one", manifest.clone()).unwrap();
 
+    let original_grant = LabMemberGrant {
+        member: NonZeroU64::MIN,
+        revision: NonZeroU64::MIN,
+        device: current,
+    };
+    let member_grant = Cell::new(Some(original_grant));
+    let owners = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let exact_claim = LabSnapshotClaim {
         device: current,
         offset: 7,
@@ -732,6 +776,9 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             runtime: std::cell::RefCell::new(&mut runtime),
             manifest: &manifest,
             selected: current,
+            member: original_grant.member,
+            member_grant: &member_grant,
+            owners: &owners,
         };
         let wrong = DeviceScope {
             device: NonZeroU128::new(2).unwrap(),
@@ -763,6 +810,9 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         runtime: std::cell::RefCell::new(&mut runtime),
         manifest: &manifest,
         selected: current,
+        member: original_grant.member,
+        member_grant: &member_grant,
+        owners: &owners,
     };
     assert_eq!(adapter.read(&handle).unwrap().unwrap().as_ref(), b"HELLO");
     drop(adapter);
@@ -772,6 +822,9 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
                 runtime: std::cell::RefCell::new(&mut runtime),
                 manifest: &manifest,
                 selected: current,
+                member: original_grant.member,
+                member_grant: &member_grant,
+                owners: &owners,
             };
             adapter
                 .start(&LabSnapshotClaim {
@@ -808,6 +861,9 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             runtime: std::cell::RefCell::new(&mut runtime),
             manifest: &manifest,
             selected: current,
+            member: original_grant.member,
+            member_grant: &member_grant,
+            owners: &owners,
         };
         adapter
             .start(&LabSnapshotClaim {
@@ -827,6 +883,9 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             runtime: std::cell::RefCell::new(&mut runtime),
             manifest: &manifest,
             selected: current,
+            member: original_grant.member,
+            member_grant: &member_grant,
+            owners: &owners,
         };
         authority.verifier.enabled.set(false);
         assert_eq!(
@@ -847,6 +906,9 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
             runtime: std::cell::RefCell::new(&mut runtime),
             manifest: &manifest,
             selected: current,
+            member: original_grant.member,
+            member_grant: &member_grant,
+            owners: &owners,
         };
         authority.verifier.enabled.set(false);
         assert_eq!(
@@ -855,6 +917,78 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         );
         authority.verifier.enabled.set(true);
     }
+    // The exact same V2 app, fixture credentials, device and native binding
+    // do not let a second authenticated Terminal member reuse the first handle.
+    let second_member = NonZeroU64::new(2).unwrap();
+    {
+        let neighbor = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+            member: second_member,
+            member_grant: &member_grant,
+            owners: &owners,
+        };
+        assert_eq!(
+            neighbor.read(&handle),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        assert!(matches!(
+            neighbor.start(&exact_claim),
+            Err(TaskError::Binding(BindingError::Denied))
+        ));
+        member_grant.set(Some(LabMemberGrant {
+            member: second_member,
+            ..original_grant
+        }));
+        assert_eq!(
+            neighbor.read(&handle),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        // A different, now granted member still cannot recover the old
+        // app-scoped native ticket by reusing the first member's key.
+        assert!(matches!(
+            neighbor.start(&exact_claim),
+            Err(TaskError::Binding(BindingError::Denied))
+        ));
+        assert_eq!(
+            neighbor.cancel(&handle),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+    }
+    let new_handle = {
+        let owner = LabSnapshotWorkloads {
+            runtime: std::cell::RefCell::new(&mut runtime),
+            manifest: &manifest,
+            selected: current,
+            member: original_grant.member,
+            member_grant: &member_grant,
+            owners: &owners,
+        };
+        member_grant.set(None);
+        assert_eq!(
+            owner.read(&handle),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        member_grant.set(Some(LabMemberGrant {
+            revision: NonZeroU64::new(3).unwrap(),
+            ..original_grant
+        }));
+        assert_eq!(
+            owner.read(&handle),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
+        assert!(matches!(
+            owner.start(&exact_claim),
+            Err(TaskError::Binding(BindingError::Denied))
+        ));
+        owner
+            .start(&LabSnapshotClaim {
+                idempotency: NonZeroU64::new(5).unwrap(),
+                ..exact_claim
+            })
+            .unwrap()
+    };
     runtime
         .retire_client(&manifest, b"app-one", NonZeroU64::MIN)
         .unwrap();
@@ -862,9 +996,12 @@ fn terminal_contract_returns_exact_scoped_native_snapshot_bytes() {
         runtime: std::cell::RefCell::new(&mut runtime),
         manifest: &manifest,
         selected: current,
+        member: original_grant.member,
+        member_grant: &member_grant,
+        owners: &owners,
     };
     assert!(matches!(
-        adapter.read(&handle),
+        adapter.read(&new_handle),
         Err(TaskError::Binding(BindingError::Client(_)))
     ));
     assert!(matches!(

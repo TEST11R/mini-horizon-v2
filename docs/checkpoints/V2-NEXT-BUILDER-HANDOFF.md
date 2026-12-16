@@ -5,6 +5,19 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: isolate two members sharing the same Terminal app and device
+
+[Build 8 member boundary lab](../build-log/BUILD-008-SAME-APP-MEMBER-FENCE.md)
+passed all 18 pinned Terminal composition tests on srv22075.
+A second fixture member of the same app deployment and device
+cannot read, cancel, or replay another member's task key.
+Even when a second member gets their own current grant, it
+cannot take the prior result. Revocation and rotation stale
+the old handle and key; a new grant can submit a fresh key.
+This logic stays at the lab Terminal adapter, not V2 core.
+The real product test must reuse Terminal's current grant,
+not a fixture member ID or an app registration receipt.
+
 ## Latest: the pinned Terminal lab signs exact manifest and tenant evidence
 
 [Build 8 signed lab enrollment](../build-log/BUILD-008-SIGNED-FIXTURE-MANIFEST.md)
