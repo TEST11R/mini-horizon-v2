@@ -177,3 +177,16 @@ All boundaries need authenticated identity, explicit contract version, bounded i
 - Upgrade compatibility and rollback rules.
 
 These decisions must be closed in design reviews and architecture decision records before implementation milestones depend on them.
+
+
+## 12. Core-independent extensibility requirement
+
+A compatible future component MUST be addable without editing or recompiling Mini Horizon core source. The core provides stable, versioned extension contracts; a package supplies a signed manifest, provider artifact, declared capabilities, dependencies, configuration schema, resource bounds and lifecycle protocol.
+
+The supported extension path is:
+
+`package -> verify -> validate -> resolve -> stage -> isolate -> authenticate -> health-check -> register -> approve/enable -> grant -> bind`.
+
+Installation, registration, enablement, qualification and authorization remain separate states. Third-party code runs in an isolated provider class by default. Arbitrary native dynamic-library loading inside the trusted core is not an extension mechanism. Remote providers remain gated on authenticated ANP and multi-host qualification.
+
+The complete normative requirements and acceptance tests are in [Extensibility Contract](EXTENSIBILITY-CONTRACT.md). This is a design requirement only; no extension installer or runtime loader is claimed to exist.
