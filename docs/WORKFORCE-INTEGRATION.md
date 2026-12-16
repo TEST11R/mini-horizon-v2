@@ -18,7 +18,7 @@ Mini Horizon's own host is its built-in, default execution target. It is not a w
 
 Remote/leased workers are optional federated capacity. They are owned or managed outside the Mini Horizon host and may be scheduled only while the exact Horizon assignment and workforce lease remain valid.
 
-Both sources can serve application tasks through the same scheduler, but their ownership, authorization and lifecycle are distinct.
+The same scheduler serves the native host and optional remote workers, but their ownership, authorization and lifecycle are distinct.
 
 ## 2. Authority and ownership
 

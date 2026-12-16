@@ -7,7 +7,7 @@ All entries begin as **design work**. A milestone becomes implemented only after
 | V2-001 | Architecture and component map | Reviewed architecture, migration map, trust boundaries | Documentation baseline created |
 | V2-002 | Contract and naming ADRs | Frozen descriptor, provider, binding and task contracts | Open |
 | V2-002E | Extensibility contract freeze | Signed package model, isolated provider boundary, lifecycle, compatibility and no-core-rebuild acceptance plan | Design specification committed; review/freeze open |
-| V2-002W | Workforce catalogue and Horizon lease contract | Local/non-exportable and remote/Horizon-leased worker models; assignment reconciliation; separate workforce and task leases; source-aware scheduling and denial tests | Design specification committed; review/freeze open |
+| V2-002W | Workforce catalogue and Horizon lease contract | Native host reservations and a remote-only Horizon workforce projection; assignment reconciliation; separate workforce and task leases; source-aware scheduling and denial tests | Design specification committed; review/freeze open |
 | V2-003 | Capability registry | CRUD, signatures, revisions, tenancy and stale-update tests | Open |
 | V2-004 | Provider lifecycle | Start/health/drain/stop/upgrade/revoke state-machine tests | Open |
 | V2-005 | Binding and grant model | App/tenant scoped bindings; AMF authorization; revocation tests | Open |
@@ -31,7 +31,7 @@ All entries begin as **design work**. A milestone becomes implemented only after
 5. Implement bootstrapper and a sample application manifest.
 6. Add AMF/Auth integration for real authority decisions.
 7. Add SSDB durability only after canonical engine qualification.
-8. Integrate the Arcum Horizon workforce adapter only against reviewed Auth/AMF/ANP contracts; keep local worker scheduling independently usable and remote execution fail-closed until Horizon's H07 gate qualifies.
+8. Integrate the Arcum Horizon workforce adapter only against reviewed Auth/AMF/ANP contracts; keep native host execution independently usable and remote execution fail-closed until Horizon's H07 gate qualifies.
 8. Add isolated provider host before third-party extensions.
 9. Add ANP remote providers and ZERO-protected execution only after their independent gates pass.
 10. Integrate Terminal V4 as first pilot; then R2D2 and Sellxbuy.

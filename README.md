@@ -1,6 +1,6 @@
 # Mini Horizon V2
 
-**Status: architecture mapping only — no runtime implementation yet.**
+**Status: Build 0 Rust foundation. No application registration, provider activation, task execution, or federation yet.**
 
 Mini Horizon V2 is the capability-oriented successor to [Mini Horizon](https://github.com/TEST11R/mini-horizon). V2 is designed as a shared runtime in which applications declare the abilities they need, the runtime resolves and binds qualified capability providers, and applications consume those abilities through versioned asynchronous contracts.
 
@@ -43,7 +43,9 @@ Mini Horizon maintains an application-client catalogue for apps such as Terminal
 
 ## Repository status
 
-The repository was confirmed empty before this architecture baseline was written. The current repository establishes documentation only, including the mandatory extensibility design. It does not claim that any V2 component, provider installer/loader, scheduler, protocol or security control has been implemented or tested.
+The foundation contains a Rust library with native-host placement vocabulary and a smoke test. It does not implement an executor, authentication or a provider loader. See [Build 0 evidence](docs/build-log/BUILD-000.md) and [the foundation ADR](docs/adr/0001-foundation.md).
+
+Run `sh ci/check.sh` with the repository-pinned Rust toolchain. The baseline has no registry dependencies.
 
 ## Source baseline
 
