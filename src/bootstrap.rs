@@ -143,12 +143,25 @@ impl ApplicationClients {
         manifest: &Manifest,
         expected_revision: NonZeroU64,
     ) -> Result<NonZeroU64, BootstrapError> {
+        self.retire_scoped(catalogues, verifier, evidence, manifest, expected_revision)
+            .map(|(_, revision)| revision)
+    }
+
+    pub(crate) fn retire_scoped(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        manifest: &Manifest,
+        expected_revision: NonZeroU64,
+    ) -> Result<(VerifiedApp, NonZeroU64), BootstrapError> {
         let app = self.current_app(catalogues, verifier, evidence, manifest)?;
         let revision = catalogues
             .update_client(&app.tenant, expected_revision, manifest.client.clone())
             .map_err(BootstrapError::Registry)?;
-        self.manifests.remove(&(app.tenant, app.client));
-        Ok(revision)
+        self.manifests
+            .remove(&(app.tenant.clone(), app.client.clone()));
+        Ok((app, revision))
     }
 
     /// Install a newly verified manifest for the same scoped publisher/client.
@@ -162,6 +175,24 @@ impl ApplicationClients {
         replacement: Manifest,
         expected_revision: NonZeroU64,
     ) -> Result<NonZeroU64, BootstrapError> {
+        self.replace_scoped(
+            catalogues,
+            verifier,
+            evidence,
+            replacement,
+            expected_revision,
+        )
+        .map(|(_, revision)| revision)
+    }
+
+    pub(crate) fn replace_scoped(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        replacement: Manifest,
+        expected_revision: NonZeroU64,
+    ) -> Result<(VerifiedApp, NonZeroU64), BootstrapError> {
         let app = authenticate(verifier, evidence, &replacement)?;
         validate_manifest(&replacement)?;
         let current = catalogues
@@ -175,8 +206,9 @@ impl ApplicationClients {
         let revision = catalogues
             .update_client(&app.tenant, expected_revision, replacement.client.clone())
             .map_err(BootstrapError::Registry)?;
-        self.manifests.insert((app.tenant, app.client), replacement);
-        Ok(revision)
+        self.manifests
+            .insert((app.tenant.clone(), app.client.clone()), replacement);
+        Ok((app, revision))
     }
 
     pub(crate) fn current_app(

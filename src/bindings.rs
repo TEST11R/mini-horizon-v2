@@ -427,6 +427,10 @@ impl BindingManager {
 }
 
 impl Binding {
+    pub(crate) fn client_revision(&self) -> NonZeroU64 {
+        self.client_revision
+    }
+
     pub(crate) fn scope(&self) -> &Scope {
         &self.scope
     }

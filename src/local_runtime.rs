@@ -12,7 +12,8 @@ use crate::bootstrap::{
 use crate::native_host::{HostCapacity, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
-    Access, CheckedAdd, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent, TaskState, Ticket,
+    Access, CheckedAdd, NativeCleanup, NativeQueue, Start, TaskAttempt, TaskError, TaskEvent,
+    TaskSnapshot, TaskState, Ticket,
 };
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Instant;
@@ -24,6 +25,12 @@ pub struct LocalRuntime<'trust> {
     tasks: NativeQueue,
     verifier: &'trust dyn AppVerifier,
     authority: &'trust dyn OperationAuthority,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientTransition {
+    pub revision: NonZeroU64,
+    pub native_cleanup: NativeCleanup,
 }
 
 pub struct LocalClient<'run, 'trust, 'app> {
@@ -99,35 +106,48 @@ impl<'trust> LocalRuntime<'trust> {
         })
     }
 
+    /// Fence one verified deployment and release its local reservations.
+    /// This is not provider shutdown or cancellation of a remote effect.
     pub fn retire_client(
         &mut self,
         manifest: &Manifest,
         evidence: &[u8],
         expected_revision: NonZeroU64,
-    ) -> Result<NonZeroU64, BootstrapError> {
-        self.clients.retire(
+    ) -> Result<ClientTransition, BootstrapError> {
+        let (app, revision) = self.clients.retire_scoped(
             &mut self.catalogues,
             Some(self.verifier),
             evidence,
             manifest,
             expected_revision,
-        )
+        )?;
+        Ok(ClientTransition {
+            revision,
+            native_cleanup: self.tasks.drain_client(&app, expected_revision),
+        })
     }
 
+    /// Cut over to the verified replacement before reclaiming the previous
+    /// revision. The new revision cannot read or finish old work.
     pub fn replace_client(
         &mut self,
         replacement: Manifest,
         evidence: &[u8],
         expected_revision: NonZeroU64,
-    ) -> Result<NonZeroU64, BootstrapError> {
-        self.clients.replace(
+    ) -> Result<ClientTransition, BootstrapError> {
+        let (app, revision) = self.clients.replace_scoped(
             &mut self.catalogues,
             Some(self.verifier),
             evidence,
             replacement,
             expected_revision,
-        )
+        )?;
+        Ok(ClientTransition {
+            revision,
+            native_cleanup: self.tasks.drain_client(&app, expected_revision),
+        })
     }
+
     /// Host-driver operation, not part of the application interface.
     pub fn start_native(
         &mut self,
@@ -239,6 +259,10 @@ impl LocalClient<'_, '_, '_> {
 
     pub fn observe(&mut self, ticket: &Ticket) -> Result<(TaskState, Option<u64>), TaskError> {
         self.with_queue(|queue, access| queue.observe(access, ticket))
+    }
+
+    pub fn snapshot(&mut self, ticket: &Ticket) -> Result<TaskSnapshot, TaskError> {
+        self.with_queue(|queue, access| queue.snapshot(access, ticket))
     }
 
     pub fn progress(&mut self, ticket: &Ticket) -> Result<Vec<TaskEvent>, TaskError> {

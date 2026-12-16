@@ -8,7 +8,9 @@ use mini_horizon_v2::contracts::{
 };
 use mini_horizon_v2::local_runtime::LocalRuntime;
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
-use mini_horizon_v2::tasks::{CheckedAdd, Start, TaskError, TaskEvent, TaskState};
+use mini_horizon_v2::tasks::{
+    CheckedAdd, NativeCleanup, Start, TaskError, TaskEvent, TaskSnapshot, TaskState, Ticket,
+};
 use std::cell::Cell;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
@@ -61,9 +63,7 @@ fn manifest(id: &str) -> Manifest {
     }
 }
 
-#[test]
-fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
-    let auth = FixtureAuthority(Cell::new(true));
+fn setup(auth: &FixtureAuthority) -> (LocalRuntime<'_>, Manifest, Manifest) {
     let host = NativeHost::new(
         HostCapacity {
             parallelism: Some(NonZeroUsize::MIN),
@@ -73,7 +73,7 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
         NonZeroUsize::MIN,
     );
     let mut runtime =
-        LocalRuntime::with_native_host(&auth, &auth, host, NonZeroUsize::new(8).unwrap());
+        LocalRuntime::with_native_host(auth, auth, host, NonZeroUsize::new(8).unwrap());
     let one = manifest("fixture.one");
     let two = manifest("fixture.two");
     let requirement = &one.requirements[0];
@@ -115,6 +115,40 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
     }
     runtime.register_client(b"app-one", one.clone()).unwrap();
     runtime.register_client(b"app-two", two.clone()).unwrap();
+    (runtime, one, two)
+}
+
+fn submit(
+    runtime: &mut LocalRuntime<'_>,
+    manifest: &Manifest,
+    evidence: &[u8],
+    key: u64,
+    left: u64,
+) -> Ticket {
+    let requirement = &manifest.requirements[0];
+    let mut client = runtime.client(manifest, evidence).unwrap();
+    let binding = client
+        .bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        })
+        .unwrap();
+    client
+        .submit(
+            binding,
+            NonZeroU64::new(key).unwrap(),
+            CheckedAdd { left, right: 1 },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap()
+}
+
+#[test]
+fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
+    let auth = FixtureAuthority(Cell::new(true));
+    let (mut runtime, one, two) = setup(&auth);
+    let requirement = &one.requirements[0];
+    let operation = requirement.operations.first().unwrap();
     assert!(matches!(
         runtime.client(&one, b"app-two"),
         Err(BootstrapError::Denied)
@@ -216,5 +250,152 @@ fn ordinary_local_composition_serves_scoped_clients_without_a_remote_worker() {
     assert_eq!(
         runtime.finish_native(&one, b"app-one", &active),
         Ok(TaskState::Completed)
+    );
+}
+
+#[test]
+fn retiring_a_client_drains_only_that_deployment_and_preserves_other_client_progress() {
+    let auth = FixtureAuthority(Cell::new(true));
+    let (mut runtime, one, two) = setup(&auth);
+    let active = submit(&mut runtime, &one, b"app-one", 1, 8);
+    let queued = submit(&mut runtime, &one, b"app-one", 2, 5);
+    let other = submit(&mut runtime, &two, b"app-two", 1, 7);
+    let Start::Started(old_attempt) = runtime.start_native(&one, b"app-one", &active).unwrap()
+    else {
+        panic!("expected the first deployment to hold the native slot");
+    };
+
+    assert!(matches!(
+        runtime.retire_client(&one, b"app-two", NonZeroU64::MIN),
+        Err(BootstrapError::Denied)
+    ));
+    assert!(
+        runtime
+            .retire_client(&one, b"app-one", NonZeroU64::new(2).unwrap())
+            .is_err()
+    );
+    assert!(matches!(
+        runtime.start_native(&two, b"app-two", &other),
+        Err(TaskError::Native(
+            mini_horizon_v2::native_host::ReservationError::Saturated
+        ))
+    ));
+
+    // Retirement uses authenticated lifecycle authority, even if the
+    // operation grant was withdrawn while work was running.
+    auth.0.set(false);
+    let retired = runtime
+        .retire_client(&one, b"app-one", NonZeroU64::MIN)
+        .unwrap();
+    assert_eq!(retired.revision.get(), 2);
+    assert_eq!(
+        retired.native_cleanup,
+        NativeCleanup {
+            cancelled: 2,
+            pending: 0
+        }
+    );
+    assert!(matches!(
+        runtime.client(&one, b"app-one"),
+        Err(BootstrapError::Denied)
+    ));
+    assert_eq!(
+        runtime.abandon_native(&old_attempt),
+        Err(TaskError::StaleAttempt)
+    );
+
+    auth.0.set(true);
+    let Start::Started(other_attempt) = runtime.start_native(&two, b"app-two", &other).unwrap()
+    else {
+        panic!("retirement did not release the slot to the other deployment");
+    };
+    assert_eq!(
+        runtime.finish_native(&two, b"app-two", &other_attempt),
+        Ok(TaskState::Completed)
+    );
+    let mut other_client = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        other_client.snapshot(&other),
+        Ok(TaskSnapshot {
+            revision: 3,
+            state: TaskState::Completed,
+            result: Some(8),
+        })
+    );
+
+    let next = runtime
+        .replace_client(one.clone(), b"app-one", retired.revision)
+        .unwrap();
+    assert_eq!(next.revision.get(), 3);
+    assert_eq!(next.native_cleanup, NativeCleanup::default());
+    let fresh = submit(&mut runtime, &one, b"app-one", 1, 12);
+    let mut client = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(
+        client.snapshot(&fresh),
+        Ok(TaskSnapshot {
+            revision: 1,
+            state: TaskState::Queued,
+            result: None,
+        })
+    );
+    for old in [&active, &queued] {
+        assert_eq!(
+            client.snapshot(old),
+            Err(TaskError::Binding(BindingError::Stale))
+        );
+    }
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &old_attempt),
+        Err(TaskError::Binding(BindingError::Stale))
+    );
+}
+
+#[test]
+fn replacing_a_live_deployment_does_not_inherit_its_receipts_or_idempotency_keys() {
+    let auth = FixtureAuthority(Cell::new(true));
+    let (mut runtime, one, _) = setup(&auth);
+    let old_done = submit(&mut runtime, &one, b"app-one", 1, 21);
+    let Start::Started(done) = runtime.start_native(&one, b"app-one", &old_done).unwrap() else {
+        panic!("old deployment did not start");
+    };
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &done),
+        Ok(TaskState::Completed)
+    );
+    let old_running = submit(&mut runtime, &one, b"app-one", 2, 23);
+    let Start::Started(old) = runtime
+        .start_native(&one, b"app-one", &old_running)
+        .unwrap()
+    else {
+        panic!("second old task did not start");
+    };
+    let replacement = runtime
+        .replace_client(one.clone(), b"app-one", NonZeroU64::MIN)
+        .unwrap();
+    assert_eq!(
+        replacement.native_cleanup,
+        NativeCleanup {
+            cancelled: 1,
+            pending: 0
+        }
+    );
+    let fresh = submit(&mut runtime, &one, b"app-one", 1, 5);
+    let retry = submit(&mut runtime, &one, b"app-one", 1, 5);
+    let Start::Started(new) = runtime.start_native(&one, b"app-one", &fresh).unwrap() else {
+        panic!("replacement could not reserve native capacity");
+    };
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &old),
+        Err(TaskError::Binding(BindingError::Stale))
+    );
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &new),
+        Ok(TaskState::Completed)
+    );
+    let mut client = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(client.observe(&retry), Ok((TaskState::Completed, Some(6))));
+    assert_eq!(
+        client.observe(&old_done),
+        Err(TaskError::Binding(BindingError::Stale))
     );
 }

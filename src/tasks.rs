@@ -2,7 +2,7 @@
 //! durable claims, or remote fallback. A host must drive queued handles.
 
 use crate::bindings::{AppContext, Binding, BindingError, BindingManager, OperationAuthority};
-use crate::bootstrap::ApplicationClients;
+use crate::bootstrap::{ApplicationClients, VerifiedApp};
 use crate::contracts::{ClientId, TenantId};
 use crate::native_host::{NativeHost, Reservation, ReservationError};
 use crate::registry::Catalogues;
@@ -118,12 +118,27 @@ impl Task {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NativeCleanup {
+    pub cancelled: usize,
+    /// Still tracked; expiry maintenance can retry reservation release.
+    pub pending: usize,
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct SubmissionKey {
+    tenant: TenantId,
+    client: ClientId,
+    client_revision: NonZeroU64,
+    request: NonZeroU64,
+}
+
 pub struct NativeQueue {
     host: NativeHost,
     runtime: Arc<()>,
     next: u64,
     capacity: usize,
-    ids: BTreeMap<(TenantId, ClientId, NonZeroU64), u64>,
+    ids: BTreeMap<SubmissionKey, u64>,
     tasks: BTreeMap<u64, Task>,
 }
 
@@ -158,7 +173,12 @@ impl NativeQueue {
             return Err(TaskError::Unsupported);
         }
         let now = Instant::now();
-        let key = (scope.tenant.clone(), scope.client.clone(), idempotency);
+        let key = SubmissionKey {
+            tenant: scope.tenant.clone(),
+            client: scope.client.clone(),
+            client_revision: binding.client_revision(),
+            request: idempotency,
+        };
         if let Some(id) = self.ids.get(&key) {
             let old = self.tasks.get(id).ok_or(TaskError::Missing)?;
             access.check(&old.binding)?;
@@ -284,7 +304,34 @@ impl NativeQueue {
 
     pub fn cancel(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {
         self.verify_ticket(access, ticket)?;
-        self.cancel_active(ticket.id, false)
+        let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
+        Self::cancel_active(&mut self.host, task)
+    }
+
+    /// Release reservations only for the authenticated old deployment.
+    /// Keep the tombstones until their original deadlines, even though
+    /// the caller's old revision can no longer observe them.
+    pub(crate) fn drain_client(
+        &mut self,
+        app: &VerifiedApp,
+        old_revision: NonZeroU64,
+    ) -> NativeCleanup {
+        let mut cleanup = NativeCleanup::default();
+        for task in self.tasks.values_mut() {
+            let scope = task.binding.scope();
+            if scope.tenant == app.tenant
+                && scope.client == app.client
+                && task.binding.client_revision() == old_revision
+                && matches!(task.state, TaskState::Queued | TaskState::Running)
+            {
+                if Self::cancel_active(&mut self.host, task).is_ok() {
+                    cleanup.cancelled += 1;
+                } else {
+                    cleanup.pending += 1;
+                }
+            }
+        }
+        cleanup
     }
 
     /// Trusted driver cleanup after authority has been withdrawn. The exact
@@ -294,17 +341,20 @@ impl NativeQueue {
         if !Arc::ptr_eq(&attempt.0.runtime, &self.runtime) {
             return Err(TaskError::StaleAttempt);
         }
-        self.cancel_active(attempt.0.id, true)
-    }
-
-    fn cancel_active(&mut self, id: u64, running_only: bool) -> Result<(), TaskError> {
-        let task = self.tasks.get_mut(&id).ok_or(TaskError::Missing)?;
-        if running_only && task.state != TaskState::Running {
+        let task = self
+            .tasks
+            .get_mut(&attempt.0.id)
+            .ok_or(TaskError::Missing)?;
+        if task.state != TaskState::Running {
             return Err(TaskError::StaleAttempt);
         }
+        Self::cancel_active(&mut self.host, task)
+    }
+
+    fn cancel_active(host: &mut NativeHost, task: &mut Task) -> Result<(), TaskError> {
         if matches!(task.state, TaskState::Queued | TaskState::Running) {
             if let Some(reservation) = &task.reservation {
-                self.host.cancel(reservation).map_err(TaskError::Native)?;
+                host.cancel(reservation).map_err(TaskError::Native)?;
                 task.reservation = None;
             }
             task.finish(TaskState::Cancelled, None);
