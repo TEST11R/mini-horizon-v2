@@ -408,3 +408,140 @@ fn queued_fence_persists_without_dispatch_and_old_proposal_cannot_win_twice() {
         Err(FenceConfirmationError::EpochChanged)
     );
 }
+
+#[test]
+fn actual_historical_backup_does_not_admit_post_checkpoint_task_again() {
+    use recovery::RecoveryAction;
+    use ssdb_storage::{BackupKey, export_backup, restore_backup};
+    use std::io::Cursor;
+
+    let temp = TempDir::new().unwrap();
+    let original = temp.path().join("task-original");
+    let restored = temp.path().join("task-restored");
+    let identity = Identity {
+        building: [57; 16],
+        flat: [59; 16],
+    };
+    let old_scope = Scope::initial(identity);
+    let new_scope = Scope {
+        epoch: number(2),
+        ..old_scope
+    };
+    let source_key = FlatKey::generate().unwrap();
+    let target_key = FlatKey::generate().unwrap();
+    let manifest_key = BackupKey::generate().unwrap();
+    let row_key = b"durable-queued-task";
+    let marker_key = b"inert-post-checkpoint-marker";
+    let queued = [b'Q', 4];
+    let finished = [b'T', 4];
+
+    provision(&original, identity, &source_key).unwrap();
+    let checkpoint_generation = commit_once(
+        &original,
+        old_scope,
+        &source_key,
+        RequestId([31; 16]),
+        &[Mutation::Put {
+            key: row_key,
+            value: &queued,
+        }],
+    )
+    .unwrap();
+    let checkpoint = Flat::open_scoped(&original, old_scope, &source_key).unwrap();
+    let queued_revision = number(checkpoint.get(row_key).unwrap().unwrap().version());
+    checkpoint.abort();
+    let mut backup = Vec::new();
+    export_backup(
+        RestoreSource {
+            path: &original,
+            scope: old_scope,
+            generation: checkpoint_generation,
+            key: &source_key,
+        },
+        &manifest_key,
+        &mut backup,
+    )
+    .unwrap();
+
+    let committed = commit_once(
+        &original,
+        old_scope,
+        &source_key,
+        RequestId([32; 16]),
+        &[
+            Mutation::CompareAndSet {
+                key: row_key,
+                expected_version: Some(queued_revision.get()),
+                value: &finished,
+            },
+            Mutation::Put {
+                key: marker_key,
+                value: b"disposable metadata only",
+            },
+        ],
+    )
+    .unwrap();
+    assert!(committed > checkpoint_generation);
+
+    restore_backup(
+        Cursor::new(&backup),
+        old_scope,
+        checkpoint_generation,
+        &source_key,
+        &manifest_key,
+        RestoreTarget {
+            path: &restored,
+            epoch: new_scope.epoch,
+            key: &target_key,
+        },
+    )
+    .unwrap();
+
+    let image = Flat::open_scoped(&restored, new_scope, &target_key).unwrap();
+    assert_eq!(image.generation(), checkpoint_generation);
+    assert!(image.get(marker_key).unwrap().is_none());
+    let restored_record = image.get(row_key).unwrap().unwrap();
+    assert_eq!(restored_record.value(), &queued);
+    assert_eq!(restored_record.version(), queued_revision.get());
+    let current = RecoveredRow {
+        key: TaskKey {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: ClientId::new("fixture.app").unwrap(),
+            task: number(19),
+        },
+        row_revision: number(restored_record.version()),
+        last_attempt: number(4),
+        state: RecordedState::Queued,
+    };
+    image.abort();
+    let plan = plan_scope(
+        &current.key.tenant,
+        &current.key.client,
+        old_scope.epoch,
+        new_scope.epoch,
+        [current.clone()],
+    )
+    .unwrap();
+    assert_eq!(
+        plan.rows()[&current.key].action,
+        RecoveryAction::ReconcileUnknownOutcome
+    );
+    assert_eq!(
+        plan.guard_queued_fence(new_scope.epoch, &current),
+        Err(QueuedFenceError::UnsafeState)
+    );
+
+    // Never resubmit a request on the restored copy. Check the original
+    // completion and the restored checkpoint independently and read-only.
+    let original_image = Flat::open_scoped(&original, old_scope, &source_key).unwrap();
+    assert_eq!(original_image.generation(), committed);
+    assert_eq!(
+        original_image.get(row_key).unwrap().unwrap().value(),
+        &finished
+    );
+    assert!(original_image.get(marker_key).unwrap().is_some());
+    original_image.abort();
+    let unchanged = Flat::open_scoped(&restored, new_scope, &target_key).unwrap();
+    assert_eq!(unchanged.generation(), checkpoint_generation);
+    assert_eq!(unchanged.get(row_key).unwrap().unwrap().value(), &queued);
+}

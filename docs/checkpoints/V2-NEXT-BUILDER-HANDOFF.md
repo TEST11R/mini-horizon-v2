@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: actual file-backed SSDB restore passed
+
+[Build 6 native encrypted restore](../build-log/BUILD-006-NATIVE-BACKUP-QUEUE.md)
+passed 19 pinned native storage tests in the allowed cloud fallback.
+A real encrypted checkpoint preceded inert metadata completion.
+Restoring the checkpoint under a new key and epoch exposed the old
+queued row, not the later marker; the V2 recovery planner refused
+a requeue fence. Both source and restored state were checked
+read-only after restoration. No task was replayed.
+
+The matching source is staged at
+`/mnt/arcum-lab/mini-horizon-v2/dot-build-native-backup-queued`.
+This is real native file/backup behavior, not an enrolled socket
+service, an isolated provider, product Terminal enrollment, or a
+restore of live customer data. Continue enrolled-service qualification
+only with verified input and an authorized socket-capable host.
+
 ## Latest: pinned Terminal Enrollment trait lab
 
 [Build 8 enrollment lab](../build-log/BUILD-008-ENROLLMENT-CONTRACT.md)
