@@ -1,6 +1,6 @@
 # Mini Horizon V2
 
-**Status: Build 4 in progress. Application registration, bootstrap, scoped bindings and one bounded native-host task run in memory. No federation or production qualification.**
+**Status: Build 5 in progress. Local native tasks run in memory; detached provider packages can be verified but not activated. No federation or production qualification.**
 
 Mini Horizon V2 is the capability-oriented successor to [Mini Horizon](https://github.com/TEST11R/mini-horizon). V2 is designed as a shared runtime in which applications declare the abilities they need, the runtime resolves and binds qualified capability providers, and applications consume those abilities through versioned asynchronous contracts.
 
@@ -43,9 +43,9 @@ Mini Horizon maintains an application-client catalogue for apps such as Terminal
 
 ## Repository status
 
-See [Build 4B evidence](docs/build-log/BUILD-004B.md) and [the foundation ADR](docs/adr/0001-foundation.md). Authorization is an embedding interface; no canonical Auth/AMF adapter or provider process launcher is included.
+See [Build 5A evidence](docs/build-log/BUILD-005A.md) and [the foundation ADR](docs/adr/0001-foundation.md). Authorization is an embedding interface; no canonical Auth/AMF adapter or provider process launcher is included.
 
-Run `sh ci/check.sh` with the repository-pinned Rust toolchain. The baseline has no registry dependencies.
+With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and then `sh ci/check.sh` for the offline checks.
 
 ## Source baseline
 

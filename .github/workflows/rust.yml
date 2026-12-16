@@ -19,4 +19,5 @@ jobs:
           git rev-parse HEAD
           rustc --version --verbose
           cargo --version
+          cargo fetch --locked
           sh ci/check.sh

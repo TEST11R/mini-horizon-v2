@@ -22,3 +22,5 @@ capacity is denied.
 The Build 4 local vertical slice passes. Next: Build 5 package admission then a
 qualified isolated provider host. Do not start external provider code until
 artifact verification, explicit authority and OS confinement are verified.
+
+Published: `0ab17d16f16746825e96b2c6aee92523691bf2dc`.

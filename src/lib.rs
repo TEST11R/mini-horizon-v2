@@ -23,5 +23,6 @@ pub mod bindings;
 pub mod bootstrap;
 pub mod contracts;
 pub mod native_host;
+pub mod provider_package;
 pub mod registry;
 pub mod tasks;

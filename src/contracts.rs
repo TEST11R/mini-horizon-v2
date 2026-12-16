@@ -46,7 +46,9 @@ logical_ids!(
     PublisherId,
     CapabilityId,
     ProviderId,
-    OperationId
+    OperationId,
+    PackageId,
+    PublisherKeyId
 );
 
 /// This initial contract supports an exact major and inclusive minor range.
@@ -75,6 +77,10 @@ impl SupportedVersions {
             min_minor,
             max_minor,
         })
+    }
+
+    pub fn bounds(self) -> (NonZeroU32, u32, u32) {
+        (self.major, self.min_minor, self.max_minor)
     }
 
     pub fn supports(self, contract: Version) -> bool {
