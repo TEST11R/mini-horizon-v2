@@ -9,7 +9,7 @@ use crate::provider_wire::unix::{
     probe_deadline,
 };
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ pub struct PackageContext<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SupervisionError {
     Full,
+    WrongQuarantine,
     Stale,
     Stage(StagingError),
     Peer(PeerError),
@@ -48,14 +49,45 @@ pub struct ObservedChannel {
     channel: Option<PeerHealthChannel>,
 }
 
-#[derive(Default)]
 pub struct ProbeSupervisor {
     candidates: BTreeMap<StageCoordinate, Candidate>,
+    capacity: usize,
     next: u64,
     identity: Arc<()>,
+    quarantine: Arc<()>,
 }
 
 impl ProbeSupervisor {
+    /// One supervisor owns only this quarantine's probes. A separate
+    /// quarantine cannot reclaim capacity or attach a health channel here.
+    pub fn new(quarantine: &Quarantine, capacity: NonZeroUsize) -> Self {
+        Self {
+            candidates: BTreeMap::new(),
+            capacity: capacity.get().min(MAX_CANDIDATES),
+            next: 0,
+            identity: Arc::new(()),
+            quarantine: Arc::clone(&quarantine.identity),
+        }
+    }
+
+    fn check_scope(&self, quarantine: &Quarantine) -> Result<(), SupervisionError> {
+        if !Arc::ptr_eq(&self.quarantine, &quarantine.identity) {
+            return Err(SupervisionError::WrongQuarantine);
+        }
+        Ok(())
+    }
+
+    /// Release bookkeeping for removed installations only. A still-staged
+    /// package, including one whose trust was withdrawn, must be explicitly
+    /// withdrawn or removed; cleanup cannot evict a current candidate.
+    pub fn reap_removed(&mut self, quarantine: &Quarantine) -> Result<usize, SupervisionError> {
+        self.check_scope(quarantine)?;
+        let before = self.candidates.len();
+        self.candidates
+            .retain(|_, candidate| quarantine.current(&candidate.stage).is_ok());
+        Ok(before - self.candidates.len())
+    }
+
     /// Called by a trusted embedding with the identity of a process it
     /// supervises. Does not start anything or imply package authorization.
     pub fn prepare(
@@ -64,11 +96,13 @@ impl ProbeSupervisor {
         stage: &StageId,
         expected: ExpectedPeer,
     ) -> Result<ProbeTicket, SupervisionError> {
+        self.check_scope(package.quarantine)?;
         package
             .quarantine
             .reverify(stage, package.core, package.trust)
             .map_err(SupervisionError::Stage)?;
-        if self.candidates.len() >= MAX_CANDIDATES
+        self.reap_removed(package.quarantine)?;
+        if self.candidates.len() >= self.capacity
             && !self.candidates.contains_key(&stage.coordinate)
         {
             return Err(SupervisionError::Full);
@@ -99,6 +133,7 @@ impl ProbeSupervisor {
         package: &PackageContext<'_>,
         ticket: &ProbeTicket,
     ) -> Result<&Candidate, SupervisionError> {
+        self.check_scope(package.quarantine)?;
         let candidate = self
             .candidates
             .get(&ticket.stage.coordinate)

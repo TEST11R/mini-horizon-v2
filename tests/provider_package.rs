@@ -300,7 +300,7 @@ fn health_custody_requires_current_stage_generation_and_trust() {
     let stage = quarantine
         .stage(verify(manifest.clone(), &signature, ARTIFACT, v(0), &trust).unwrap())
         .unwrap();
-    let mut supervisor = ProbeSupervisor::default();
+    let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
     let context = PackageContext {
         quarantine: &quarantine,
         core: v(0),
@@ -440,7 +440,7 @@ fn supervised_probe_budgets_both_publisher_checks_in_one_deadline() {
         core: v(0),
         trust: &trust,
     };
-    let mut supervisor = ProbeSupervisor::default();
+    let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
 
     for slow_on in [1, 2] {
         let ticket = supervisor.prepare(&context, &stage, expected).unwrap();
@@ -487,4 +487,84 @@ fn supervised_probe_budgets_both_publisher_checks_in_one_deadline() {
         );
         peer_fixture.join().unwrap();
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn removed_stages_release_only_their_own_supervisor_capacity() {
+    use mini_horizon_v2::provider_package::Quarantine;
+    use mini_horizon_v2::provider_package::supervised_health::{
+        PackageContext, ProbeSupervisor, SupervisionError,
+    };
+    use mini_horizon_v2::provider_wire::unix::linux_peer::ExpectedPeer;
+    use std::num::NonZeroUsize;
+
+    let mk_bin = || {
+        Quarantine::new(
+            NonZeroUsize::new(1024).unwrap(),
+            NonZeroUsize::new(2).unwrap(),
+        )
+    };
+    let (signing, trust, manifest) = fixture();
+    let mut own = mk_bin();
+    let mut foreign = mk_bin();
+    let signed = |version| {
+        let mut m = manifest.clone();
+        m.package_version = v(version);
+        let sig = signing.sign(&m.signing_bytes().unwrap()).to_bytes();
+        verify(m, &sig, ARTIFACT, v(0), &trust).unwrap()
+    };
+    let left = own.stage(signed(0)).unwrap();
+    let right = own.stage(signed(1)).unwrap();
+    let unrelated = foreign.stage(signed(0)).unwrap();
+    let mut supervisor = ProbeSupervisor::new(&own, NonZeroUsize::MIN);
+    let expected = ExpectedPeer {
+        pid: NonZeroU32::MIN,
+        uid: NonZeroU32::MIN,
+        gid: NonZeroU32::MIN,
+    };
+    let package = PackageContext {
+        quarantine: &own,
+        core: v(0),
+        trust: &trust,
+    };
+    let foreign_context = PackageContext {
+        quarantine: &foreign,
+        core: v(0),
+        trust: &trust,
+    };
+    assert!(supervisor.prepare(&package, &left, expected).is_ok());
+    assert!(matches!(
+        supervisor.prepare(&foreign_context, &unrelated, expected),
+        Err(SupervisionError::WrongQuarantine)
+    ));
+    assert_eq!(
+        supervisor.reap_removed(&foreign),
+        Err(SupervisionError::WrongQuarantine)
+    );
+    assert_eq!(supervisor.reap_removed(&own), Ok(0));
+    assert!(matches!(
+        supervisor.prepare(&package, &right, expected),
+        Err(SupervisionError::Full)
+    ));
+
+    own.remove(&left).unwrap();
+    assert!(
+        supervisor
+            .prepare(
+                &PackageContext {
+                    quarantine: &own,
+                    core: v(0),
+                    trust: &trust
+                },
+                &right,
+                expected
+            )
+            .is_ok()
+    );
+    assert_eq!(supervisor.withdraw(&left), Err(SupervisionError::Stale));
+    assert_eq!(supervisor.reap_removed(&own), Ok(0));
+    own.remove(&right).unwrap();
+    assert_eq!(supervisor.reap_removed(&own), Ok(1));
+    assert_eq!(supervisor.reap_removed(&own), Ok(0));
 }

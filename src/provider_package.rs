@@ -282,6 +282,8 @@ struct Staged {
 /// A bounded in-memory quarantine, not a package installer. No paths are
 /// accepted, no file is extracted, and nothing can be enabled or invoked.
 pub struct Quarantine {
+    #[cfg(target_os = "linux")]
+    identity: Arc<()>,
     packages: BTreeMap<StageCoordinate, Staged>,
     used: usize,
     max_bytes: usize,
@@ -291,6 +293,8 @@ pub struct Quarantine {
 impl Quarantine {
     pub fn new(max_bytes: NonZeroUsize, max_packages: NonZeroUsize) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            identity: Arc::new(()),
             packages: BTreeMap::new(),
             used: 0,
             max_bytes: max_bytes.get().min(128 * 1024 * 1024),
