@@ -1,8 +1,8 @@
 #!/bin/sh
 # Native storage tests use disposable files only, with no listener or live data.
 set -eu
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--fetch" ]; }; then
-    printf '%s\n' "Usage: sh ci/check-ssdb-storage.sh PATH_TO_EXACT_SSDB_SOURCE [--fetch]" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--fetch" ] && [ "$2" != "--crash" ]; }; then
+    printf '%s\n' "Usage: sh ci/check-ssdb-storage.sh PATH_TO_EXACT_SSDB_SOURCE [--fetch|--crash]" >&2
     exit 2
 fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
@@ -39,3 +39,25 @@ if [ "${2:-}" = "--fetch" ]; then
 fi
 cargo +1.89.0 test --locked --offline --manifest-path "$lab/Cargo.toml" \
     -p ssdb-storage --test receipts --test restore --test backup --test generation_write --test v2_storage_recovery
+
+# These upstream tests kill only their own named disposable child process.
+# Do not enable ignored strace/system-call injection cases here.
+if [ "${2:-}" = "--crash" ]; then
+    for name in \
+        sigkill_matrix_recovers_whole_transactions_and_releases_lock \
+        incremental_sigkill_preserves_atomic_receipts_during_append_and_compaction \
+        unprepared_abort_sigkill_preserves_exact_fence_or_no_receipt \
+        restore_sigkill_leaves_no_partial_destination
+    do
+        test_name="rack::tests::$name"
+        if cargo +1.89.0 test --locked --offline --manifest-path "$lab/Cargo.toml" \
+            -p ssdb-storage --lib "$test_name" -- --exact > "$lab/crash-output.log" 2>&1
+        then
+            cat "$lab/crash-output.log"
+            grep -F "test $test_name ... ok" "$lab/crash-output.log" >/dev/null
+        else
+            cat "$lab/crash-output.log" >&2
+            exit 4
+        fi
+    done
+fi
