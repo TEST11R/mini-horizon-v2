@@ -143,6 +143,11 @@ pub enum SnapshotReadMode {
     /// The trusted host already captured the requested window. It did
     /// not assert a complete snapshot or prove source EOF to this queue.
     CapturedPreview,
+    /// File identity checked by the trusted source under an exact pinned
+    /// read, not discovered or authenticated by this queue.
+    CapturedExact {
+        file_identity: [u8; 32],
+    },
 }
 
 /// Integrity metadata for this authorized local result; not a signature,
@@ -162,6 +167,12 @@ pub struct SnapshotResultReceipt {
 pub struct NativeSnapshotResult {
     pub receipt: SnapshotResultReceipt,
     pub bytes: Arc<[u8]>,
+}
+
+pub(crate) struct CapturedWindow<'a> {
+    pub read: SnapshotRead,
+    pub bytes: &'a [u8],
+    pub pin: Option<([u8; 32], [u8; 32])>,
 }
 
 #[derive(Eq, PartialEq)]
@@ -339,32 +350,42 @@ impl NativeQueue {
         self.submit_work(access, binding, idempotency, input, deadline)
     }
 
-    pub(crate) fn submit_captured_preview(
+    pub(crate) fn submit_captured_window(
         &mut self,
         access: &Access<'_>,
         binding: Binding,
         idempotency: NonZeroU64,
-        read: SnapshotRead,
-        bytes: &[u8],
+        capture: CapturedWindow<'_>,
         deadline: Instant,
     ) -> Result<Ticket, TaskError> {
         access.check(&binding)?;
-        let requested = read.length.get();
+        let requested = capture.read.length.get();
         if requested > MAX_SNAPSHOT_PREVIEW
-            || bytes.len() > requested
-            || read.offset.checked_add(requested).is_none()
+            || capture.bytes.len() > requested
+            || capture.read.offset.checked_add(requested).is_none()
         {
             return Err(TaskError::Unsupported);
         }
+        let mode = match capture.pin {
+            None => SnapshotReadMode::CapturedPreview,
+            Some((expected, verified)) => {
+                if expected == [0; 32] || verified != expected || capture.bytes.len() != requested {
+                    return Err(TaskError::Unsupported);
+                }
+                SnapshotReadMode::CapturedExact {
+                    file_identity: verified,
+                }
+            }
+        };
         self.submit_work(
             access,
             binding,
             idempotency,
             TaskWork::Snapshot {
-                read,
-                mode: SnapshotReadMode::CapturedPreview,
+                read: capture.read,
+                mode,
                 end_of_snapshot: false,
-                bytes,
+                bytes: capture.bytes,
             },
             deadline,
         )
@@ -378,7 +399,9 @@ impl NativeQueue {
         let limit = match mode {
             SnapshotReadMode::Exact => MAX_SNAPSHOT_SLICE,
             SnapshotReadMode::Preview => MAX_SNAPSHOT_PREVIEW,
-            SnapshotReadMode::CapturedPreview => return Err(TaskError::Unsupported),
+            SnapshotReadMode::CapturedPreview | SnapshotReadMode::CapturedExact { .. } => {
+                return Err(TaskError::Unsupported);
+            }
         };
         if read.length.get() > limit {
             return Err(TaskError::Unsupported);
@@ -390,7 +413,9 @@ impl NativeQueue {
         let end = match mode {
             SnapshotReadMode::Exact => requested_end,
             SnapshotReadMode::Preview => requested_end.min(snapshot.len()),
-            SnapshotReadMode::CapturedPreview => return Err(TaskError::Unsupported),
+            SnapshotReadMode::CapturedPreview | SnapshotReadMode::CapturedExact { .. } => {
+                return Err(TaskError::Unsupported);
+            }
         };
         let slice = snapshot
             .get(read.offset..end)
@@ -416,7 +441,7 @@ impl NativeQueue {
             TaskWork::Add(_) => ("arcum.host.arithmetic", "checked-add"),
             TaskWork::DiscardedSnapshot => return Err(TaskError::Unsupported),
             TaskWork::Snapshot {
-                mode: SnapshotReadMode::Exact,
+                mode: SnapshotReadMode::Exact | SnapshotReadMode::CapturedExact { .. },
                 ..
             } => ("arcum.host.snapshot", "read-slice"),
             TaskWork::Snapshot {

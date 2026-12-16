@@ -14,8 +14,9 @@ use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
 use crate::registry::Catalogues;
 use crate::tasks::{
-    Access, CheckedAdd, NativeCleanup, NativeQueue, NativeSnapshotResult, SnapshotRead, Start,
-    TaskAttempt, TaskError, TaskEvent, TaskProgress, TaskSnapshot, TaskState, Ticket,
+    Access, CapturedWindow, CheckedAdd, NativeCleanup, NativeQueue, NativeSnapshotResult,
+    SnapshotRead, Start, TaskAttempt, TaskError, TaskEvent, TaskProgress, TaskSnapshot, TaskState,
+    Ticket,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -37,13 +38,25 @@ pub struct NativeSnapshotSubmission<'a> {
 /// preview. The host must independently verify the source's authorization,
 /// requested offset, length and returned bytes. No path or file handle crosses
 /// this interface, and the app-facing client cannot construct a native task.
-pub struct NativeCapturedPreviewSubmission<'a> {
+pub struct NativeCapturedWindowSubmission<'a> {
     pub resource: &'a ResourceScope,
     pub binding: Binding,
     pub idempotency: NonZeroU64,
     pub read: SnapshotRead,
     pub bytes: &'a [u8],
     pub deadline: Instant,
+}
+
+pub type NativeCapturedPreviewSubmission<'a> = NativeCapturedWindowSubmission<'a>;
+
+/// An exact window with an independently checked file identity. The
+/// host gets the expected pin from its authorized request and the verified
+/// pin from the trusted source's exact successful read. The core compares
+/// the two pins but cannot authenticate a producer or prove filesystem state.
+pub struct NativeCapturedExactSubmission<'a> {
+    pub window: NativeCapturedWindowSubmission<'a>,
+    pub expected_file_identity: [u8; 32],
+    pub verified_file_identity: [u8; 32],
 }
 
 pub struct LocalRuntime<'trust> {
@@ -294,15 +307,48 @@ impl<'trust> LocalRuntime<'trust> {
         input: NativeCapturedPreviewSubmission<'_>,
     ) -> Result<Ticket, TaskError> {
         self.with_task_access(manifest, evidence, Some(input.resource), |queue, access| {
-            queue.submit_captured_preview(
+            queue.submit_captured_window(
                 access,
                 input.binding,
                 input.idempotency,
-                input.read,
-                input.bytes,
+                CapturedWindow {
+                    read: input.read,
+                    bytes: input.bytes,
+                    pin: None,
+                },
                 input.deadline,
             )
         })
+    }
+
+    /// Ingest a verified exact capture under the exact-read grant.
+    /// A short response or different source pin is rejected, without
+    /// claiming the supplied file identity was authenticated by V2.
+    pub fn submit_native_captured_exact(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        input: NativeCapturedExactSubmission<'_>,
+    ) -> Result<Ticket, TaskError> {
+        let window = input.window;
+        self.with_task_access(
+            manifest,
+            evidence,
+            Some(window.resource),
+            |queue, access| {
+                queue.submit_captured_window(
+                    access,
+                    window.binding,
+                    window.idempotency,
+                    CapturedWindow {
+                        read: window.read,
+                        bytes: window.bytes,
+                        pin: Some((input.expected_file_identity, input.verified_file_identity)),
+                    },
+                    window.deadline,
+                )
+            },
+        )
     }
 
     /// Host-driver operation, not part of the application interface.

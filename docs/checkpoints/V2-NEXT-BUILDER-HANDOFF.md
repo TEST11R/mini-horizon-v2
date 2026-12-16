@@ -5,6 +5,18 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: native exact-window capture keeps the authorized source pin
+
+[Build 4 exact window](../build-log/BUILD-004-PINNED-EXACT-WINDOW.md)
+passed 69 VPS core tests, strict Clippy, formatting and release.
+The trusted host can now supply a complete exact read window
+without loading the whole file. It needs the exact-read grant,
+full requested bytes up to 32 KiB, and matching nonzero expected
+and verified file identities. Identical bytes from a different
+file version are a different idempotent input. The source must
+still verify those identities; comparing pins is not provenance
+or proof of a live Terminal operation.
+
 ## Latest: pinned Terminal lab passes a verified-window-shaped preview
 
 [Build 8 preview capture lab](../build-log/BUILD-008-CAPTURED-TERMINAL-PREVIEW.md)

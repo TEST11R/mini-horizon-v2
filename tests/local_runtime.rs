@@ -1146,7 +1146,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     use mini_horizon_v2::bindings::ResourceScope;
     use mini_horizon_v2::contracts::AppResourceId;
     use mini_horizon_v2::local_runtime::{
-        NativeCapturedPreviewSubmission, NativeSnapshotSubmission,
+        NativeCapturedExactSubmission, NativeCapturedPreviewSubmission, NativeSnapshotSubmission,
     };
     use mini_horizon_v2::tasks::{SnapshotRead, SnapshotReadMode};
 
@@ -1204,7 +1204,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             },
             NonZeroUsize::MIN,
         ),
-        NonZeroUsize::new(8).unwrap(),
+        NonZeroUsize::new(9).unwrap(),
     );
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
@@ -1718,6 +1718,74 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         runtime.start_native_for_resource(&one, b"app-one", &exact, &replay),
         Ok(Start::Unchanged(TaskState::Completed))
     ));
+
+    // Pinned exact readback neither accepts a short preview nor reuses a
+    // previous receipt if the trusted identity changed with identical bytes.
+    let pin = [19; 32];
+    let exact_key = NonZeroU64::new(102).unwrap();
+    let submit_pinned =
+        |runtime: &mut LocalRuntime<'_>, supplied: &[u8], expected, verified, preview_grant| {
+            let scoped = if preview_grant {
+                preview_binding(runtime)
+            } else {
+                binding(runtime)
+            };
+            runtime.submit_native_captured_exact(
+                &one,
+                b"app-one",
+                NativeCapturedExactSubmission {
+                    window: NativeCapturedPreviewSubmission {
+                        resource: &exact,
+                        binding: scoped,
+                        idempotency: exact_key,
+                        read: window,
+                        bytes: supplied,
+                        deadline,
+                    },
+                    expected_file_identity: expected,
+                    verified_file_identity: verified,
+                },
+            )
+        };
+    for (bytes, expected, verified, preview_grant) in [
+        (b"XYZ".as_slice(), pin, pin, false),
+        (b"WXYZ".as_slice(), pin, [20; 32], false),
+        (b"WXYZ".as_slice(), [0; 32], [0; 32], false),
+        (b"WXYZ".as_slice(), pin, pin, true),
+    ] {
+        assert!(matches!(
+            submit_pinned(&mut runtime, bytes, expected, verified, preview_grant),
+            Err(TaskError::Unsupported)
+        ));
+    }
+    let pinned = submit_pinned(&mut runtime, b"WXYZ", pin, pin, false).unwrap();
+    assert!(matches!(
+        submit_pinned(&mut runtime, b"WXYZ", [20; 32], [20; 32], false),
+        Err(TaskError::Conflict)
+    ));
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&one, b"app-one", &exact, &pinned)
+        .unwrap()
+    else {
+        panic!("a verified exact window should start");
+    };
+    assert_eq!(
+        runtime.finish_native_for_resource(&one, b"app-one", &exact, &attempt),
+        Ok(TaskState::Completed)
+    );
+    let exact_output = runtime
+        .client(&one, b"app-one")
+        .unwrap()
+        .read_snapshot_output(&exact, &pinned)
+        .unwrap()
+        .unwrap();
+    assert_eq!(exact_output.bytes.as_ref(), b"WXYZ");
+    assert_eq!(exact_output.receipt.offset, window.offset);
+    assert_eq!(
+        exact_output.receipt.mode,
+        SnapshotReadMode::CapturedExact { file_identity: pin }
+    );
+    assert!(!exact_output.receipt.end_of_snapshot);
 
     // A fenced app's retained bytes must no longer consume another
     // authorized app's byte budget. No backing path or provider is involved.
