@@ -183,3 +183,11 @@ intent identity only after the enrolled client acknowledged the write.
 The intent contains the verified manifest digest and survived restart.
 Production event allocation and authenticated reconciliation after an
 uncertain write remain open.
+
+## Build 6T update
+
+[Build 6T](../build-log/BUILD-006T.md) verified that a rebuilt audit adapter
+cannot reuse an occupied intent row to trigger another backend handoff.
+It also exercised a real committed intent with its acknowledgement
+discarded at the adapter. The persisted row was recovered by an enrolled
+read, while the uncertain handoff stayed denied.

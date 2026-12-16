@@ -380,11 +380,27 @@ impl LaunchAudit for LiveAudit<'_> {
     }
 }
 
+// Simulates the embedding losing the acknowledgement after a real native commit.
+struct LoseAuditAcknowledgement<'a>(&'a dyn LaunchAudit);
+
+impl LaunchAudit for LoseAuditAcknowledgement<'_> {
+    fn record_intent(
+        &self,
+        scope: &LaunchScope<'_>,
+        manifest: &PackageManifest,
+        approval: &LaunchApproval,
+    ) -> Result<NonZeroU128, LaunchAuditFailure> {
+        self.0.record_intent(scope, manifest, approval)?;
+        Err(LaunchAuditFailure::Unconfirmed)
+    }
+}
+
 #[test]
 fn launch_intent_and_outcome_have_separate_durable_rows() {
     // These two columns and event values belong only to this disposable lab.
     const INTENT_ROW: u64 = 31;
     const OUTCOME_ROW: u64 = 32;
+    const UNCERTAIN_ROW: u64 = 33;
     const INTENT_PREFIX: &str = "intent:tenant-a/host-a/install-a";
     const OUTCOME: &str = "outcome:fixture-abandoned-before-spawn";
     const AUTHORITY_REVISION: i64 = 7;
@@ -398,7 +414,7 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
         "auditwriter",
         Profile::Private,
         &deploy::ResourcePolicy {
-            wake_maximum: 8,
+            wake_maximum: 10,
             ..deploy::ResourcePolicy::default()
         },
     )
@@ -498,10 +514,54 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
             ),
             Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
         ));
+
+        let uncertain = LiveAudit {
+            session: &session,
+            row: UNCERTAIN_ROW,
+            request: std::cell::Cell::new(Some([40; 16])),
+        };
+        assert!(matches!(
+            with_authorized_image(
+                &package,
+                &scope,
+                Some(&authority),
+                Some(&LoseAuditAcknowledgement(&uncertain)),
+                |_, _, _| panic!("uncertain audit intent reached backend")
+            ),
+            Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
+        ));
     });
 
     let intent_version = with_service(&deployment, &["auditwriter", "auditneighbor"], || {
         let session = Session::open(&audit).unwrap();
+        // Reconstruct the adapter after restart, with no in-memory marker
+        // from the first handoff. A new request cannot claim the same row.
+        let retry = LiveAudit {
+            session: &session,
+            row: INTENT_ROW,
+            request: std::cell::Cell::new(Some([39; 16])),
+        };
+        assert!(matches!(
+            with_authorized_image(
+                &package,
+                &scope,
+                Some(&authority),
+                Some(&retry),
+                |_, _, _| panic!("previously committed audit intent handed off again")
+            ),
+            Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
+        ));
+        let Outcome::Data { bytes, .. } = session.read([41; 16], UNCERTAIN_ROW, &[0, 1]).unwrap()
+        else {
+            panic!("the committed intent with a lost acknowledgement was missing");
+        };
+        assert_eq!(
+            decode_scalars(&bytes).unwrap(),
+            vec![
+                Scalar::Text(expected_intent.as_str().into()),
+                Scalar::Integer(AUTHORITY_REVISION)
+            ]
+        );
         let Outcome::Data { version, bytes } = session.read([32; 16], INTENT_ROW, &[0, 1]).unwrap()
         else {
             panic!("launch intent did not survive restart");
