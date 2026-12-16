@@ -15,3 +15,5 @@ locked offline tests (33 passed, zero failed/ignored), and release build
 passed. The new regression covers either evidence missing, both present,
 foreign scope, different attempt/digest and stale epoch. No live SSDB,
 actual destination closure or qualification of Build 5 is claimed here.
+
+Published: `fc4a33639fdfd73c102c70396b7f7ece2fc7e77c`.
