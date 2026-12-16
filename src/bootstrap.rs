@@ -6,6 +6,7 @@ use crate::contracts::{
     SupportedVersions, TenantId, Version,
 };
 use crate::registry::{Catalogues, INITIAL_CATALOGUE_REVISION, RegistryError, prefer_provider};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
@@ -35,6 +36,53 @@ pub struct Manifest {
     pub requirements: Vec<Requirement>,
 }
 
+/// Content identifier for an exact V2 client manifest. This is not a
+/// signature, caller identity, proof that the issuer enrolled it, or a grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ManifestFingerprint([u8; 32]);
+
+impl ManifestFingerprint {
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl Manifest {
+    /// Hash the exact manifest accepted by this catalogue. Requirement list
+    /// order is significant, matching Manifest equality; operation sets are
+    /// ordered by the existing typed identity. Tenant and proof are separate.
+    pub fn fingerprint(&self) -> Result<ManifestFingerprint, BootstrapError> {
+        validate_manifest(self)?;
+        let mut hash = Sha256::new();
+        hash.update(b"mini-horizon-v2/client-manifest-fingerprint/v1\0");
+        fn identifier(hash: &mut Sha256, id: &str) {
+            hash.update((id.len() as u16).to_be_bytes());
+            hash.update(id.as_bytes());
+        }
+
+        identifier(&mut hash, self.client.id.as_str());
+        identifier(&mut hash, self.client.publisher.as_str());
+        let version = self.client.manifest_version;
+        for part in [version.major.get(), version.minor, version.patch] {
+            hash.update(part.to_be_bytes());
+        }
+        hash.update((self.requirements.len() as u16).to_be_bytes());
+        for requirement in &self.requirements {
+            identifier(&mut hash, requirement.capability.as_str());
+            let (major, min, max) = requirement.versions.bounds();
+            for part in [major.get(), min, max] {
+                hash.update(part.to_be_bytes());
+            }
+            hash.update([u8::from(requirement.required)]);
+            hash.update((requirement.operations.len() as u16).to_be_bytes());
+            for operation in &requirement.operations {
+                identifier(&mut hash, operation.as_str());
+            }
+        }
+        Ok(ManifestFingerprint(hash.finalize().into()))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Requirement {
     pub capability: CapabilityId,
@@ -62,6 +110,7 @@ pub enum ClientState {
 pub struct RegistrationView {
     pub identity: VerifiedApp,
     pub manifest_version: Version,
+    pub manifest_fingerprint: ManifestFingerprint,
     pub deployment_revision: NonZeroU64,
 }
 
@@ -155,6 +204,7 @@ impl ApplicationClients {
     ) -> Result<RegistrationView, BootstrapError> {
         let identity = authenticate(verifier, evidence, &manifest)?;
         let manifest_version = manifest.client.manifest_version;
+        let manifest_fingerprint = manifest.fingerprint()?;
         catalogues
             .register_client(&identity.tenant, manifest.client.clone())
             .map_err(BootstrapError::Registry)?;
@@ -163,6 +213,7 @@ impl ApplicationClients {
         Ok(RegistrationView {
             identity,
             manifest_version,
+            manifest_fingerprint,
             deployment_revision: INITIAL_CATALOGUE_REVISION,
         })
     }
@@ -282,6 +333,7 @@ impl ApplicationClients {
         Ok(RegistrationView {
             identity,
             manifest_version: record.descriptor.manifest_version,
+            manifest_fingerprint: manifest.fingerprint()?,
             deployment_revision: record.revision,
         })
     }

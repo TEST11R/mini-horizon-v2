@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: the catalogue identifies the exact accepted app manifest
+
+[Build 2 manifest fingerprint](../build-log/BUILD-002-EXACT-MANIFEST-FINGERPRINT.md)
+passed 69 VPS core tests, strict Clippy, formatting and offline
+release. An accepted registration now includes a deterministic
+fingerprint of its exact manifest. A same-version replacement with
+different capabilities has a different fingerprint and fences the
+old readback. The fingerprint is content metadata, not a trusted
+issuer signature, a current Ship grant, or a product enrollment.
+
+The first real Terminal pilot must use separately verified app,
+publisher and exact-manifest evidence and current per-member Ship
+authority. Use one granted member, a second member of the same
+Terminal app and device without the grant, then withdraw the first
+member's grant and confirm old delivery fails. Keep that membership
+at Terminal's boundary, not in Horizon's app catalogue.
+
 ## Latest: a signed local SSDB record survives a V2 launch refusal
 
 [Build 5 signed audit composition](../build-log/BUILD-005-SIGNED-NATIVE-LAUNCH-AUDIT.md)

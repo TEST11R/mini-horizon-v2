@@ -1182,3 +1182,78 @@ fn cyclic_capability_dependencies_refuse_a_startup_order() {
     );
     assert!(plan.startup_order.is_empty());
 }
+
+#[test]
+fn exact_manifest_fingerprint_is_stable_and_fenced_across_same_version_replacement() {
+    let (verifier, mut manifest) = fixture();
+    manifest
+        .requirements
+        .push(requirement("optional.read", false));
+    let original = manifest.fingerprint().unwrap();
+    assert_eq!(manifest.clone().fingerprint().unwrap(), original);
+    let mut variations = vec![manifest.clone(); 7];
+    variations[0].client.id = ClientId::new("arcum.other").unwrap();
+    variations[1].client.publisher = PublisherId::new("other").unwrap();
+    variations[2].client.manifest_version.patch = 1;
+    variations[3].requirements[0].required = false;
+    variations[4].requirements[0].versions = SupportedVersions::new(NonZeroU32::MIN, 0, 2).unwrap();
+    variations[5].requirements[0]
+        .operations
+        .insert(OperationId::new("preview").unwrap());
+    variations[6].requirements.swap(0, 1);
+    assert!(
+        variations
+            .iter()
+            .all(|value| value.fingerprint().unwrap() != original)
+    );
+    let mut malformed = manifest.clone();
+    malformed
+        .requirements
+        .push(manifest.requirements[0].clone());
+    assert_eq!(
+        malformed.fingerprint(),
+        Err(BootstrapError::InvalidManifest)
+    );
+
+    let mut catalogue = Catalogues::default();
+    let mut clients = ApplicationClients::default();
+    let enrolled = clients
+        .enroll(
+            &mut catalogue,
+            Some(&verifier),
+            b"fixture",
+            manifest.clone(),
+        )
+        .unwrap();
+    assert_eq!(enrolled.manifest_fingerprint, original);
+    assert_eq!(
+        clients
+            .registration(&catalogue, Some(&verifier), b"fixture", &manifest)
+            .unwrap(),
+        enrolled
+    );
+    let replacement = variations.remove(5);
+    let next = clients
+        .replace(
+            &mut catalogue,
+            Some(&verifier),
+            b"fixture",
+            replacement.clone(),
+            enrolled.deployment_revision,
+        )
+        .unwrap();
+    assert!(matches!(
+        clients.registration(&catalogue, Some(&verifier), b"fixture", &manifest),
+        Err(BootstrapError::Denied)
+    ));
+    let current = clients
+        .registration(&catalogue, Some(&verifier), b"fixture", &replacement)
+        .unwrap();
+    assert_eq!(current.manifest_version, enrolled.manifest_version);
+    assert_eq!(current.deployment_revision, next);
+    assert_eq!(
+        current.manifest_fingerprint,
+        replacement.fingerprint().unwrap()
+    );
+    assert_ne!(current.manifest_fingerprint, enrolled.manifest_fingerprint);
+}
