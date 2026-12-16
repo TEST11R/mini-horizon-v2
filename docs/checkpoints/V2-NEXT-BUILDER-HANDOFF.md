@@ -5,6 +5,17 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a signed local SSDB record survives a V2 launch refusal
+
+[Build 5 signed audit composition](../build-log/BUILD-005-SIGNED-NATIVE-LAUNCH-AUDIT.md)
+passed all three selected checks on disposable Cloud. Actual V2
+prelaunch code used real signed local SSDB ordered append for its
+audit sink. A nonmember cannot write intent or hand off the image.
+After a signed append succeeds, withdrawing the fixture launch grant
+blocks handoff; the exact acknowledged ID remains available and a
+separate signed reader confirms the protected row. No provider,
+listener, production grant or service was executed.
+
 ## Latest: a refused provider handoff preserves its recorded intent
 
 [Build 5 handoff audit](../build-log/BUILD-005-ACKNOWLEDGED-INTENT-REFUSALS.md)

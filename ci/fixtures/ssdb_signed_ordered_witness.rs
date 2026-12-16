@@ -404,6 +404,209 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         (&dispatch, TARGET.epoch, id(written))
     );
 
+    // A separate byte marker records a pre-launch intent, not an external
+    // effect. The V2 package backend must not run when the grant changes.
+    use mini_horizon_v2::contracts::{
+        CapabilityId, InstallationId, NativeHostId, OperationId, PackageId, ProviderId,
+        PublisherId, PublisherKeyId, SupportedVersions, TenantId, Version,
+    };
+    use mini_horizon_v2::provider_package::launch::{
+        LaunchApproval, LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError,
+        LaunchRefusal, LaunchScope, PostIntentRefusal, with_authorized_image,
+    };
+    use mini_horizon_v2::provider_package::supervised_health::PackageContext;
+    use mini_horizon_v2::provider_package::{PackageManifest, PublisherTrust, Quarantine, verify};
+    use std::cell::Cell;
+    use std::num::{NonZeroU32, NonZeroU128};
+    use std::time::{Duration, Instant};
+
+    struct Publisher([u8; 32]);
+    impl PublisherTrust for Publisher {
+        fn public_key(&self, _: &PackageManifest) -> Option<[u8; 32]> {
+            Some(self.0)
+        }
+    }
+    struct TestLaunchAuthority<'a> {
+        scope: &'a LaunchScope<'a>,
+        manifest: &'a PackageManifest,
+        approval: &'a LaunchApproval,
+        current: &'a Cell<bool>,
+    }
+    impl LaunchAuthority for TestLaunchAuthority<'_> {
+        fn approve_launch(
+            &self,
+            scope: &LaunchScope<'_>,
+            manifest: &PackageManifest,
+        ) -> Result<LaunchApproval, LaunchRefusal> {
+            if scope != self.scope || manifest != self.manifest || !self.current.get() {
+                return Err(LaunchRefusal::Denied);
+            }
+            Ok(self.approval.clone())
+        }
+    }
+    struct FixtureAuditSink<F>(F);
+    impl<F> LaunchAudit for FixtureAuditSink<F>
+    where
+        F: Fn(
+            &LaunchScope<'_>,
+            &PackageManifest,
+            &LaunchApproval,
+        ) -> Result<NonZeroU128, LaunchAuditFailure>,
+    {
+        fn record_intent(
+            &self,
+            scope: &LaunchScope<'_>,
+            manifest: &PackageManifest,
+            approval: &LaunchApproval,
+        ) -> Result<NonZeroU128, LaunchAuditFailure> {
+            (self.0)(scope, manifest, approval)
+        }
+    }
+    use ed25519_dalek::Signer;
+    use sha2::{Digest, Sha256};
+    let artifact = b"inert signed launch-audit fixture";
+    let version = Version {
+        major: NonZeroU32::MIN,
+        minor: 0,
+        patch: 0,
+    };
+    let manifest = PackageManifest {
+        format: 1,
+        package: PackageId::new("fixture.package").unwrap(),
+        publisher: PublisherId::new("fixture.publisher").unwrap(),
+        key: PublisherKeyId::new("fixture.key").unwrap(),
+        package_version: version,
+        provider: ProviderId::new("fixture.provider").unwrap(),
+        capability: CapabilityId::new("fixture.capability").unwrap(),
+        operations: [OperationId::new("read").unwrap()].into(),
+        core_compatibility: SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap(),
+        artifact_bytes: artifact.len().try_into().unwrap(),
+        sha256: Sha256::digest(artifact).into(),
+    };
+    let publisher_signer = SigningKey::from_bytes(&[112; 32]);
+    let publisher = Publisher(publisher_signer.verifying_key().to_bytes());
+    let signature = publisher_signer
+        .sign(&manifest.signing_bytes().unwrap())
+        .to_bytes();
+    let mut quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let stage = quarantine
+        .stage(verify(manifest.clone(), &signature, artifact, version, &publisher).unwrap())
+        .unwrap();
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let host = NativeHostId::new("fixture.native").unwrap();
+    let scope = LaunchScope {
+        tenant: &tenant,
+        host: &host,
+        installation: &stage,
+        deadline: Instant::now() + Duration::from_secs(10),
+    };
+    let approval = LaunchApproval {
+        installation: InstallationId::new("fixture.provider-installation").unwrap(),
+        revision: id(7),
+    };
+    let context = PackageContext {
+        quarantine: &quarantine,
+        core: version,
+        trust: &publisher,
+    };
+    let current = Cell::new(true);
+    let authority = TestLaunchAuthority {
+        scope: &scope,
+        manifest: &manifest,
+        approval: &approval,
+        current: &current,
+    };
+    let intent_request = [210; 16];
+    let intent = NonZeroU128::new(u128::from_be_bytes(intent_request)).unwrap();
+    // This is a fixture representation, not a new production format.
+    let mut launch_marker = Vec::new();
+    launch_marker.extend_from_slice(&manifest.sha256);
+    launch_marker.extend_from_slice(&approval.revision.get().to_be_bytes());
+    launch_marker.extend_from_slice(approval.installation.as_str().as_bytes());
+    let intent_append = nsoe::Request {
+        id: intent_request,
+        target,
+        operation: nsoe::Operation::Insert {
+            row: id(2),
+            values: vec![Value::Bytes(&launch_marker)],
+        },
+    }
+    .encode()
+    .unwrap();
+    let audit = FixtureAuditSink(
+        |passed_scope: &LaunchScope<'_>,
+         passed_manifest: &PackageManifest,
+         passed_approval: &LaunchApproval| {
+            assert_eq!(passed_scope, &scope);
+            assert_eq!(passed_manifest, &manifest);
+            assert_eq!(passed_approval, &approval);
+            let generation = send(
+                &prove(Operation::OrderedAppend(&intent_append), writer),
+                &intent_append,
+            )
+            .map_err(|_| LaunchAuditFailure::Unconfirmed)?;
+            assert_eq!(generation, 6);
+            current.set(false);
+            Ok(intent)
+        },
+    );
+    desk.revoke_stream_membership(writer.id).unwrap();
+    assert!(matches!(
+        with_authorized_image(
+            &context,
+            &scope,
+            Some(&authority),
+            Some(&audit),
+            |_, _, _, _| panic!("unconfirmed audit handed off the provider")
+        ),
+        Err(LaunchError::Audit(LaunchAuditFailure::Unconfirmed))
+    ));
+    assert_eq!(
+        ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
+        written
+    );
+    desk.grant_stream_membership(writer.id, table).unwrap();
+    let refused = with_authorized_image(
+        &context,
+        &scope,
+        Some(&authority),
+        Some(&audit),
+        |_, _, _, _| panic!("revoked launch handed off the image"),
+    )
+    .unwrap_err();
+    assert_eq!(refused.acknowledged_intent(), Some(intent));
+    assert!(matches!(
+        refused,
+        LaunchError::RefusedAfterIntent {
+            reason: PostIntentRefusal::Authority(LaunchRefusal::Denied),
+            ..
+        }
+    ));
+    let read_intent = nsoe::Request {
+        id: [211; 16],
+        target,
+        operation: nsoe::Operation::Read {
+            row: id(2),
+            projection: &[0],
+        },
+    }
+    .encode()
+    .unwrap();
+    let saved_intent = office
+        .read_nsoe(
+            &desk,
+            &prove(Operation::NsoeRead(&read_intent), reader),
+            &read_intent,
+            |_, _, _| true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_intent.version(), 6);
+    assert_eq!(
+        nsoe::decode_projection(saved_intent.value()).unwrap(),
+        [Value::Bytes(&launch_marker)]
+    );
+
     desk.revoke_stream_membership(writer.id).unwrap();
     assert!(matches!(
         send(&prove(Operation::OrderedAppend(&append), writer), &append),
@@ -413,6 +616,6 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     assert!(matches!(read_witness(), Err(Error::Forbidden)));
     assert_eq!(
         ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
-        written
+        6
     );
 }

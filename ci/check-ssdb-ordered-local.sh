@@ -32,5 +32,33 @@ run_exact nsoe::typed_projection_cursor_tests::ordered_append_digest_is_distinct
 run_exact ordered_stream_read_membership_survives_reconnect_and_revocation \
     -p ssdb-reception --test intake
 
-run_exact v2_signed_ordered_witness_guards_one_exact_terminal_write \
-    -p ssdb-reception --test v2_signed_ordered_witness
+# Link the actual V2 pre-launch implementation without changing SSDB's lock.
+cargo +1.89.0 build --locked --offline --lib \
+    --manifest-path "$here/../Cargo.toml" --target-dir "$lab/horizon-target"
+cargo +1.89.0 rustc --locked --offline --message-format=json-render-diagnostics \
+    -p ssdb-reception --test v2_signed_ordered_witness -- \
+    -L "dependency=$lab/horizon-target/debug/deps" \
+    --extern "mini_horizon_v2=$lab/horizon-target/debug/libmini_horizon_v2.rlib" \
+    > "$lab/witness-build.jsonl"
+test_binary=$(python3 - "$lab/witness-build.jsonl" <<'PYTEST'
+import json
+import sys
+
+with open(sys.argv[1]) as output:
+    executable, = [
+        event["executable"]
+        for event in map(json.loads, output)
+        if event.get("reason") == "compiler-artifact"
+        and event["target"]["name"] == "v2_signed_ordered_witness"
+        and event.get("executable")
+    ]
+print(executable)
+PYTEST
+)
+name=v2_signed_ordered_witness_guards_one_exact_terminal_write
+"$test_binary" "$name" --exact > "$lab/test.log" 2>&1 || {
+    cat "$lab/test.log" >&2
+    exit 1
+}
+cat "$lab/test.log"
+grep -F "test $name ... ok" "$lab/test.log" >/dev/null
