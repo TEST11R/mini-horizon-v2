@@ -351,7 +351,9 @@ mod binding_cases {
     #[test]
     fn native_queue_requires_scoped_access_for_submit_drive_and_result() {
         use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
-        use mini_horizon_v2::tasks::{Access, CheckedAdd, NativeQueue, TaskError, TaskState};
+        use mini_horizon_v2::tasks::{
+            Access, CheckedAdd, NativeQueue, TaskError, TaskEvent, TaskState,
+        };
         use std::num::NonZeroUsize;
         use std::time::{Duration, Instant};
 
@@ -483,7 +485,19 @@ mod binding_cases {
             q.observe(&access, &ticket),
             Ok((TaskState::Completed, Some(42)))
         );
-        assert_eq!(q.snapshot(&access, &ticket).unwrap().revision, 2);
+        assert_eq!(q.snapshot(&access, &ticket).unwrap().revision, 3);
+        assert_eq!(
+            q.progress(&access, &ticket).unwrap(),
+            [
+                TaskEvent::Queued,
+                TaskEvent::Started,
+                TaskEvent::Terminal(TaskState::Completed)
+            ]
+        );
+        assert_eq!(
+            q.progress(&other, &ticket),
+            Err(TaskError::Binding(BindingError::Denied))
+        );
         assert_eq!(q.collect_expired(), 0);
         grant.0.set(false);
         assert_eq!(

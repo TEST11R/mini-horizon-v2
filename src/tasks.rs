@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PER_CLIENT_LIMIT: usize = 32;
+const PER_TENANT_LIMIT: usize = 64;
 const MAX_LIFETIME: Duration = Duration::from_secs(60);
 
 pub struct Access<'a> {
@@ -47,6 +48,14 @@ pub enum TaskState {
     Failed,
     Cancelled,
     Expired,
+}
+
+/// Bounded local progress history. It is not a cross-process event stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskEvent {
+    Queued,
+    Started,
+    Terminal(TaskState),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +94,15 @@ struct Task {
     deadline: Instant,
     state: TaskState,
     result: Option<u64>,
+    events: Vec<TaskEvent>,
+}
+
+impl Task {
+    fn finish(&mut self, state: TaskState, result: Option<u64>) {
+        self.state = state;
+        self.result = result;
+        self.events.push(TaskEvent::Terminal(state));
+    }
 }
 
 pub struct NativeQueue {
@@ -149,6 +167,12 @@ impl NativeQueue {
             || self
                 .tasks
                 .values()
+                .filter(|task| task.binding.scope().tenant == scope.tenant)
+                .count()
+                >= PER_TENANT_LIMIT
+            || self
+                .tasks
+                .values()
                 .filter(|task| {
                     let old = task.binding.scope();
                     old.tenant == scope.tenant && old.client == scope.client
@@ -168,6 +192,7 @@ impl NativeQueue {
                 deadline,
                 state: TaskState::Queued,
                 result: None,
+                events: vec![TaskEvent::Queued],
             },
         );
         self.next = id;
@@ -200,13 +225,23 @@ impl NativeQueue {
         access: &Access<'_>,
         ticket: &Ticket,
     ) -> Result<TaskSnapshot, TaskError> {
-        let (state, result) = self.observe(access, ticket)?;
-        let revision = if state == TaskState::Queued { 1 } else { 2 };
+        self.verify_ticket(access, ticket)?;
+        let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
         Ok(TaskSnapshot {
-            revision,
-            state,
-            result,
+            revision: task.events.len() as u64,
+            state: task.state,
+            result: task.result,
         })
+    }
+
+    pub fn progress(
+        &self,
+        access: &Access<'_>,
+        ticket: &Ticket,
+    ) -> Result<&[TaskEvent], TaskError> {
+        self.verify_ticket(access, ticket)?;
+        let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
+        Ok(&task.events)
     }
 
     /// Embedding maintenance. Retain every idempotency record through its
@@ -227,7 +262,7 @@ impl NativeQueue {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get_mut(&ticket.id).ok_or(TaskError::Missing)?;
         if task.state == TaskState::Queued {
-            task.state = TaskState::Cancelled;
+            task.finish(TaskState::Cancelled, None);
         }
         Ok(())
     }
@@ -241,29 +276,36 @@ impl NativeQueue {
 
         let now = Instant::now();
         if now >= task.deadline {
-            task.state = TaskState::Expired;
+            task.finish(TaskState::Expired, None);
             return Ok(task.state);
         }
         let reservation = self
             .host
             .reserve(NonZeroUsize::MIN, task.deadline, now)
             .map_err(TaskError::Native)?;
+        task.events.push(TaskEvent::Started);
         let result = task.input.left.checked_add(task.input.right);
         match self.host.complete(&reservation, Instant::now()) {
             Ok(()) => {}
             Err(ReservationError::Deadline) => {
-                task.state = TaskState::Expired;
+                task.finish(TaskState::Expired, None);
                 return Ok(task.state);
             }
-            Err(error) => return Err(TaskError::Native(error)),
+            Err(error) => {
+                task.finish(TaskState::Failed, None);
+                return Err(TaskError::Native(error));
+            }
         }
-        access.check(&task.binding)?;
-        task.state = if result.is_some() {
+        if let Err(error) = access.check(&task.binding) {
+            task.finish(TaskState::Failed, None);
+            return Err(error);
+        }
+        let outcome = if result.is_some() {
             TaskState::Completed
         } else {
             TaskState::Failed
         };
-        task.result = result;
+        task.finish(outcome, result);
         Ok(task.state)
     }
 }

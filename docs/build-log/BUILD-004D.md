@@ -21,3 +21,5 @@ locked offline tests (18 passed, none failed/ignored), and locked offline
 release build all exited zero. No reliance on GitHub Actions.
 Next: qualify live environment resource probes and in-memory restart/traces;
 keep production, subprocess execution, and remote workforce unavailable.
+
+Published: `23cea01a6fd21187a62a42ea950c0d700ec7397e`.
