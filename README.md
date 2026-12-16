@@ -14,9 +14,10 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 4. [Application bootstrap](docs/APPLICATION-BOOTSTRAP.md) — manifests, resolution, provisioning and readiness.
 5. [Execution model](docs/EXECUTION-MODEL.md) — asynchronous tasks, events, workers, quotas and recovery.
 6. [Security model](docs/SECURITY-MODEL.md) — authority, tenancy, isolation and fail-closed behavior.
-7. [Workforce integration](docs/WORKFORCE-INTEGRATION.md) — local/system workers, Arcum Horizon leased workers, assignments and two distinct lease layers.
+7. [Workforce integration](docs/WORKFORCE-INTEGRATION.md) — external remote workers assigned by Arcum Horizon and their workforce/task lease boundary.
 8. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
 9. [Roadmap](ROADMAP.md) — staged design and qualification gates.
+10. [Continuous build directive](docs/checkpoints/V2-CONTINUOUS-BUILD-BUILDER-PROMPT.md) — builder instructions for incremental implementation, tests, CI and verified commits.
 
 ## Design principles
 
