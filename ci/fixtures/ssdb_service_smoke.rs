@@ -17,16 +17,20 @@ use mini_horizon_v2::provider_package::{
         LaunchApproval, LaunchAudit, LaunchAuditFailure, LaunchAuthority, LaunchError,
         LaunchRefusal, LaunchScope, with_authorized_image,
     },
-    supervised_health::PackageContext,
+    supervised_health::{PackageContext, ProbeSupervisor},
     verify,
 };
+use mini_horizon_v2::provider_wire::unix::{Health, linux_peer::ExpectedPeer};
 use mini_horizon_v2::recovery::{
     FenceConfirmationError, QueuedFenceError, QueuedFenceWrite, RecordedState, RecoveredRow,
     TaskKey, confirm_queued_fence, plan_scope,
 };
 use sha2::{Digest, Sha256};
 use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
-use std::path::Path;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+#[path = "v2_support/isolation.rs"]
+mod isolation;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
@@ -397,12 +401,27 @@ impl LaunchAudit for LoseAuditAcknowledgement<'_> {
 
 #[test]
 fn launch_intent_and_outcome_have_separate_durable_rows() {
+    exercise_live_audit(None);
+}
+
+#[test]
+#[ignore = "requires the strict Bubblewrap lab"]
+fn ssdb_audited_isolated_fixture() {
+    let fixture = PathBuf::from(std::env::var_os("MH_V2_ISOLATED_FIXTURE").unwrap());
+    exercise_live_audit(Some(&fixture));
+}
+
+fn exercise_live_audit(provider_fixture: Option<&Path>) {
     // These two columns and event values belong only to this disposable lab.
     const INTENT_ROW: u64 = 31;
     const OUTCOME_ROW: u64 = 32;
     const UNCERTAIN_ROW: u64 = 33;
     const INTENT_PREFIX: &str = "intent:tenant-a/host-a/install-a";
-    const OUTCOME: &str = "outcome:fixture-abandoned-before-spawn";
+    let outcome = if provider_fixture.is_some() {
+        "outcome:fixture-healthy-and-exited"
+    } else {
+        "outcome:fixture-abandoned-before-spawn"
+    };
     const AUTHORITY_REVISION: i64 = 7;
 
     let root = TempDir::new().unwrap();
@@ -421,7 +440,9 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
     .unwrap();
     let other = deploy::enroll(&deployment, "auditneighbor", Profile::Private).unwrap();
 
-    let artifact = b"inert launch audit fixture";
+    let artifact = provider_fixture
+        .map(|fixture| std::fs::read(fixture).unwrap())
+        .unwrap_or_else(|| b"inert launch audit fixture".to_vec());
     let version = Version {
         major: NonZeroU32::MIN,
         minor: 0,
@@ -440,7 +461,7 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
             operations: [OperationId::new("observe").unwrap()].into(),
             core_compatibility: SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap(),
             artifact_bytes: artifact.len().try_into().unwrap(),
-            sha256: Sha256::digest(artifact).into(),
+            sha256: Sha256::digest(&artifact).into(),
         },
         key: key.verifying_key().to_bytes(),
     };
@@ -451,13 +472,16 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
     let signature = key
         .sign(&trust.manifest.signing_bytes().unwrap())
         .to_bytes();
-    let mut quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let mut quarantine = Quarantine::new(
+        NonZeroUsize::new(artifact.len()).unwrap(),
+        NonZeroUsize::MIN,
+    );
     let stage = quarantine
         .stage(
             verify(
                 trust.manifest.clone(),
                 &signature,
-                artifact,
+                &artifact,
                 version,
                 &trust,
             )
@@ -497,8 +521,32 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
             &scope,
             Some(&authority),
             Some(&adapter),
-            |_, approval, intent| {
+            |image, approval, intent| {
                 assert_eq!(approval, authority.approval);
+                if provider_fixture.is_some() {
+                    let marker = root.path().join("host-marker");
+                    std::fs::write(&marker, b"disposable fixture marker").unwrap();
+                    let socket = root.path().join("peer.sock");
+                    let listener = UnixListener::bind(&socket).unwrap();
+                    listener.set_nonblocking(true).unwrap();
+                    let (mut child, pid) = isolation::isolated_fixture(&socket, image, &marker);
+                    let expected = ExpectedPeer {
+                        pid,
+                        uid: NonZeroU32::new(rustix::process::geteuid().as_raw()).unwrap(),
+                        gid: NonZeroU32::new(rustix::process::getegid().as_raw()).unwrap(),
+                    };
+                    let mut supervisor = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
+                    let ticket = supervisor.prepare(&package, &stage, expected).unwrap();
+                    let mut channel = supervisor
+                        .attach(&package, ticket, isolation::accept_fixture(&listener))
+                        .unwrap();
+                    assert_eq!(
+                        supervisor.probe(&package, &mut channel, Duration::from_secs(2)),
+                        Ok(Health::Healthy)
+                    );
+                    drop(channel);
+                    assert!(child.0.wait().unwrap().success());
+                }
                 intent
             },
         )
@@ -594,7 +642,7 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
                 [36; 16],
                 OUTCOME_ROW,
                 &[
-                    ScalarRef::Text(OUTCOME),
+                    ScalarRef::Text(outcome),
                     ScalarRef::Integer(i64::try_from(INTENT_ROW).unwrap()),
                 ],
             )
@@ -606,7 +654,7 @@ fn launch_intent_and_outcome_have_separate_durable_rows() {
         let session = Session::open(&audit).unwrap();
         for (id, row, event, number) in [
             (37, INTENT_ROW, expected_intent.as_str(), AUTHORITY_REVISION),
-            (38, OUTCOME_ROW, OUTCOME, i64::try_from(INTENT_ROW).unwrap()),
+            (38, OUTCOME_ROW, outcome, i64::try_from(INTENT_ROW).unwrap()),
         ] {
             let Outcome::Data { version, bytes } = session.read([id; 16], row, &[0, 1]).unwrap()
             else {

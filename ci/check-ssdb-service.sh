@@ -1,8 +1,8 @@
 #!/bin/sh
 # Verify the canonical service build; a socket-host lab run is explicit.
 set -eu
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--live" ]; }; then
-    printf '%s\n' "Usage: sh ci/check-ssdb-service.sh PATH_TO_EXACT_SSDB_SOURCE [--live]" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--live" ] && [ "$2" != "--provider-live" ]; }; then
+    printf '%s\n' "Usage: sh ci/check-ssdb-service.sh PATH_TO_EXACT_SSDB_SOURCE [--live|--provider-live]" >&2
     exit 2
 fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
@@ -20,6 +20,9 @@ while read -r expected name; do
     cp -- "$source_file" "$lab/$name"
 done < "$here/fixtures/ssdb-service-8cf908c.blobs"
 cp -- "$here/fixtures/ssdb_service_smoke.rs" "$lab/crates/ssdb-reception/tests/v2_service_smoke.rs"
+support="$lab/crates/ssdb-reception/tests/v2_support"
+mkdir -p "$support"
+cp -- "$here/../examples/provider_peer/isolation.rs" "$support/"
 # Compile V2 with its own lock. Link it only into the integration test.
 cargo +1.89.0 build --locked --offline --lib \
     --manifest-path "$here/../Cargo.toml" --target-dir "$lab/horizon-target"
@@ -32,7 +35,7 @@ cargo +1.89.0 rustc --locked --offline --message-format=json-render-diagnostics 
     -L "dependency=$lab/horizon-target/debug/deps" \
     --extern "mini_horizon_v2=$lab/horizon-target/debug/libmini_horizon_v2.rlib" \
     > "$lab/smoke-build.jsonl"
-if [ "${2:-}" = "--live" ]; then
+if [ -n "${2:-}" ]; then
     smoke=$(python3 - "$lab/smoke-build.jsonl" <<'PYTEST'
 import json
 import sys
@@ -49,6 +52,12 @@ print(executable)
 PYTEST
 )
     "$smoke" --nocapture
+    if [ "$2" = "--provider-live" ]; then
+        /usr/bin/cc -static -O2 -Wall -Wextra -Werror \
+            "$here/../tests/fixtures/isolated_peer_probe.c" -o "$lab/provider-probe"
+        MH_V2_ISOLATED_FIXTURE="$lab/provider-probe" /usr/bin/timeout 30 "$smoke" \
+            ssdb_audited_isolated_fixture --ignored --exact --nocapture
+    fi
 else
     printf '%s\n' 'No service started. Use --live only on an authorized disposable socket-capable host.'
 fi

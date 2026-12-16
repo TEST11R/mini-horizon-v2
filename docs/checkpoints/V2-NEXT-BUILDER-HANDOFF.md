@@ -191,3 +191,12 @@ cannot reuse an occupied intent row to trigger another backend handoff.
 It also exercised a real committed intent with its acknowledgement
 discarded at the adapter. The persisted row was recovered by an enrolled
 read, while the uncertain handoff stayed denied.
+
+## Build 6U update
+
+[Build 6U](../build-log/BUILD-006U.md) qualified one end-to-end laboratory
+launch using the real SSDB audit hook, the sealed image and the strict
+Bubblewrap health peer. Use the opt-in `--provider-live` mode on a
+qualified disposable Linux host. Production launch authority, event
+allocation, authenticated outcome reconciliation and the real Terminal
+V4 pilot remain open.
