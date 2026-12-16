@@ -22,3 +22,5 @@ idempotency while retry is valid), explicit progress observations and restart
 behavior for in-memory mode; qualify remaining resource accounting without
 assuming physical RAM or unrelated storage are safe allocatable budgets. No
 ordinary persistent runtime startup or production qualification is claimed.
+
+Published: `b0ee5d236f3e226bea98dbd95c6e2770c365f261`.

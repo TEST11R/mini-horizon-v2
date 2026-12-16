@@ -60,6 +60,14 @@ pub enum TaskError {
     Deadline,
 }
 
+/// A monotonic per-task snapshot, not an event replay or durable cursor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskSnapshot {
+    pub revision: u64,
+    pub state: TaskState,
+    pub result: Option<u64>,
+}
+
 pub struct Ticket {
     id: u64,
     runtime: Arc<()>,
@@ -182,6 +190,34 @@ impl NativeQueue {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
         Ok((task.state, task.result))
+    }
+
+    pub fn snapshot(
+        &self,
+        access: &Access<'_>,
+        ticket: &Ticket,
+    ) -> Result<TaskSnapshot, TaskError> {
+        let (state, result) = self.observe(access, ticket)?;
+        let revision = if state == TaskState::Queued { 1 } else { 2 };
+        Ok(TaskSnapshot {
+            revision,
+            state,
+            result,
+        })
+    }
+
+    /// Embedding maintenance. Retain every idempotency record through its
+    /// original deadline regardless of whether it completed or was cancelled.
+    /// A replay of the original expired submission cannot open a new attempt.
+    pub fn collect_expired(&mut self) -> usize {
+        self.collect_at(Instant::now())
+    }
+
+    fn collect_at(&mut self, now: Instant) -> usize {
+        let previous = self.tasks.len();
+        self.tasks.retain(|_, task| task.deadline > now);
+        self.ids.retain(|_, id| self.tasks.contains_key(id));
+        previous - self.tasks.len()
     }
 
     pub fn cancel(&mut self, access: &Access<'_>, ticket: &Ticket) -> Result<(), TaskError> {

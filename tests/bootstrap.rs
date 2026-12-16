@@ -452,6 +452,8 @@ mod binding_cases {
         let ticket = q.submit(&access, bind(), key, input, deadline).unwrap();
         let duplicate = q.submit(&access, bind(), key, input, deadline).unwrap();
         assert_eq!(q.observe(&access, &ticket), Ok((TaskState::Queued, None)));
+        assert_eq!(q.snapshot(&access, &ticket).unwrap().revision, 1);
+        assert_eq!(q.collect_expired(), 0);
         assert_eq!(
             q.observe(&other, &ticket),
             Err(TaskError::Binding(BindingError::Denied))
@@ -481,6 +483,8 @@ mod binding_cases {
             q.observe(&access, &ticket),
             Ok((TaskState::Completed, Some(42)))
         );
+        assert_eq!(q.snapshot(&access, &ticket).unwrap().revision, 2);
+        assert_eq!(q.collect_expired(), 0);
         grant.0.set(false);
         assert_eq!(
             q.observe(&access, &ticket),
