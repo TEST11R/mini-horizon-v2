@@ -1,0 +1,11 @@
+# Builds 2 and 8 — pinned startup and offline SDK verification
+
+At `7c89ee6103508b8b4e7b77b9b8cef1adfb470092`, the trusted embedding can call client_for_pinned_deployment before opening a local client. The Terminal capture harness uses the pin on initial admission and subsequent client access. The current resource grant is still checked independently. Rust 1.85.0 `sh ci/check.sh` passed 89 tests in 12 suites, strict Clippy, formatting and the locked offline optimized build. Rust 1.89.0 `sh ci/check-terminal-read-evidence.sh "$PINNED_TERMINAL" --all-modes` passed two selected tests per mode.
+
+At `e7caf8cbd31eb6b69257f8d7db24de84f8ca68ec`, [the independent SDK installer and offline pair checker](../SDK-OFFLINE-INSTALL.md) were verified in disposable workspaces.
+
+- `sh ci/check-sdk-install.sh` passed deterministic pack and round-trip comparisons, ten rejection cases and the locked offline Rust 1.85 release library build. The SDK 0.1.0 SHA-256 was `54559c71c984816bb15c6185be6952d544e082af1828bcf4311013e74393f0ae`.
+- The combined local command stopped during Terminal dependency resolution because the offline cache lacked serde_json 1.0.154. On a separate development machine with the populated cache, a fresh pack produced the same digest. A disposable Ed25519 signature, install and verification succeeded. `sh ci/check-terminal-read-evidence.sh "$PINNED_TERMINAL" --all-modes --installed-sdk "$PREFIX/sdk"` verified 21 files and passed two selected tests in each mode using that installed library. Final verification succeeded again. Connector mode reported the unused Unsupported variant and the separately invoked nonce helper as ignored in the main test list.
+- `sh ci/check-offline-pair.sh "$TERMINAL_SOURCE/installers"` passed with synthetic Terminal files and six rejection cases. The checker used the pinned Terminal bundle verifier for signed version, source revision and inactive stage checks. No real release binaries or publisher keys were used. No hosted CI result was required.
+
+The [pilot gates](../checkpoints/V2-PILOT-AND-RELEASE-ACCEPTANCE.md) remain open. These checks do not demonstrate persistent Terminal backend selection, a cross-host task or independent closure, service restore, or production deployment.

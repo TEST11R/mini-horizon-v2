@@ -1,0 +1,41 @@
+# Offline V2 SDK installation and Terminal staging
+
+The source SDK contains the Rust library, Cargo manifest, lockfile and toolchain pin. The installer needs Python 3.11+ and OpenSSL 3 with Ed25519. Compilation requires a populated offline Cargo cache. Use a trusted checkout and dedicated real directories under exclusive operator control. Keep public verification keys and approved version and digest pins separate from artifact delivery. Use a new prefix for every install. An interrupted install may leave an empty prefix. Inspect it and choose a fresh one.
+
+## Prepare and check the SDK
+
+Run the packer against reviewed source. Submit the exact output to the approved signing process for a detached raw Ed25519 signature. Independently verify the printed SHA-256 against the approved digest before use. This procedure does not establish publisher identity or make a production signing decision.
+
+```sh
+python3 tools/sdk_bundle.py pack . "$BUNDLE"
+python3 tools/sdk_bundle.py install "$BUNDLE" "$PREFIX" \
+  --public-key "$SDK_PUBLIC_KEY" --signature "$SIGNATURE" \
+  --version "$VERSION" --sha256 "$SDK_SHA256"
+python3 tools/sdk_bundle.py verify "$BUNDLE" "$PREFIX" \
+  --public-key "$SDK_PUBLIC_KEY" --signature "$SIGNATURE" \
+  --version "$VERSION" --sha256 "$SDK_SHA256"
+cargo +1.85.0 build --manifest-path "$PREFIX/sdk/Cargo.toml" \
+  --target-dir "$BUILD_DIR" --locked --offline --release --lib
+```
+
+Keep build outputs outside the verified tree. Verification rejects extra entries, changed or missing files and linked files. It is a point-in-time check. It provides no runtime isolation or protection against concurrent writers.
+
+## Check both inactive artifacts
+
+Use Terminal's own signed lab packer and installer to stage its six binaries in a fresh prefix. The checker pins the verification modules from Terminal V4 commit `a7563bd182940c294979f164f079b25e31c9add6`. A different verifier requires a reviewed pin update. Supply the SHA-256 of the exact signed Terminal manifest, distinct from the V2 SDK digest and the V2 application manifest fingerprint.
+
+```sh
+python3 tools/verify_offline_pair.py --installers "$TERMINAL_SOURCE/installers" \
+  --sdk-bundle "$BUNDLE" --sdk-prefix "$PREFIX" --sdk-signature "$SIGNATURE" \
+  --sdk-public-key "$SDK_PUBLIC_KEY" --sdk-version "$VERSION" --sdk-sha256 "$SDK_SHA256" \
+  --terminal-bundle "$TERMINAL_BUNDLE" --terminal-prefix "$TERMINAL_PREFIX" \
+  --terminal-public-key "$TERMINAL_PUBLIC_KEY" --terminal-version "$TERMINAL_VERSION" \
+  --terminal-revision "$TERMINAL_SOURCE_SHA" --terminal-manifest-sha256 "$MANIFEST_SHA256"
+```
+
+Success emits one JSON inventory record. It does not attest binary provenance, compatibility, installed OAuth registration, Ship access, backend selection, execution or closure. No service starts. An active Terminal installation is outside this check.
+
+## Development checks
+
+- `sh ci/check-sdk-install.sh` uses disposable signing keys and compiles the installed library. An optional pinned Terminal source path adds both signed-read modes and a final installed-tree verification.
+- `sh ci/check-offline-pair.sh "$TERMINAL_SOURCE/installers"` stages synthetic Terminal bytes and a real SDK under disposable keys. It checks mismatches without executing any staged binary.
