@@ -28,7 +28,9 @@ use mini_horizon_v2::local_runtime::{
     LocalRuntime, NativeCapturedExactSubmission, NativeCapturedWindowSubmission,
 };
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
-use mini_horizon_v2::tasks::{SnapshotRead, SnapshotReadMode, Start, TaskState};
+use mini_horizon_v2::tasks::{
+    SnapshotRead, SnapshotReadMode, Start, TaskError, TaskProgress, TaskState,
+};
 use std::io::Cursor;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
@@ -1079,13 +1081,19 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         .unwrap()
         .bind_resource(request, resource.clone())
         .unwrap();
+    let deadline = Instant::now()
+        + if output.is_empty() {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(5)
+        };
     let window = NativeCapturedWindowSubmission {
         resource: &resource,
         binding,
         idempotency: NonZeroU64::MIN,
         read,
         bytes,
-        deadline: Instant::now() + Duration::from_secs(5),
+        deadline,
     };
     let (ticket, expected_mode) = match (file_identity, verified_pin) {
         (Some(expected_file_identity), Some(verified_file_identity)) => (
@@ -1112,6 +1120,14 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         ),
         _ => panic!("capture class must match the signed request"),
     };
+    if output.is_empty() {
+        assert!(runtime
+            .client(&manifest, evidence)
+            .unwrap()
+            .read_snapshot_output(&resource, &ticket)
+            .unwrap()
+            .is_none());
+    }
     let Start::Started(attempt) = runtime
         .start_native_for_resource(&manifest, evidence, &resource, &ticket)
         .unwrap()
@@ -1134,4 +1150,31 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     assert_eq!(result.receipt.requested_length, 4);
     assert_eq!(result.receipt.length, output.len());
     assert!(!result.receipt.end_of_snapshot);
+    if output.is_empty() {
+        let mut owner = runtime.client(&manifest, evidence).unwrap();
+        let completed = owner.snapshot_for_resource(&resource, &ticket).unwrap();
+        assert_eq!(completed.state, TaskState::Completed);
+        assert_eq!(completed.revision, result.receipt.task_revision);
+        // A successful, signed empty preview is not the same as an absent
+        // or expired payload. The cursor describes history, not freshness.
+        drop(result);
+        while Instant::now() < deadline {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
+        assert_eq!(
+            owner.snapshot_for_resource(&resource, &ticket),
+            Ok(completed)
+        );
+        assert_eq!(
+            owner.progress_since_for_resource(&resource, &ticket, completed.revision),
+            Ok(TaskProgress {
+                revision: completed.revision,
+                events: vec![]
+            })
+        );
+        assert!(matches!(
+            owner.read_snapshot_output(&resource, &ticket),
+            Err(TaskError::Deadline)
+        ));
+    }
 }

@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: Terminal can distinguish a signed empty preview from expiry
+
+The pinned Terminal read fixture distinguishes a queued result from a successful signed zero-byte preview. After the preview's delivery deadline, the task is still complete at the same event revision with no new events, but the read returns `TaskError::Deadline`. The test does not submit another operation; the event cursor is not a freshness check.
+
+On srv22075, locked/offline Rust 1.89.0 `sh ci/check-terminal-read-evidence.sh <pinned-terminal-source> --all-modes` ran with Git disabled, verified 21 pinned files, and exited 0. Two selected signed-read tests passed in each of the default in-memory and connector file-observation modes. Production source and browser behavior are unchanged; no live enrollment or persistent closure was tested. See [the exact lab report](../build-log/BUILD-008-TERMINAL-EMPTY-RESULT-EXPIRY.md).
+
 ## Latest: revoke stale health sockets without touching replacements
 
 Withdrawing an obsolete health channel now closes the old socket only for its owning supervisor; it does not unregister the replacement candidate. A sibling supervisor or wrong quarantine cannot probe or close the current channel. This is health-only local bookkeeping, not evidence of provider process startup, shutdown, or isolation.
