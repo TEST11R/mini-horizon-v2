@@ -5,6 +5,23 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed-stats runner can observe and read a disposable file
+
+[Build 8 connector file observation](../build-log/BUILD-008-TERMINAL-REAL-FILE-OBSERVATION.md)
+uses the pinned product connector's path-opening, FileStat, and bounded
+read helpers on an inert file in a newly created private temporary root.
+An actual file identity and four file bytes feed the signed result;
+changing the file invalidates the old identity. The default mode remains
+a stat-metadata lab. Neither mode launches the connector or opens a socket.
+
+The live pilot still needs an independently trusted binding between the
+actual tenant/client in Arcum Auth, the established Terminal publisher and
+exact signed release, and the exact V2 manifest and deployment. OAuth client
+registration, a release signature, and a manifest hash do not establish that
+link on their own. Keep the live selector disabled until this link and
+current Ship permission, actual connector deployment, and operation closure
+are independently verified.
+
 ## Latest: an independently signed earlier FileStat pins the exact read
 
 [Build 8 signed FileStat lineage](../build-log/BUILD-008-TERMINAL-SIGNED-STAT-LINEAGE.md)

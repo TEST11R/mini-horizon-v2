@@ -2,10 +2,15 @@
 # Verify Terminal's real read receipt codec and V2 capture ingestion locally.
 # The test uses an in-memory reply and fixture keys. No connector runs.
 set -eu
-if [ "$#" -ne 1 ]; then
-    printf '%s\n' 'Usage: sh ci/check-terminal-read-evidence.sh PATH_TO_PINNED_TERMINAL' >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    printf '%s\n' 'Usage: sh ci/check-terminal-read-evidence.sh PATH_TO_PINNED_TERMINAL [--connector-file-observation]' >&2
     exit 2
 fi
+mode=${2:-}
+case "$mode" in
+    ''|--connector-file-observation) ;;
+    *) printf '%s\n' "Unknown option: $mode" >&2; exit 2 ;;
+esac
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 terminal=$(CDPATH= cd -- "$1" && pwd -P)
 lab=$(mktemp -d)
@@ -21,10 +26,35 @@ cp -- "$here/fixtures/terminal_verified_capture.rs" \
 cargo +1.89.0 build --lib --locked --offline --manifest-path "$here/../Cargo.toml" \
     --target-dir "$lab/v2-target"
 cd "$lab"
+set -- '--check-cfg=cfg(terminal_connector_file_observation)'
+if [ "$mode" = --connector-file-observation ]; then
+    python3 "$here/extract-pinned-terminal-file-observation.py" \
+        "$terminal/crates/arcum-connector/src/typed_read.rs" \
+        "$lab/crates/arcum-domain/tests/connector_observation.rs"
+    cargo +1.89.0 build --lib --locked --offline --message-format=json-render-diagnostics \
+        -p arcum-domain > "$lab/connector-deps.jsonl"
+    libc_rlib=$(python3 - "$lab/connector-deps.jsonl" <<'PYLIBC'
+import json
+import sys
+with open(sys.argv[1]) as output:
+    paths = {
+        path for ev in map(json.loads, output)
+        if ev.get("reason") == "compiler-artifact" and ev["target"]["name"] == "libc"
+        for path in ev["filenames"] if path.endswith(".rlib")
+    }
+path, = paths
+print(path)
+PYLIBC
+)
+    set -- "$@" --cfg terminal_connector_file_observation --extern "libc=$libc_rlib"
+    MH_TERMINAL_OBSERVATION_ROOT="$lab/observed-file"
+    mkdir -m 700 "$MH_TERMINAL_OBSERVATION_ROOT"
+    export MH_TERMINAL_OBSERVATION_ROOT
+fi
 cargo +1.89.0 rustc --locked --offline --message-format=json-render-diagnostics \
     -p arcum-domain --test v2_verified_capture -- \
     -L "dependency=$lab/v2-target/debug/deps" \
-    --extern "mini_horizon_v2=$lab/v2-target/debug/libmini_horizon_v2.rlib" > "$lab/build.jsonl"
+    --extern "mini_horizon_v2=$lab/v2-target/debug/libmini_horizon_v2.rlib" "$@" > "$lab/build.jsonl"
 test_binary=$(python3 - "$lab/build.jsonl" <<'PYTEST'
 import json
 import sys

@@ -1,3 +1,5 @@
+#[cfg(terminal_connector_file_observation)]
+mod connector_observation;
 use arcum_domain::common_authority::{
     prepare_authority, AuthorityInput, Caller, Connection, Connector, ExecutionPolicy, Grant,
     Issuer, OperatingPolicy, Subject, Target, Tool,
@@ -283,6 +285,28 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     let id = |n| Uuid::from_u128(n);
     let issuer = SigningKey::from_bytes(&[61; 32]);
     let device = SigningKey::from_bytes(&[62; 32]);
+    #[cfg(terminal_connector_file_observation)]
+    let actual_file = file_identity.map(|_| {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("MH_TERMINAL_OBSERVATION_ROOT").expect("private disposable test root"),
+        );
+        let file = root.join("fixture-only.txt");
+        let mut bytes = vec![0; 4096];
+        bytes.extend_from_slice(output);
+        std::fs::write(&file, bytes).unwrap();
+        let stat = connector_observation::observe(&root).unwrap();
+        let metadata: FileStatPayload = serde_json::from_slice(&stat).unwrap();
+        let result = connector_observation::read_exact(&root, &metadata.identity).unwrap();
+        assert_eq!(result, output);
+        // Change only the inert fixture; a previously observed pin must become stale.
+        std::fs::write(&file, vec![b'X'; 4101]).unwrap();
+        assert!(connector_observation::read_exact(&root, &metadata.identity).is_err());
+        (metadata.identity, stat, result)
+    });
+    #[cfg(terminal_connector_file_observation)]
+    let file_identity = actual_file.as_ref().map(|f| f.0);
+    #[cfg(terminal_connector_file_observation)]
+    let output = actual_file.as_ref().map_or(output, |f| f.2.as_slice());
     let operation = ReadRequest::FileRead {
         path: "fixture-only.txt".into(),
         offset: 4096,
@@ -625,7 +649,16 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             }
             stat_pin(&stat, &reply.output, read)
         };
-        let good_stat = signed_fixture_reply(&stat, &metadata(pin, 4100), 101, &device);
+        #[cfg(not(terminal_connector_file_observation))]
+        let observed_stat = metadata(pin, 4100);
+        #[cfg(terminal_connector_file_observation)]
+        let observed_stat = &actual_file
+            .as_ref()
+            .expect("actual FileStat for pinned read")
+            .1;
+        #[cfg(not(terminal_connector_file_observation))]
+        let observed_stat = &observed_stat;
+        let good_stat = signed_fixture_reply(&stat, observed_stat, 101, &device);
         let wrong_pin = signed_fixture_reply(&stat, &metadata([74; 32], 4100), 101, &device);
         let too_small = signed_fixture_reply(&stat, &metadata(pin, 4099), 101, &device);
         let late_stat = signed_fixture_reply(&stat, &metadata(pin, 4100), 103, &device);
