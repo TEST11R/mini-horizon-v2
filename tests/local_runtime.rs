@@ -1921,6 +1921,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     struct SnapshotAuthority {
         verifier: FixtureAuthority,
         expected: ResourceScope,
+        deny_after: Cell<Option<usize>>,
     }
     impl AppVerifier for SnapshotAuthority {
         fn verify(
@@ -1936,6 +1937,14 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             Err(BindingError::Denied)
         }
         fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            match self.deny_after.get() {
+                Some(0) => {
+                    self.deny_after.set(None);
+                    return Err(BindingError::Denied);
+                }
+                Some(n) => self.deny_after.set(Some(n - 1)),
+                None => {}
+            }
             if self.verifier.enabled.get()
                 && scope.tenant.as_str() == "fixture.tenant"
                 && matches!(scope.client.as_str(), "fixture.one" | "fixture.two")
@@ -1956,6 +1965,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
     let auth = SnapshotAuthority {
         verifier: FixtureAuthority::enabled(),
         expected: exact.clone(),
+        deny_after: Cell::new(None),
     };
     let neighbor = ResourceScope {
         id: AppResourceId::new("fixture.snapshot-two").unwrap(),
@@ -1972,7 +1982,8 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             },
             NonZeroUsize::MIN,
         ),
-        NonZeroUsize::new(10).unwrap(),
+        // Keep task slots spare so Full tests the captured-byte budget.
+        NonZeroUsize::new(12).unwrap(),
     );
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
@@ -2737,6 +2748,28 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         app.snapshot_for_resource(&exact, &fresh).unwrap().state,
         TaskState::Queued
     );
+    let Start::Started(attempt) = runtime
+        .start_native_for_resource(&two, b"app-two", &exact, &fresh)
+        .unwrap()
+    else {
+        panic!("the fresh capture did not start");
+    };
+    auth.deny_after.set(Some(1));
+    assert_eq!(
+        runtime.finish_native_for_resource(&two, b"app-two", &exact, &attempt),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    assert_eq!(auth.deny_after.get(), None);
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+
+    let replay = admit_other(&mut runtime, fresh_id, deadline).unwrap();
+    let mut client = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        client.snapshot_for_resource(&exact, &replay).unwrap().state,
+        TaskState::Failed
+    );
+    assert_eq!(client.read_snapshot_result(&exact, &replay), Ok(None));
+    let _distinct = admit_other(&mut runtime, NonZeroU64::new(4).unwrap(), deadline).unwrap();
 }
 
 #[test]

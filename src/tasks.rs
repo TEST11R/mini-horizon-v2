@@ -279,8 +279,8 @@ struct Task {
     state: TaskState,
     result: Option<u64>,
     snapshot_digest: Option<[u8; 32]>,
-    // Private retry fingerprint only; no cancelled bytes or result receipt.
-    cancelled_snapshot: Option<SnapshotIdentity>,
+    // Private retry fingerprint only; no retained bytes or result receipt.
+    redacted_snapshot_identity: Option<SnapshotIdentity>,
     events: Vec<TaskEvent>,
     reservation: Option<Reservation>,
 }
@@ -300,8 +300,8 @@ impl Task {
     }
 
     fn finish(&mut self, state: TaskState, result: Option<u64>) {
-        if state == TaskState::Cancelled {
-            self.cancelled_snapshot = self.input.snapshot_identity();
+        if matches!(state, TaskState::Cancelled | TaskState::Failed) {
+            self.redacted_snapshot_identity = self.input.snapshot_identity();
             self.discard_snapshot();
         }
         self.state = state;
@@ -514,8 +514,8 @@ impl NativeQueue {
             if old.binding.scope() != scope {
                 return Err(TaskError::Conflict);
             }
-            let same_input = match &old.cancelled_snapshot {
-                Some(cancelled) => input.snapshot_identity().as_ref() == Some(cancelled),
+            let same_input = match &old.redacted_snapshot_identity {
+                Some(redacted) => input.snapshot_identity().as_ref() == Some(redacted),
                 None => old.input.borrowed() == input,
             };
             if !same_input {
@@ -589,7 +589,7 @@ impl NativeQueue {
                 state: TaskState::Queued,
                 result: None,
                 snapshot_digest: None,
-                cancelled_snapshot: None,
+                redacted_snapshot_identity: None,
                 events: vec![TaskEvent::Queued],
                 reservation: None,
             },
@@ -660,7 +660,7 @@ impl NativeQueue {
                 if !retained(task.deadline, Instant::now()) {
                     return Err(TaskError::Deadline);
                 }
-                if task.cancelled_snapshot.is_some() {
+                if task.redacted_snapshot_identity.is_some() {
                     return Ok(None);
                 }
             }
