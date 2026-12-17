@@ -28,6 +28,17 @@ pub struct VerifiedApp {
 /// through its trusted adapter. This crate does not supply that adapter.
 pub trait AppVerifier {
     fn verify(&self, evidence: &[u8], manifest: &Manifest) -> Result<VerifiedApp, BootstrapError>;
+
+    /// Return the current active registration from the installed authority,
+    /// for this already verified app and exact manifest. Not a caller pin or
+    /// a cached release signature. Unknown or retired deployments must deny.
+    fn installed_registration(
+        &self,
+        _identity: &VerifiedApp,
+        _manifest: &Manifest,
+    ) -> Result<RegistrationView, BootstrapError> {
+        Err(BootstrapError::AuthorityUnavailable)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,6 +176,7 @@ pub struct Plan {
 #[derive(Default)]
 pub struct ApplicationClients {
     manifests: BTreeMap<(TenantId, ClientId), Manifest>,
+    installed: BTreeSet<(TenantId, ClientId)>,
 }
 
 fn authenticate(
@@ -235,6 +247,34 @@ impl ApplicationClients {
             manifest_fingerprint,
             deployment_revision: INITIAL_CATALOGUE_REVISION,
         })
+    }
+
+    /// Attach a current external registration without issuing a new app
+    /// identity, minting a grant, or resetting its deployment generation.
+    pub(crate) fn attach_installed(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: &dyn AppVerifier,
+        evidence: &[u8],
+        manifest: Manifest,
+        expected: &RegistrationView,
+    ) -> Result<RegistrationView, BootstrapError> {
+        let identity = authenticate(Some(verifier), evidence, &manifest)?;
+        let current = verifier.installed_registration(&identity, &manifest)?;
+        if &current != expected
+            || current.identity != identity
+            || current.manifest_version != manifest.client.manifest_version
+            || current.manifest_fingerprint != manifest.fingerprint()?
+        {
+            return Err(BootstrapError::Denied);
+        }
+        let key = (identity.tenant.clone(), identity.client);
+        catalogues
+            .insert_client_at(&key.0, manifest.client.clone(), current.deployment_revision)
+            .map_err(BootstrapError::Registry)?;
+        self.manifests.insert(key.clone(), manifest);
+        self.installed.insert(key);
+        Ok(current)
     }
 
     /// Immediately revoke this exact app's in-memory deployment generation.
@@ -310,6 +350,14 @@ impl ApplicationClients {
         expected_revision: NonZeroU64,
     ) -> Result<RegistrationView, BootstrapError> {
         let app = authenticate(verifier, evidence, &replacement)?;
+        if self
+            .installed
+            .contains(&(app.tenant.clone(), app.client.clone()))
+        {
+            // An imported deployment may only be changed by its installer,
+            // not by incrementing this runtime's local catalogue.
+            return Err(BootstrapError::Denied);
+        }
         let current = catalogues
             .client(&app.tenant, &app.client)
             .ok_or(BootstrapError::Denied)?;
@@ -341,10 +389,8 @@ impl ApplicationClients {
         manifest: &Manifest,
     ) -> Result<VerifiedApp, BootstrapError> {
         let app = authenticate(verifier, evidence, manifest)?;
-        if self
-            .manifests
-            .get(&(app.tenant.clone(), app.client.clone()))
-            != Some(manifest)
+        let key = (app.tenant.clone(), app.client.clone());
+        if self.manifests.get(&key) != Some(manifest)
             || !catalogues
                 .client(&app.tenant, &app.client)
                 .is_some_and(|record| record.descriptor == manifest.client)
@@ -352,6 +398,14 @@ impl ApplicationClients {
             return Err(BootstrapError::Denied);
         }
 
+        if self.installed.contains(&key) {
+            let trusted = verifier
+                .ok_or(BootstrapError::AuthorityUnavailable)?
+                .installed_registration(&app, manifest)?;
+            if trusted != Self::registration_verified(catalogues, app.clone(), manifest)? {
+                return Err(BootstrapError::Denied);
+            }
+        }
         Ok(app)
     }
 

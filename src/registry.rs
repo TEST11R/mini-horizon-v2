@@ -83,6 +83,15 @@ impl Catalogues {
         tenant: &TenantId,
         descriptor: ClientDescriptor,
     ) -> Result<(), RegistryError> {
+        self.insert_client_at(tenant, descriptor, INITIAL_CATALOGUE_REVISION)
+    }
+
+    pub(crate) fn insert_client_at(
+        &mut self,
+        tenant: &TenantId,
+        descriptor: ClientDescriptor,
+        revision: NonZeroU64,
+    ) -> Result<(), RegistryError> {
         let key = (tenant.clone(), descriptor.id.clone());
         if self.clients.contains_key(&key) {
             return Err(RegistryError::Duplicate);
@@ -92,7 +101,13 @@ impl Catalogues {
         {
             return Err(RegistryError::LimitReached);
         }
-        register(&mut self.clients, key, descriptor)?;
+        self.clients.insert(
+            key,
+            Record {
+                revision,
+                descriptor,
+            },
+        );
         *self.client_counts.entry(tenant.clone()).or_default() += 1;
         Ok(())
     }

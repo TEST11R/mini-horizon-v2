@@ -313,6 +313,23 @@ impl<'trust> LocalRuntime<'trust> {
         )
     }
 
+    /// Reattach the installed, authoritative revision in a clean runtime.
+    /// Subsequent client access must still match the current installed record.
+    pub fn attach_installed_client(
+        &mut self,
+        evidence: &[u8],
+        manifest: Manifest,
+        expected: &RegistrationView,
+    ) -> Result<RegistrationView, BootstrapError> {
+        self.clients.attach_installed(
+            &mut self.catalogues,
+            self.verifier,
+            evidence,
+            manifest,
+            expected,
+        )
+    }
+
     /// Read a deployment and compatible candidates without creating a
     /// client session or consulting the operation authority.
     pub fn inspect_client_deployment(
