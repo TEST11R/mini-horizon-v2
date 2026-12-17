@@ -212,6 +212,20 @@ fn terminal_signed_short_and_empty_replies_are_previews_without_eof_claim() {
     signed_result_enters_native_custody(None, b"");
 }
 
+#[cfg(terminal_connector_file_observation)]
+#[test]
+#[ignore = "started only as a disposable fail-stop child by the signed read test"]
+fn terminal_nonce_claim_child() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("MH_TERMINAL_CRASH_ROOT").expect("private parent-provided journal"),
+    );
+    let dispatch: ReadDispatch =
+        serde_json::from_slice(&std::fs::read(root.join("dispatch.json")).unwrap()).unwrap();
+    connector_observation::persist_claim(&root, &dispatch).unwrap();
+    // Exit before returning a result; the upstream helper has synced the claim.
+    std::process::exit(75);
+}
+
 // Model only the enrollment decision. No durable spend transaction is performed.
 fn candidate_enrollment(
     device: &SigningKey,
@@ -628,6 +642,76 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             Err(connector_observation::ReadError::Replay)
         ));
         assert_eq!(std::fs::read(&receipt).unwrap(), digest);
+
+        use mini_horizon_v2::recovery::{
+            guard_terminal_update, plan_scope, reconcile_dispatch, CurrentDispatchRow,
+            DispatchIdentity, ReceiptDecision, RecordedState, RecoveredRow, RecoveryAction,
+            TaskKey, TerminalGuardError,
+        };
+        let fail_stop = journal.join("lost-reply");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&fail_stop)
+            .unwrap();
+        std::fs::write(
+            fail_stop.join("dispatch.json"),
+            serde_json::to_vec(&dispatch).unwrap(),
+        )
+        .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "terminal_nonce_claim_child"])
+            .env("MH_TERMINAL_CRASH_ROOT", &fail_stop)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(75), "{child:?}");
+        assert_eq!(
+            std::fs::read(fail_stop.join(dispatch.lease.nonce.to_string())).unwrap(),
+            digest,
+        );
+        assert!(matches!(
+            connector_observation::persist_claim(&fail_stop, &dispatch),
+            Err(connector_observation::ReadError::Replay)
+        ));
+
+        let key = TaskKey {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: ClientId::new("fixture.terminal").unwrap(),
+            task: NonZeroU64::MIN,
+        };
+        let exact = DispatchIdentity {
+            scope: key.clone(),
+            attempt: NonZeroU64::MIN,
+            dispatch_digest: digest,
+        };
+        let revision = NonZeroU64::new(5).unwrap();
+        let epoch = NonZeroU64::new(2).unwrap();
+        // These are lab planner rows, not a live SSDB or independent closure.
+        let current_row = CurrentDispatchRow {
+            dispatch: exact.clone(),
+            epoch,
+            row_revision: revision,
+            state: RecordedState::Dispatched,
+        };
+        let restored = RecoveredRow {
+            key: key.clone(),
+            row_revision: revision,
+            last_attempt: exact.attempt,
+            state: RecordedState::Queued,
+        };
+        let plan =
+            plan_scope(&key.tenant, &key.client, NonZeroU64::MIN, epoch, [restored]).unwrap();
+        assert_eq!(
+            plan.rows()[&key].action,
+            RecoveryAction::ReconcileUnknownOutcome
+        );
+        assert_eq!(
+            reconcile_dispatch(&exact, epoch, None, None),
+            Ok(ReceiptDecision::AwaitReceiptAndClosure)
+        );
+        assert_eq!(
+            guard_terminal_update(&exact, &current_row, None, None),
+            Err(TerminalGuardError::MissingEvidence)
+        );
     }
 
     let verified_pin = if let Some(pin) = signed_read_pin {

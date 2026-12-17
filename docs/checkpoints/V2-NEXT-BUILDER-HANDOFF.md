@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a fail-stop after the Terminal claim leaves the outcome unknown
+
+[Build 8 lost reply](../build-log/BUILD-008-TERMINAL-LOST-REPLY-RECOVERY.md)
+terminates only a disposable child after the actual nonce helper syncs its
+claim, before the child reports a result. The parent keeps the first
+dispatch digest, cannot claim that nonce again, and requires both a
+committed receipt and independent closure. V2 does not treat a
+pre-dispatch backup row in an older epoch as retry permission.
+
+Next: verify the actual durable receipt and independent closure on the
+approved end-to-end lane once an authoritative Terminal app deployment
+association is available. It must bind the real Auth tenant/client,
+established publisher, signed Terminal release and exact V2 manifest and
+deployment. Keep that proof independent of the current Ship grant. No
+promotion or change to live services is justified by this local test.
+
 ## Latest: a reopened Terminal nonce journal keeps the original claim
 
 [Build 8 read nonce journal](../build-log/BUILD-008-TERMINAL-READ-NONCE-JOURNAL.md)
