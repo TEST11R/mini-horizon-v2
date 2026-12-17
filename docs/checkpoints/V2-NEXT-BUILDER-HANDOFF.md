@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: compatible provider metadata rollback keeps both fences
+
+Restoring an older compatible provider descriptor still advances the catalogue revision and installation generation. A stale catalogue write cannot begin replacement. Fresh qualification is mandatory, and pre-rollback handles remain invalid even after the compatible version is restored.
+
+srv22075 Rust 1.85.0 `sh ci/check.sh` with locked offline dependencies and Git disabled exited 0: formatting, strict Clippy, 84 tests across 12 suites, and optimized release. This verifies an in-memory metadata rollback, not a signed package rollback, executable swap, or live service. See [the exact build report](../build-log/BUILD-003-PROVIDER-METADATA-ROLLBACK-FENCE.md).
+
 ## Latest: replace disabled provider metadata and generation together
 
 Trusted in-process replacement now updates compatible provider metadata and its disabled installation generation together. A stale generation, incompatible descriptor, or enabled installation leaves old metadata unchanged. The replacement starts registered but unqualified. Only after fresh health/qualification observations and explicit enable can new scoped handles run; old handles remain fenced.

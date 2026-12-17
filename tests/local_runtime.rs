@@ -837,6 +837,90 @@ fn provider_metadata_and_generation_replace_together_only_when_disabled() {
         runtime.client(&app, b"app-one").unwrap().observe(&ticket),
         Ok((TaskState::Completed, Some(3)))
     );
+
+    // Restoring an older compatible descriptor is a new installation
+    // generation, not permission to reuse any of the previous handles.
+    let before_rollback = runtime
+        .client(&app, b"app-one")
+        .unwrap()
+        .bind(ask())
+        .unwrap();
+    let disabled = runtime
+        .configure()
+        .1
+        .transition(&tenant, &provider, enabled, ProviderState::Disabled)
+        .unwrap();
+    assert_eq!(
+        runtime.replace_disabled_provider(
+            &tenant,
+            one,
+            disabled,
+            current.descriptor.clone(),
+            [operation.clone()].into(),
+        ),
+        Err(ProviderReplacementError::Catalogue(
+            RegistryError::StaleRevision
+        ))
+    );
+    let rolled_back = runtime
+        .replace_disabled_provider(
+            &tenant,
+            two,
+            disabled,
+            current.descriptor.clone(),
+            [operation.clone()].into(),
+        )
+        .unwrap();
+    assert_eq!(rolled_back.catalogue_revision, three);
+    assert!(rolled_back.provider_generation > enabled);
+    assert_eq!(
+        runtime
+            .configure()
+            .0
+            .providers_for(&tenant, &r.capability)
+            .next()
+            .unwrap()
+            .descriptor,
+        current.descriptor
+    );
+    let (_, bindings) = runtime.configure();
+    assert_eq!(
+        bindings.transition(
+            &tenant,
+            &provider,
+            rolled_back.provider_generation,
+            ProviderState::Enabled
+        ),
+        Err(BindingError::Unqualified)
+    );
+    bindings
+        .observe(
+            &tenant,
+            &provider,
+            rolled_back.provider_generation,
+            true,
+            true,
+        )
+        .unwrap();
+    bindings
+        .transition(
+            &tenant,
+            &provider,
+            rolled_back.provider_generation,
+            ProviderState::Enabled,
+        )
+        .unwrap();
+    let mut client = runtime.client(&app, b"app-one").unwrap();
+    assert!(matches!(
+        client.submit(
+            before_rollback,
+            NonZeroU64::new(2).unwrap(),
+            CheckedAdd { left: 4, right: 9 },
+            Instant::now() + Duration::from_secs(5)
+        ),
+        Err(TaskError::Binding(BindingError::Stale))
+    ));
+    assert!(client.bind(ask()).is_ok());
 }
 
 #[test]
