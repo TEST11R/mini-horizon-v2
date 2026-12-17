@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: both Terminal evidence modes share one exact offline build
+
+[Build 8 combined Terminal evidence](../build-log/BUILD-008-TERMINAL-COMBINED-OFFLINE-CHECK.md)
+adds an optional `--all-modes` entry point. It verifies the exact Terminal
+source export and builds V2 once, then compiles and runs the default and
+actual file observation fixtures separately. Each mode must report both
+named tests. The original arguments still work; unknown options fail closed.
+
+Use this to avoid rebuilding identical inputs on the development VPS.
+Keep `check-reproducible.sh` separate when qualifying a new release.
+Neither runner exercises a deployed connector or independent owner.
+The genuine Terminal app deployment and current Ship/device authority
+remain prerequisites for the live pilot.
+
 ## Latest: authenticated pre-dispatch backup restores safely without retry
 
 [Build 6 earlier snapshot](../build-log/BUILD-006-AUTHENTICATED-PRE-DISPATCH-BACKUP.md)
