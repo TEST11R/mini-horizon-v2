@@ -594,6 +594,42 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     assert!(verify(&dispatch, &tampered, &current, 105).is_none());
     let (read, signed_read_pin, bytes) = verify(&dispatch, &decoded, &still_current, 105).unwrap();
 
+    #[cfg(terminal_connector_file_observation)]
+    if signed_read_pin.is_some() {
+        // Exercise the real nonce journal separately from the already captured
+        // result. This is one lab generation and its own private directory.
+        use std::os::unix::fs::DirBuilderExt;
+        let mut journal = std::path::PathBuf::from(
+            std::env::var_os("MH_TERMINAL_OBSERVATION_ROOT").expect("private disposable test root"),
+        );
+        journal.push("read-nonce-journal");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&journal)
+            .unwrap();
+        connector_observation::persist_claim(&journal, &dispatch).unwrap();
+        let receipt = journal.join(dispatch.lease.nonce.to_string());
+        let digest =
+            arcum_domain::execution_authority::operation_digest(&dispatch.signing_bytes().unwrap());
+        assert_eq!(std::fs::read(&receipt).unwrap(), digest);
+        // The API reopens the journal each time, not an in-memory replay cache.
+        assert!(matches!(
+            connector_observation::persist_claim(&journal, &dispatch),
+            Err(connector_observation::ReadError::Replay)
+        ));
+        let mut same_nonce_other_request = dispatch.clone();
+        same_nonce_other_request.request = id(50);
+        let altered = arcum_domain::execution_authority::operation_digest(
+            &same_nonce_other_request.signing_bytes().unwrap(),
+        );
+        assert_ne!(altered, digest);
+        assert!(matches!(
+            connector_observation::persist_claim(&journal, &same_nonce_other_request),
+            Err(connector_observation::ReadError::Replay)
+        ));
+        assert_eq!(std::fs::read(&receipt).unwrap(), digest);
+    }
+
     let verified_pin = if let Some(pin) = signed_read_pin {
         let stat_operation = ReadRequest::FileStat {
             path: "fixture-only.txt".into(),

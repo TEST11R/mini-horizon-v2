@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a reopened Terminal nonce journal keeps the original claim
+
+[Build 8 read nonce journal](../build-log/BUILD-008-TERMINAL-READ-NONCE-JOURNAL.md)
+adds the exact connector nonce helper to the private disposable file lab.
+It reopens the journal, refuses both the repeated signature-bearing
+dispatch and a changed fixture request that reuses its nonce, and confirms
+the first dispatch digest is unchanged. A local claim does not establish
+completion, delivery or safe retry. The default in-memory mode keeps the
+same test cases without opening a journal.
+
+Next: connect durable claim-only restart evidence to V2's existing
+unknown-outcome recovery without supplying a fake committed receipt or
+independent closure. Continue to keep the live selector disabled pending
+the trusted Auth client/publisher/release/manifest deployment association
+and genuine authorized pilot.
+
 ## Latest: signed-stats runner can observe and read a disposable file
 
 [Build 8 connector file observation](../build-log/BUILD-008-TERMINAL-REAL-FILE-OBSERVATION.md)

@@ -19,10 +19,11 @@ def exact(start, end):
     return s[cursor:s.index(end, cursor)]
 
 
-headers = """use arcum_domain::execution_authority::operation_digest;
+headers = """use arcum_domain::{execution_authority::operation_digest, typed_read::ReadDispatch};
 use std::{
     ffi::CString,
     fs::{File, Metadata, OpenOptions},
+    io::Write,
     os::{fd::{AsRawFd, FromRawFd}, unix::fs::{FileExt, MetadataExt, OpenOptionsExt}},
     path::Path,
 };
@@ -30,10 +31,15 @@ use std::{
 parts = [
     exact("#[derive(Debug)]\npub enum ReadError", "/// These fields come"),
     exact("pub(crate) fn root_dir", "/// Never re-execute a nonce"),
+    exact("pub(crate) fn claim_nonce", "// Linux openat2 rejects"),
     exact("#[repr(C)]\nstruct OpenHow", "/// Names only, without following entries"),
     exact("fn file_identity(", "/// Create-only publication"),
 ]
 wrappers = """
+pub(crate) fn persist_claim(root: &Path, request: &ReadDispatch) -> Result<(), ReadError> {
+    claim_nonce(&root_dir(root, true)?, request)
+}
+
 pub(crate) fn observe(root: &Path) -> Result<Vec<u8>, ReadError> {
     file_stat(&root_dir(root, true)?, "fixture-only.txt")
 }
