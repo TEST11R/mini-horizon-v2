@@ -663,3 +663,88 @@ fn installed_epoch_advance_during_resource_grant_denies_bind_and_native_admissio
         assert_eq!(runtime.native_usage(), before);
     }
 }
+
+#[test]
+fn installed_outage_and_restart_do_not_reuse_old_deployment_or_ticket() {
+    let (authority, manifest, old) = fixture();
+    let grants = ConfiguredGrants(Cell::new(true));
+    let configured = || {
+        let mut runtime = LocalRuntime::new(
+            &authority,
+            &grants,
+            NonZeroUsize::MIN,
+            NonZeroUsize::new(4).unwrap(),
+        );
+        configure_native(&mut runtime, &manifest, &old.identity.tenant);
+        runtime
+    };
+
+    let mut before = configured();
+    before
+        .attach_installed_client(EVIDENCE, manifest.clone(), &old)
+        .unwrap();
+    let old_ticket = submit(&mut before, &manifest, EVIDENCE, 1);
+    let Start::Started(attempt) = before
+        .start_native(&manifest, EVIDENCE, &old_ticket)
+        .unwrap()
+    else {
+        panic!("fixture must start");
+    };
+    assert_eq!(
+        before.finish_native(&manifest, EVIDENCE, &attempt),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(
+        before
+            .client_for_pinned_deployment(&manifest, EVIDENCE, &old)
+            .unwrap()
+            .observe(&old_ticket),
+        Ok((TaskState::Completed, Some(42)))
+    );
+    authority.unavailable.set(true);
+    assert_eq!(
+        before.inspect_pinned_deployment(&manifest, EVIDENCE, &old),
+        Err(BootstrapError::AuthorityUnavailable)
+    );
+    drop(before);
+
+    let mut after = configured();
+    assert_eq!(
+        after.attach_installed_client(EVIDENCE, manifest.clone(), &old),
+        Err(BootstrapError::AuthorityUnavailable)
+    );
+    assert!(
+        after
+            .configure()
+            .0
+            .client(&old.identity.tenant, &old.identity.client)
+            .is_none()
+    );
+
+    let mut current = old.clone();
+    current.deployment_revision = NonZeroU64::new(8).unwrap();
+    authority.current.replace(Some(current.clone()));
+    authority.unavailable.set(false);
+    assert_eq!(
+        after.attach_installed_client(EVIDENCE, manifest.clone(), &old),
+        Err(BootstrapError::Denied)
+    );
+    assert!(
+        after
+            .configure()
+            .0
+            .client(&old.identity.tenant, &old.identity.client)
+            .is_none()
+    );
+    assert_eq!(
+        after.attach_installed_client(EVIDENCE, manifest.clone(), &current),
+        Ok(current.clone())
+    );
+
+    let fresh_ticket = submit(&mut after, &manifest, EVIDENCE, 1);
+    let mut client = after
+        .client_for_pinned_deployment(&manifest, EVIDENCE, &current)
+        .unwrap();
+    assert_eq!(client.observe(&old_ticket), Err(TaskError::Missing));
+    assert_eq!(client.observe(&fresh_ticket), Ok((TaskState::Queued, None)));
+}
