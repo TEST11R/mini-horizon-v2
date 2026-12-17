@@ -7,6 +7,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: trusted qualification withdrawal fences and drains local work
+
+A trusted in-process runtime observation that withdraws qualification now disables the exact enabled provider generation and drains its older local reservations in the same call. Temporary unhealthiness with qualification retained does not fence the generation. A positive observation alone cannot enable a disabled provider.
+
+srv22075 Rust 1.85.0 `sh ci/check.sh`, locked offline and Git disabled, exited 0: formatting, strict Clippy, 87 tests across 12 suites, and optimized release. The exact regression checks a held reservation, immediate local cleanup, rejection of stale completion and observation, and explicit fresh enable. No live provider process or remote operation was stopped. See [the exact build report](../build-log/BUILD-003-TRUSTED-QUALIFICATION-WITHDRAWAL.md).
+
 ## Latest: qualification-fence release reproduced from two clean paths
 
 Two clean locked offline Rust 1.85.0 builds on srv22075 produced identical bytes for the library and provider lab example at the qualification-fence production source (`8e837e4`, unchanged in test-only `38e993e`). The example was compiled, not executed. These hashes do not apply to later production source. See [the exact hashes](../build-log/BUILD-000-QUALIFICATION-FENCE-REPRODUCIBILITY.md).

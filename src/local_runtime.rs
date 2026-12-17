@@ -75,6 +75,13 @@ pub struct ClientTransition {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProviderHealthUpdate {
+    pub provider_generation: NonZeroU64,
+    pub disabled_by_observation: bool,
+    pub native_cleanup: NativeCleanup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProviderDisable {
     pub provider_generation: NonZeroU64,
     pub native_cleanup: NativeCleanup,
@@ -190,6 +197,35 @@ impl<'trust> LocalRuntime<'trust> {
     /// app or provider capability.
     pub fn configure(&mut self) -> (&mut Catalogues, &mut BindingManager) {
         (&mut self.catalogues, &mut self.bindings)
+    }
+
+    /// Record a trusted health/qualification observation for this exact
+    /// generation. Losing qualification while enabled disables and drains
+    /// local work in the same call. A positive observation never enables a
+    /// provider; the trusted embedding still owns verification and activation.
+    pub fn observe_provider_health(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected_generation: NonZeroU64,
+        healthy: bool,
+        qualified: bool,
+    ) -> Result<ProviderHealthUpdate, BindingError> {
+        let fenced = self.bindings.observe_or_fence(
+            tenant,
+            provider,
+            expected_generation,
+            healthy,
+            qualified,
+        )?;
+        Ok(ProviderHealthUpdate {
+            provider_generation: fenced.unwrap_or(expected_generation),
+            disabled_by_observation: fenced.is_some(),
+            native_cleanup: fenced.map_or_else(NativeCleanup::default, |generation| {
+                self.tasks
+                    .drain_replaced_provider(tenant, provider, generation)
+            }),
+        })
     }
 
     /// Trusted embedding only. Disable the exact current generation and

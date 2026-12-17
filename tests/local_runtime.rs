@@ -820,6 +820,80 @@ fn disabling_a_provider_releases_only_its_tenants_native_reservations() {
 }
 
 #[test]
+fn trusted_qualification_loss_fences_and_cleans_up_in_one_observation() {
+    use mini_horizon_v2::local_runtime::ProviderHealthUpdate;
+
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, app, _) = setup(&authority);
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let enabled = NonZeroU64::new(2).unwrap();
+    let disabled = NonZeroU64::new(3).unwrap();
+    let ticket = submit(&mut runtime, &app, b"app-one", 1, 8);
+    let Start::Started(attempt) = runtime.start_native(&app, b"app-one", &ticket).unwrap() else {
+        panic!("the current provider must hold one slot");
+    };
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, enabled, false, true),
+        Ok(ProviderHealthUpdate {
+            provider_generation: enabled,
+            disabled_by_observation: false,
+            native_cleanup: NativeCleanup::default(),
+        })
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, enabled, true, false),
+        Ok(ProviderHealthUpdate {
+            provider_generation: disabled,
+            disabled_by_observation: true,
+            native_cleanup: NativeCleanup {
+                cancelled: 1,
+                pending: 0
+            },
+        })
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert_eq!(
+        runtime.finish_native(&app, b"app-one", &attempt),
+        Err(TaskError::Binding(BindingError::Stale))
+    );
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, enabled, true, true),
+        Err(BindingError::Stale)
+    );
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, disabled, true, true),
+        Ok(ProviderHealthUpdate {
+            provider_generation: disabled,
+            disabled_by_observation: false,
+            native_cleanup: NativeCleanup::default(),
+        })
+    );
+    let r = &app.requirements[0];
+    let ask = || BindRequest {
+        capability: &r.capability,
+        operation: r.operations.first().unwrap(),
+    };
+    assert!(matches!(
+        runtime.client(&app, b"app-one").unwrap().bind(ask()),
+        Err(BindingError::Denied)
+    ));
+    runtime
+        .configure()
+        .1
+        .transition(&tenant, &provider, disabled, ProviderState::Enabled)
+        .unwrap();
+    assert!(
+        runtime
+            .client(&app, b"app-one")
+            .unwrap()
+            .bind(ask())
+            .is_ok()
+    );
+}
+
+#[test]
 fn lost_provider_qualification_requires_a_new_enabled_generation() {
     let authority = FixtureAuthority::enabled();
     let (mut runtime, app, _) = setup(&authority);

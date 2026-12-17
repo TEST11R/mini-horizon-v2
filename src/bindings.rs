@@ -237,6 +237,26 @@ impl BindingManager {
         Ok(())
     }
 
+    /// The trusted runtime uses this boundary when a qualification
+    /// observation should fence the current enabled generation immediately.
+    pub(crate) fn observe_or_fence(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected: NonZeroU64,
+        healthy: bool,
+        qualified: bool,
+    ) -> Result<Option<NonZeroU64>, BindingError> {
+        let enabled = self.get_mut(tenant, provider, expected)?.state == ProviderState::Enabled;
+        if enabled && !qualified {
+            return self
+                .transition(tenant, provider, expected, ProviderState::Disabled)
+                .map(Some);
+        }
+        self.observe(tenant, provider, expected, healthy, qualified)?;
+        Ok(None)
+    }
+
     pub fn transition(
         &mut self,
         tenant: &TenantId,
