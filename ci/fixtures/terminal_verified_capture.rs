@@ -1058,7 +1058,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     bindings
         .observe(&tenant, &provider, NonZeroU64::MIN, true, true)
         .unwrap();
-    bindings
+    let provider_generation = bindings
         .transition(&tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
         .unwrap();
     let request = BindRequest {
@@ -1075,9 +1075,16 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         )
         .unwrap();
     let evidence = b"stage-only test identity";
-    runtime.register_client(evidence, manifest.clone()).unwrap();
+    // Local catalogue receipt only. No installed Auth association is asserted.
+    let pin = runtime.enroll_client(evidence, manifest.clone()).unwrap();
+    let mut mismatch = pin.clone();
+    mismatch.deployment_revision = NonZeroU64::new(2).unwrap();
+    assert_eq!(
+        runtime.inspect_pinned_deployment(&manifest, evidence, &mismatch),
+        Err(BootstrapError::Denied)
+    );
     let deployment = runtime
-        .inspect_client_deployment(&manifest, evidence)
+        .inspect_pinned_deployment(&manifest, evidence, &pin)
         .unwrap();
     assert_eq!(deployment.registration.identity, authority.verified);
     assert_eq!(
@@ -1229,6 +1236,65 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     assert_eq!(result.receipt.requested_length, 4);
     assert_eq!(result.receipt.length, output.len());
     assert!(!result.receipt.end_of_snapshot);
+    if let (Some(expected_file_identity), Some(verified_file_identity)) =
+        (file_identity, verified_pin)
+    {
+        // The already verified capture is used for a second local admission
+        // only. No new Terminal request or external cancellation occurs.
+        let binding = runtime
+            .client(&manifest, evidence)
+            .unwrap()
+            .bind_resource(
+                BindRequest {
+                    capability: &capability,
+                    operation: &operation,
+                },
+                resource.clone(),
+            )
+            .unwrap();
+        let active = runtime
+            .submit_native_captured_exact(
+                &manifest,
+                evidence,
+                NativeCapturedExactSubmission {
+                    window: NativeCapturedWindowSubmission {
+                        resource: &resource,
+                        binding,
+                        idempotency: NonZeroU64::new(2).unwrap(),
+                        read,
+                        bytes,
+                        deadline,
+                    },
+                    expected_file_identity,
+                    verified_file_identity,
+                },
+            )
+            .unwrap();
+        let Start::Started(stale) = runtime
+            .start_native_for_resource(&manifest, evidence, &resource, &active)
+            .unwrap()
+        else {
+            panic!("the disposable exact window must hold native capacity");
+        };
+        let fence = runtime
+            .observe_provider_health(&tenant, &provider, provider_generation, true, false)
+            .unwrap();
+        assert!(fence.disabled_by_observation);
+        assert_eq!(fence.native_cleanup.cancelled, 1);
+        assert_eq!(runtime.native_usage().active_reservations, 0);
+        assert_eq!(
+            runtime.finish_native_for_resource(&manifest, evidence, &resource, &stale),
+            Err(TaskError::Binding(BindingError::Stale))
+        );
+        let mut owner = runtime.client(&manifest, evidence).unwrap();
+        assert!(matches!(
+            owner.read_snapshot_output(&resource, &ticket),
+            Err(TaskError::Binding(BindingError::Stale))
+        ));
+        // Withdrawal prevents a fresh delivery; it cannot take back bytes
+        // already returned to this caller while the grant was current.
+        assert_eq!(result.bytes.as_ref(), output);
+    }
     if output.is_empty() {
         let mut owner = runtime.client(&manifest, evidence).unwrap();
         let completed = owner.snapshot_for_resource(&resource, &ticket).unwrap();

@@ -803,3 +803,38 @@ fn unavailable_authenticated_witness_read_is_not_an_empty_success() {
         .is_ok()
     );
 }
+
+#[test]
+fn matching_zero_digests_cannot_authorize_a_terminal_update() {
+    use mini_horizon_v2::recovery::{
+        CommittedReceipt, CurrentDispatchRow, DispatchIdentity, EvidenceMismatch,
+        IndependentClosure, TerminalGuardError, guard_terminal_update, reconcile_dispatch,
+    };
+    let exact = DispatchIdentity {
+        scope: sample(1, RecordedState::Dispatched).key,
+        attempt: n(2),
+        dispatch_digest: [0; 32],
+    };
+    let current = CurrentDispatchRow {
+        dispatch: exact.clone(),
+        epoch: n(6),
+        row_revision: n(4),
+        state: RecordedState::Dispatched,
+    };
+    let receipt = CommittedReceipt {
+        dispatch: exact.clone(),
+        row_revision: current.row_revision,
+        epoch: current.epoch,
+    };
+    let closure = IndependentClosure {
+        dispatch: exact.clone(),
+    };
+    assert_eq!(
+        reconcile_dispatch(&exact, current.epoch, None, None),
+        Err(EvidenceMismatch::Dispatch)
+    );
+    assert_eq!(
+        guard_terminal_update(&exact, &current, Some(&receipt), Some(&closure)),
+        Err(TerminalGuardError::Evidence(EvidenceMismatch::Dispatch))
+    );
+}

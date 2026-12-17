@@ -2738,3 +2738,37 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         TaskState::Queued
     );
 }
+
+#[test]
+fn deployment_pin_rejects_a_replaced_identical_manifest_and_unrelated_proofs() {
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, one, two) = setup(&authority);
+    let initial = runtime.inspect_client_deployment(&one, b"app-one").unwrap();
+    let pin = &initial.registration;
+    let mut wrong = pin.clone();
+    wrong.manifest_fingerprint = two.fingerprint().unwrap();
+    assert_ne!(wrong.manifest_fingerprint, pin.manifest_fingerprint);
+    assert_eq!(
+        runtime.inspect_pinned_deployment(&one, b"app-one", &wrong),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        runtime.inspect_pinned_deployment(&one, b"app-two", pin),
+        Err(BootstrapError::Denied)
+    );
+    runtime
+        .replace_client(one.clone(), b"app-one", pin.deployment_revision)
+        .unwrap();
+    assert_eq!(
+        runtime.inspect_pinned_deployment(&one, b"app-one", pin),
+        Err(BootstrapError::Denied)
+    );
+    let current = runtime.inspect_client_deployment(&one, b"app-one").unwrap();
+    let mut updated = pin.clone();
+    updated.deployment_revision = current.registration.deployment_revision;
+    authority.enabled.set(false);
+    assert_eq!(
+        runtime.inspect_pinned_deployment(&one, b"app-one", &updated),
+        Ok(current)
+    );
+}

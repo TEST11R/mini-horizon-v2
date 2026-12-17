@@ -451,7 +451,10 @@ pub fn reconcile_dispatch(
     receipt: Option<&CommittedReceipt>,
     closure: Option<&IndependentClosure>,
 ) -> Result<ReceiptDecision, EvidenceMismatch> {
-    if receipt.is_some_and(|r| &r.dispatch != exact)
+    // Match the queued-fence witness rule. Agreement on a missing digest
+    // cannot identify a dispatch, even if both evidence sources repeat it.
+    if exact.dispatch_digest == [0; 32]
+        || receipt.is_some_and(|r| &r.dispatch != exact)
         || closure.is_some_and(|c| &c.dispatch != exact)
     {
         return Err(EvidenceMismatch::Dispatch);

@@ -324,6 +324,22 @@ impl<'trust> LocalRuntime<'trust> {
             .deployment(&self.catalogues, Some(self.verifier), evidence, manifest)
     }
 
+    /// Compare a separately authenticated deployment pin with the current
+    /// catalogue before exposing the plan. The caller must establish the
+    /// pin's provenance. A match grants no operation or future access.
+    pub fn inspect_pinned_deployment(
+        &self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        expected: &RegistrationView,
+    ) -> Result<DeploymentView, BootstrapError> {
+        let current = self.inspect_client_deployment(manifest, evidence)?;
+        if &current.registration != expected {
+            return Err(BootstrapError::Denied);
+        }
+        Ok(current)
+    }
+
     pub fn client<'run, 'app>(
         &'run mut self,
         manifest: &'app Manifest,
