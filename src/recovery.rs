@@ -59,6 +59,7 @@ pub enum RecoveryError {
     ScopeMismatch,
     LimitReached,
     AttemptExhausted,
+    InvalidDispatchWitness,
 }
 
 /// An inert scoped plan. The map is inspectable but cannot be rewritten
@@ -233,8 +234,40 @@ pub fn plan_scope(
     current_epoch: NonZeroU64,
     rows: impl IntoIterator<Item = RecoveredRow>,
 ) -> Result<RecoveryPlan, RecoveryError> {
+    plan_scope_with_dispatch_witnesses(tenant, client, recovered_epoch, current_epoch, rows, [])
+}
+
+/// A verified unresolved dispatch is positive evidence against a new admission,
+/// even if a same-epoch task row still appears queued. The adapter must bind its
+/// observations to the existing tenant/client/task and exact dispatch using
+/// trusted records, not caller metadata. Do not pass a journal entry as a
+/// receipt or closure. Resolve the earlier operation independently before
+/// clearing its witness; a timeout or a missing read cannot clear it.
+pub fn plan_scope_with_dispatch_witnesses(
+    tenant: &TenantId,
+    client: &ClientId,
+    recovered_epoch: NonZeroU64,
+    current_epoch: NonZeroU64,
+    rows: impl IntoIterator<Item = RecoveredRow>,
+    unresolved: impl IntoIterator<Item = DispatchIdentity>,
+) -> Result<RecoveryPlan, RecoveryError> {
     if current_epoch < recovered_epoch {
         return Err(RecoveryError::EpochRegressed);
+    }
+    let mut witnessed = std::collections::BTreeSet::new();
+    for (index, dispatch) in unresolved.into_iter().enumerate() {
+        if index >= MAX_ROWS {
+            return Err(RecoveryError::LimitReached);
+        }
+        if &dispatch.scope.tenant != tenant || &dispatch.scope.client != client {
+            return Err(RecoveryError::ScopeMismatch);
+        }
+        if dispatch.dispatch_digest == [0; 32] {
+            return Err(RecoveryError::InvalidDispatchWitness);
+        }
+        // A stale row can trail an attempt ahead of it or still look queued
+        // while an older uncertain attempt remains. Neither warrants requeue.
+        witnessed.insert(dispatch.scope);
     }
     let mut plan = BTreeMap::new();
     for row in rows {
@@ -252,7 +285,9 @@ pub fn plan_scope(
             // A restored prefix can predate dispatch (and even completion)
             // of a task that still appeared queued at backup time. A new
             // storage epoch cannot prove that such a task had no effect.
-            RecordedState::Queued if current_epoch > recovered_epoch => {
+            RecordedState::Queued
+                if current_epoch > recovered_epoch || witnessed.contains(&row.key) =>
+            {
                 RecoveryAction::ReconcileUnknownOutcome
             }
             RecordedState::Queued => {

@@ -5,6 +5,21 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: verified unresolved dispatch blocks a same-epoch requeue
+
+[Build 6 witnessed dispatch](../build-log/BUILD-006-UNRESOLVED-DISPATCH-WITNESS.md)
+adds an opt-in recovery input for an authenticated unresolved dispatch. A
+queued row does not make that same task eligible for a fresh attempt,
+even if the row is from the current epoch or the witness's attempt does
+not match the stale row. Other queued tasks remain eligible for their
+existing revision fence. Invalid or foreign evidence rejects the plan.
+
+Next: feed the real private Terminal journal claim into this planner in
+the portable fail-stop test and preserve the distinction between witness,
+committed receipt and independent closure. The live adapter still needs
+trusted publisher/manifest/deployment evidence and independent owner
+custody. Do not promote test records into the production selector.
+
 ## Latest: a correlated Terminal device receipt is not independent closure
 
 [Build 8 receipt and closure](../build-log/BUILD-008-TERMINAL-DEVICE-RECEIPT-NOT-CLOSURE.md)

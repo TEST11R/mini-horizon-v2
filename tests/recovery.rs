@@ -503,3 +503,98 @@ fn terminal_recovery_confirmation_requires_exact_commit_and_fresh_row() {
         Err(TerminalConfirmationError::RowChanged)
     );
 }
+
+#[test]
+fn known_unresolved_dispatch_disables_same_epoch_requeue_only_for_its_task() {
+    use mini_horizon_v2::recovery::{
+        DispatchIdentity, QueuedFenceError, plan_scope_with_dispatch_witnesses,
+    };
+    let queued = sample(71, RecordedState::Queued);
+    let unrelated = sample(72, RecordedState::Queued);
+    let terminal = sample(73, RecordedState::Terminal);
+    let tenant = &queued.key.tenant;
+    let client = &queued.key.client;
+    for earlier_or_later in [8, 9, 10] {
+        let witness = DispatchIdentity {
+            scope: queued.key.clone(),
+            attempt: n(earlier_or_later),
+            dispatch_digest: [7; 32],
+        };
+        let plan = plan_scope_with_dispatch_witnesses(
+            tenant,
+            client,
+            n(3),
+            n(3),
+            [queued.clone(), unrelated.clone(), terminal.clone()],
+            [witness],
+        )
+        .unwrap();
+        assert_eq!(
+            plan.rows()[&queued.key].action,
+            RecoveryAction::ReconcileUnknownOutcome
+        );
+        assert_eq!(
+            plan.guard_queued_fence(n(3), &queued),
+            Err(QueuedFenceError::UnsafeState)
+        );
+        assert_eq!(
+            plan.rows()[&unrelated.key].action,
+            RecoveryAction::FenceBeforeRequeue {
+                next_attempt: n(10)
+            }
+        );
+        assert_eq!(
+            plan.rows()[&terminal.key].action,
+            RecoveryAction::RetainTerminal
+        );
+    }
+}
+
+#[test]
+fn malformed_foreign_or_oversized_unresolved_dispatch_evidence_refuses_the_plan() {
+    use mini_horizon_v2::recovery::{DispatchIdentity, plan_scope_with_dispatch_witnesses};
+    let row = sample(70, RecordedState::Queued);
+    let tenant = &row.key.tenant;
+    let client = &row.key.client;
+    let mut witness = DispatchIdentity {
+        scope: row.key.clone(),
+        attempt: n(9),
+        dispatch_digest: [0; 32],
+    };
+    assert_eq!(
+        plan_scope_with_dispatch_witnesses(
+            tenant,
+            client,
+            n(3),
+            n(3),
+            [row.clone()],
+            [witness.clone()]
+        ),
+        Err(RecoveryError::InvalidDispatchWitness)
+    );
+    witness.dispatch_digest = [7; 32];
+    witness.scope.client = ClientId::new("app.b").unwrap();
+    assert_eq!(
+        plan_scope_with_dispatch_witnesses(
+            tenant,
+            client,
+            n(3),
+            n(3),
+            [row.clone()],
+            [witness.clone()]
+        ),
+        Err(RecoveryError::ScopeMismatch)
+    );
+    witness.scope.client = client.clone();
+    assert_eq!(
+        plan_scope_with_dispatch_witnesses(
+            tenant,
+            client,
+            n(3),
+            n(3),
+            [row.clone()],
+            std::iter::repeat_n(witness, 1025),
+        ),
+        Err(RecoveryError::LimitReached)
+    );
+}
