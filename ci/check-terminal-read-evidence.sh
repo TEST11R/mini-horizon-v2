@@ -2,6 +2,12 @@
 # Verify Terminal's real read receipt codec and V2 capture ingestion locally.
 # The test uses an in-memory reply and fixture keys. No connector runs.
 set -eu
+sdk_manifest=
+if [ "$#" -eq 4 ] && [ "$2" = --all-modes ] && [ "$3" = --installed-sdk ]; then
+    sdk_manifest=$(CDPATH= cd -- "$4" && pwd -P)/Cargo.toml
+    set -- "$1" "$2"
+    echo 'Testing explicitly selected installed SDK'
+fi
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     printf '%s\n' 'Usage: sh ci/check-terminal-read-evidence.sh PATH_TO_PINNED_TERMINAL [--connector-file-observation|--all-modes]' >&2
     exit 2
@@ -12,6 +18,7 @@ case "$mode" in
     *) printf '%s\n' "Unknown option: $mode" >&2; exit 2 ;;
 esac
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ -z "$sdk_manifest" ]; then sdk_manifest="$here/../Cargo.toml"; fi
 terminal=$(CDPATH= cd -- "$1" && pwd -P)
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
@@ -23,7 +30,7 @@ mkdir -p "$lab/crates/arcum-domain/tests"
 cp -- "$here/fixtures/terminal_verified_capture.rs" \
     "$lab/crates/arcum-domain/tests/v2_verified_capture.rs"
 
-cargo +1.89.0 build --lib --locked --offline --manifest-path "$here/../Cargo.toml" \
+cargo +1.89.0 build --lib --locked --offline --manifest-path "$sdk_manifest" \
     --target-dir "$lab/v2-target"
 cd "$lab"
 # In combined mode both separately compiled fixtures share the exact pinned
