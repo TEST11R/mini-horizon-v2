@@ -116,6 +116,29 @@ impl Catalogues {
         self.clients.get(&(tenant.clone(), id.clone()))
     }
 
+    /// Preserve the install authority's generation exactly, including gaps
+    /// for deployments this runtime did not observe. Never rewind a slot.
+    pub(crate) fn advance_installed_client(
+        &mut self,
+        tenant: &TenantId,
+        expected: NonZeroU64,
+        descriptor: ClientDescriptor,
+        revision: NonZeroU64,
+    ) -> Result<(), RegistryError> {
+        let record = self
+            .clients
+            .get_mut(&(tenant.clone(), descriptor.id.clone()))
+            .ok_or(RegistryError::Missing)?;
+        if record.revision != expected || revision <= expected {
+            return Err(RegistryError::StaleRevision);
+        }
+        *record = Record {
+            revision,
+            descriptor,
+        };
+        Ok(())
+    }
+
     /// Atomically compare the current revision and increment it before
     /// replacing metadata. This creates no new identity or app grant.
     pub fn update_client(

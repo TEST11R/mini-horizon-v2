@@ -330,6 +330,33 @@ impl<'trust> LocalRuntime<'trust> {
         )
     }
 
+    /// Switch to a newer exact registration verified by the existing install
+    /// authority, without restarting this runtime or affecting other apps.
+    /// A transition grants no operation and closes no external dispatch.
+    pub fn advance_installed_client(
+        &mut self,
+        evidence: &[u8],
+        manifest: Manifest,
+        previous: &RegistrationView,
+        expected: &RegistrationView,
+    ) -> Result<(RegistrationView, ClientTransition), BootstrapError> {
+        let receipt = self.clients.advance_installed(
+            &mut self.catalogues,
+            self.verifier,
+            evidence,
+            manifest,
+            previous,
+            expected,
+        )?;
+        let transition = ClientTransition {
+            revision: receipt.deployment_revision,
+            native_cleanup: self
+                .tasks
+                .drain_client(&receipt.identity, previous.deployment_revision),
+        };
+        Ok((receipt, transition))
+    }
+
     /// Read a deployment and compatible candidates without creating a
     /// client session or consulting the operation authority.
     pub fn inspect_client_deployment(

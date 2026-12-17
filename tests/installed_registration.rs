@@ -8,24 +8,35 @@ use mini_horizon_v2::{
         ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
     },
     local_runtime::LocalRuntime,
+    tasks::{CheckedAdd, NativeCleanup, Start, TaskError, TaskState, Ticket},
 };
 use std::{
     cell::{Cell, RefCell},
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    time::{Duration, Instant},
 };
 
 struct Authority {
     app: VerifiedApp,
     current: RefCell<Option<RegistrationView>>,
     checks: Cell<usize>,
+    unavailable: Cell<bool>,
 }
 
 impl AppVerifier for Authority {
     fn verify(&self, evidence: &[u8], _: &Manifest) -> Result<VerifiedApp, BootstrapError> {
-        if evidence != b"verified identity fixture" {
-            return Err(BootstrapError::Denied);
+        match evidence {
+            EVIDENCE => Ok(self.app.clone()),
+            OTHER_EVIDENCE => Ok(VerifiedApp {
+                client: ClientId::new("lab.other").unwrap(),
+                ..self.app.clone()
+            }),
+            OTHER_PUBLISHER_EVIDENCE => Ok(VerifiedApp {
+                publisher: PublisherId::new("lab.other-publisher").unwrap(),
+                ..self.app.clone()
+            }),
+            _ => Err(BootstrapError::Denied),
         }
-        Ok(self.app.clone())
     }
 
     fn installed_registration(
@@ -34,10 +45,15 @@ impl AppVerifier for Authority {
         _: &Manifest,
     ) -> Result<RegistrationView, BootstrapError> {
         self.checks.set(self.checks.get() + 1);
-        if identity != &self.app {
-            return Err(BootstrapError::Denied);
+        if self.unavailable.get() {
+            return Err(BootstrapError::AuthorityUnavailable);
         }
-        self.current.borrow().clone().ok_or(BootstrapError::Denied)
+        self.current
+            .borrow()
+            .as_ref()
+            .filter(|pin| &pin.identity == identity)
+            .cloned()
+            .ok_or(BootstrapError::Denied)
     }
 }
 
@@ -50,6 +66,8 @@ impl OperationAuthority for NoGrants {
 }
 
 const EVIDENCE: &[u8] = b"verified identity fixture";
+const OTHER_EVIDENCE: &[u8] = b"independent app fixture";
+const OTHER_PUBLISHER_EVIDENCE: &[u8] = b"other publisher fixture";
 
 fn fixture() -> (Authority, Manifest, RegistrationView) {
     let app = VerifiedApp {
@@ -69,10 +87,10 @@ fn fixture() -> (Authority, Manifest, RegistrationView) {
             manifest_version: ver,
         },
         requirements: vec![Requirement {
-            capability: CapabilityId::new("native.capture").unwrap(),
+            capability: CapabilityId::new("arcum.host.arithmetic").unwrap(),
             versions: SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap(),
             required: true,
-            operations: [OperationId::new("read").unwrap()].into(),
+            operations: [OperationId::new("checked-add").unwrap()].into(),
         }],
     };
     let registration = RegistrationView {
@@ -85,6 +103,7 @@ fn fixture() -> (Authority, Manifest, RegistrationView) {
         app,
         current: RefCell::new(Some(registration.clone())),
         checks: Cell::new(0),
+        unavailable: Cell::new(false),
     };
     (authority, manifest, registration)
 }
@@ -144,6 +163,15 @@ fn attached_clients_follow_the_authority_and_cannot_replace_the_local_pin() {
             .replace_client(manifest.clone(), EVIDENCE, current.deployment_revision)
             .is_err()
     );
+    assert_eq!(
+        runtime.retire_client(&manifest, EVIDENCE, current.deployment_revision),
+        Err(BootstrapError::Denied)
+    );
+    assert!(
+        runtime
+            .client_for_pinned_deployment(&manifest, EVIDENCE, &current)
+            .is_ok()
+    );
     let mut advanced = current.clone();
     advanced.deployment_revision = NonZeroU64::new(8).unwrap();
     authority.current.replace(Some(advanced));
@@ -166,11 +194,29 @@ fn installed_registration_does_not_grant_operations() {
     let (authority, manifest, current) = fixture();
     let mut runtime =
         LocalRuntime::new(&authority, &NoGrants, NonZeroUsize::MIN, NonZeroUsize::MIN);
-    let provider = ProviderId::new("native.host").unwrap();
+    configure_native(&mut runtime, &manifest, &current.identity.tenant);
+    runtime
+        .attach_installed_client(EVIDENCE, manifest.clone(), &current)
+        .unwrap();
+    let client = runtime
+        .client_for_pinned_deployment(&manifest, EVIDENCE, &current)
+        .unwrap();
+    let requirement = &manifest.requirements[0];
+    assert!(matches!(
+        client.bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        }),
+        Err(BindingError::Denied)
+    ));
+}
+
+fn configure_native(runtime: &mut LocalRuntime<'_>, manifest: &Manifest, tenant: &TenantId) {
+    let provider = ProviderId::new("arcum.host.native").unwrap();
     let requirement = &manifest.requirements[0];
     let (cat, bindings) = runtime.configure();
     cat.register_capability(
-        &current.identity.tenant,
+        tenant,
         CapabilityDescriptor {
             id: requirement.capability.clone(),
             contract_version: manifest.client.manifest_version,
@@ -179,7 +225,7 @@ fn installed_registration_does_not_grant_operations() {
     )
     .unwrap();
     cat.register_provider(
-        &current.identity.tenant,
+        tenant,
         ProviderDescriptor {
             id: provider.clone(),
             implementation_version: manifest.client.manifest_version,
@@ -189,35 +235,138 @@ fn installed_registration_does_not_grant_operations() {
     )
     .unwrap();
     bindings
-        .register(
-            &current.identity.tenant,
-            &provider,
-            requirement.operations.clone(),
-        )
+        .register(tenant, &provider, requirement.operations.clone())
         .unwrap();
     bindings
-        .observe(
-            &current.identity.tenant,
-            &provider,
-            NonZeroU64::MIN,
-            true,
-            true,
-        )
+        .observe(tenant, &provider, NonZeroU64::MIN, true, true)
         .unwrap();
     bindings
-        .transition(
-            &current.identity.tenant,
-            &provider,
-            NonZeroU64::MIN,
-            ProviderState::Enabled,
-        )
+        .transition(tenant, &provider, NonZeroU64::MIN, ProviderState::Enabled)
         .unwrap();
+}
+
+struct ConfiguredGrants(Cell<bool>);
+
+impl OperationAuthority for ConfiguredGrants {
+    fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+        if self.0.get()
+            && scope.tenant.as_str() == "lab.tenant"
+            && matches!(scope.client.as_str(), "lab.terminal" | "lab.other")
+            && scope.operation.as_str() == "checked-add"
+        {
+            Ok(NonZeroU64::MIN)
+        } else {
+            Err(BindingError::Denied)
+        }
+    }
+}
+
+fn successor(manifest: &Manifest, pin: &RegistrationView) -> (Manifest, RegistrationView) {
+    let mut manifest = manifest.clone();
+    manifest.client.manifest_version.patch += 1;
+    let mut pin = pin.clone();
+    pin.manifest_version = manifest.client.manifest_version;
+    pin.manifest_fingerprint = manifest.fingerprint().unwrap();
+    pin.deployment_revision = NonZeroU64::new(10).unwrap();
+    (manifest, pin)
+}
+
+fn submit(
+    runtime: &mut LocalRuntime<'_>,
+    manifest: &Manifest,
+    evidence: &[u8],
+    request: u64,
+) -> Ticket {
+    let mut client = runtime.client(manifest, evidence).unwrap();
+    let requirement = &manifest.requirements[0];
+    let binding = client
+        .bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        })
+        .unwrap();
+    client
+        .submit(
+            binding,
+            NonZeroU64::new(request).unwrap(),
+            CheckedAdd {
+                left: request,
+                right: 41,
+            },
+            Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap()
+}
+
+#[test]
+fn authoritative_cutover_fences_only_old_native_work_and_never_grants_access() {
+    let (authority, manifest, current) = fixture();
+    let grants = ConfiguredGrants(Cell::new(true));
+    let mut runtime = LocalRuntime::new(
+        &authority,
+        &grants,
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::new(12).unwrap(),
+    );
+    configure_native(&mut runtime, &manifest, &current.identity.tenant);
     runtime
         .attach_installed_client(EVIDENCE, manifest.clone(), &current)
         .unwrap();
-    let client = runtime
-        .client_for_pinned_deployment(&manifest, EVIDENCE, &current)
+    let mut other = manifest.clone();
+    other.client.id = ClientId::new("lab.other").unwrap();
+    runtime
+        .register_client(OTHER_EVIDENCE, other.clone())
         .unwrap();
+    let done = submit(&mut runtime, &manifest, EVIDENCE, 1);
+    let Start::Started(first) = runtime.start_native(&manifest, EVIDENCE, &done).unwrap() else {
+        panic!("expected old app to start");
+    };
+    assert_eq!(
+        runtime.finish_native(&manifest, EVIDENCE, &first),
+        Ok(TaskState::Completed)
+    );
+    let active = submit(&mut runtime, &manifest, EVIDENCE, 2);
+    let queued = submit(&mut runtime, &manifest, EVIDENCE, 3);
+    let other_ticket = submit(&mut runtime, &other, OTHER_EVIDENCE, 1);
+    let Start::Started(old_attempt) = runtime.start_native(&manifest, EVIDENCE, &active).unwrap()
+    else {
+        panic!("expected old app to hold a slot");
+    };
+    let Start::Started(other_attempt) = runtime
+        .start_native(&other, OTHER_EVIDENCE, &other_ticket)
+        .unwrap()
+    else {
+        panic!("expected other app to hold a slot");
+    };
+    assert_eq!(runtime.native_usage().active_reservations, 2);
+
+    let (next_manifest, next) = successor(&manifest, &current);
+    authority.current.replace(Some(next.clone()));
+    grants.0.set(false);
+    let (receipt, change) = runtime
+        .advance_installed_client(EVIDENCE, next_manifest.clone(), &current, &next)
+        .unwrap();
+    assert_eq!(receipt, next);
+    assert_eq!(change.revision, next.deployment_revision);
+    assert_eq!(
+        change.native_cleanup,
+        NativeCleanup {
+            cancelled: 2,
+            pending: 0
+        }
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert!(matches!(
+        runtime.client(&manifest, EVIDENCE),
+        Err(BootstrapError::Denied)
+    ));
+    assert_eq!(
+        runtime.abandon_native(&old_attempt),
+        Err(TaskError::StaleAttempt)
+    );
+
+    let client = runtime.client(&next_manifest, EVIDENCE).unwrap();
+    let requirement = &next_manifest.requirements[0];
     assert!(matches!(
         client.bind(BindRequest {
             capability: &requirement.capability,
@@ -225,4 +374,97 @@ fn installed_registration_does_not_grant_operations() {
         }),
         Err(BindingError::Denied)
     ));
+    grants.0.set(true);
+    let mut client = runtime.client(&next_manifest, EVIDENCE).unwrap();
+    for old in [&done, &active, &queued] {
+        assert_eq!(
+            client.observe(old),
+            Err(TaskError::Binding(BindingError::Stale))
+        );
+    }
+    assert_eq!(
+        runtime.finish_native(&other, OTHER_EVIDENCE, &other_attempt),
+        Ok(TaskState::Completed)
+    );
+    let fresh = submit(&mut runtime, &next_manifest, EVIDENCE, 1);
+    let Start::Started(fresh_attempt) = runtime
+        .start_native(&next_manifest, EVIDENCE, &fresh)
+        .unwrap()
+    else {
+        panic!("expected distinct submission under the same request ID");
+    };
+    assert_eq!(
+        runtime.finish_native(&next_manifest, EVIDENCE, &fresh_attempt),
+        Ok(TaskState::Completed)
+    );
+}
+
+#[test]
+fn installed_cutover_does_not_mutate_local_state_on_denied_or_unavailable_evidence() {
+    let (authority, manifest, current) = fixture();
+    let mut runtime =
+        LocalRuntime::new(&authority, &NoGrants, NonZeroUsize::MIN, NonZeroUsize::MIN);
+    runtime
+        .attach_installed_client(EVIDENCE, manifest.clone(), &current)
+        .unwrap();
+    let (next_manifest, next) = successor(&manifest, &current);
+    let mut wrong_previous = current.clone();
+    wrong_previous.deployment_revision = NonZeroU64::MIN;
+    assert_eq!(
+        runtime.advance_installed_client(EVIDENCE, next_manifest.clone(), &wrong_previous, &next),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        runtime.advance_installed_client(OTHER_EVIDENCE, next_manifest.clone(), &current, &next),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        runtime.advance_installed_client(EVIDENCE, next_manifest.clone(), &current, &next),
+        Err(BootstrapError::Denied)
+    );
+    authority.current.replace(Some(next.clone()));
+    authority.unavailable.set(true);
+    assert_eq!(
+        runtime.advance_installed_client(EVIDENCE, next_manifest.clone(), &current, &next),
+        Err(BootstrapError::AuthorityUnavailable)
+    );
+    authority.unavailable.set(false);
+    let mut foreign_manifest = next_manifest.clone();
+    let mut foreign = next.clone();
+    foreign.identity.publisher = PublisherId::new("lab.other-publisher").unwrap();
+    foreign_manifest.client.publisher = foreign.identity.publisher.clone();
+    foreign.manifest_fingerprint = foreign_manifest.fingerprint().unwrap();
+    let mut forged_predecessor = current.clone();
+    forged_predecessor.identity.publisher = foreign.identity.publisher.clone();
+    authority.current.replace(Some(foreign.clone()));
+    assert_eq!(
+        runtime.advance_installed_client(
+            OTHER_PUBLISHER_EVIDENCE,
+            foreign_manifest,
+            &forged_predecessor,
+            &foreign
+        ),
+        Err(BootstrapError::Denied)
+    );
+    authority.current.replace(Some(next.clone()));
+    runtime
+        .advance_installed_client(EVIDENCE, next_manifest.clone(), &current, &next)
+        .unwrap();
+    assert_eq!(
+        runtime.advance_installed_client(EVIDENCE, next_manifest, &current, &next),
+        Err(BootstrapError::Denied)
+    );
+    authority.current.replace(Some(current.clone()));
+    assert_eq!(
+        runtime.advance_installed_client(EVIDENCE, manifest.clone(), &next, &current),
+        Err(BootstrapError::Denied)
+    );
+    let mut downgrade = current.clone();
+    downgrade.deployment_revision = NonZeroU64::new(11).unwrap();
+    authority.current.replace(Some(downgrade.clone()));
+    assert_eq!(
+        runtime.advance_installed_client(EVIDENCE, manifest.clone(), &next, &downgrade),
+        Err(BootstrapError::Denied)
+    );
+    assert!(runtime.client(&manifest, EVIDENCE).is_err());
 }

@@ -212,6 +212,25 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), BootstrapError> {
     Ok(())
 }
 
+fn verify_installed_pin(
+    verifier: &dyn AppVerifier,
+    identity: &VerifiedApp,
+    manifest: &Manifest,
+    expected: &RegistrationView,
+) -> Result<RegistrationView, BootstrapError> {
+    if &expected.identity != identity
+        || expected.manifest_version != manifest.client.manifest_version
+        || expected.manifest_fingerprint != manifest.fingerprint()?
+    {
+        return Err(BootstrapError::Denied);
+    }
+    let current = verifier.installed_registration(identity, manifest)?;
+    if &current != expected {
+        return Err(BootstrapError::Denied);
+    }
+    Ok(current)
+}
+
 impl ApplicationClients {
     pub fn register(
         &mut self,
@@ -260,20 +279,56 @@ impl ApplicationClients {
         expected: &RegistrationView,
     ) -> Result<RegistrationView, BootstrapError> {
         let identity = authenticate(Some(verifier), evidence, &manifest)?;
-        let current = verifier.installed_registration(&identity, &manifest)?;
-        if &current != expected
-            || current.identity != identity
-            || current.manifest_version != manifest.client.manifest_version
-            || current.manifest_fingerprint != manifest.fingerprint()?
-        {
-            return Err(BootstrapError::Denied);
-        }
+        let current = verify_installed_pin(verifier, &identity, &manifest, expected)?;
         let key = (identity.tenant.clone(), identity.client);
         catalogues
             .insert_client_at(&key.0, manifest.client.clone(), current.deployment_revision)
             .map_err(BootstrapError::Registry)?;
         self.manifests.insert(key.clone(), manifest);
         self.installed.insert(key);
+        Ok(current)
+    }
+
+    /// Move an externally installed deployment only to the exact newer
+    /// registration returned by its authority. The old pin is a local
+    /// compare condition, not proof that the predecessor is still active.
+    pub(crate) fn advance_installed(
+        &mut self,
+        catalogues: &mut Catalogues,
+        verifier: &dyn AppVerifier,
+        evidence: &[u8],
+        manifest: Manifest,
+        previous: &RegistrationView,
+        expected: &RegistrationView,
+    ) -> Result<RegistrationView, BootstrapError> {
+        let identity = authenticate(Some(verifier), evidence, &manifest)?;
+        if identity != previous.identity
+            || expected.deployment_revision <= previous.deployment_revision
+            || expected.manifest_version < previous.manifest_version
+        {
+            return Err(BootstrapError::Denied);
+        }
+        let key = (identity.tenant.clone(), identity.client.clone());
+        let old_manifest = self.manifests.get_mut(&key).ok_or(BootstrapError::Denied)?;
+        if !self.installed.contains(&key)
+            || old_manifest.client.publisher != identity.publisher
+            || !catalogues
+                .client(&identity.tenant, &identity.client)
+                .is_some_and(|record| record.descriptor == old_manifest.client)
+            || Self::registration_verified(catalogues, identity.clone(), old_manifest)? != *previous
+        {
+            return Err(BootstrapError::Denied);
+        }
+        let current = verify_installed_pin(verifier, &identity, &manifest, expected)?;
+        catalogues
+            .advance_installed_client(
+                &identity.tenant,
+                previous.deployment_revision,
+                manifest.client.clone(),
+                current.deployment_revision,
+            )
+            .map_err(BootstrapError::Registry)?;
+        *old_manifest = manifest;
         Ok(current)
     }
 
@@ -303,6 +358,12 @@ impl ApplicationClients {
         expected_revision: NonZeroU64,
     ) -> Result<RetirementReceipt, BootstrapError> {
         let app = self.current_app(catalogues, verifier, evidence, manifest)?;
+        if self
+            .installed
+            .contains(&(app.tenant.clone(), app.client.clone()))
+        {
+            return Err(BootstrapError::Denied);
+        }
         let manifest_fingerprint = manifest.fingerprint()?;
         let fence_revision = catalogues
             .update_client(&app.tenant, expected_revision, manifest.client.clone())
