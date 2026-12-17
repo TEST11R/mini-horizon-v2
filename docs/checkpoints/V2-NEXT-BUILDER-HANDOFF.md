@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: provider discovery has a scoped index
+
+Compatible provider discovery now looks up only the requested tenant and capability rather than walking unrelated registry records. Provider identity stays unique per tenant. A rejected duplicate or incompatible registration makes no index entry; ordering of accepted candidates is unchanged. Discovery still grants no access.
+
+On srv22075, Rust 1.85.0 `sh ci/check.sh` passed with locked offline dependencies and Git disabled: formatting, strict Clippy, 82 tests across 12 suites, and optimized release. The scoped index regression exercised two tenants and capabilities with the same provider ID. See the [exact build report](../build-log/BUILD-001-SCOPED-PROVIDER-DISCOVERY-INDEX.md).
+
 ## Latest: full app catalogue preserves retired identity fences
 
 At a saturated tenant's App Catalogue, an unverified request still fails authentication, an overflow registration does not create a readable identity, and retiring an app does not permit resetting its revision or consume another slot. An exact replacement transitions from the retired fence to its next active revision. Another tenant can independently enroll the same app identifier and retains its own revision.

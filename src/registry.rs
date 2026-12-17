@@ -8,7 +8,7 @@ use crate::contracts::{
     TenantId,
 };
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +37,7 @@ pub struct Catalogues {
     client_counts: BTreeMap<TenantId, usize>,
     capabilities: Registry<CapabilityId, CapabilityDescriptor>,
     providers: Registry<ProviderId, ProviderDescriptor>,
+    providers_by_capability: BTreeMap<(TenantId, CapabilityId), BTreeSet<ProviderId>>,
 }
 
 pub(crate) const INITIAL_CATALOGUE_REVISION: NonZeroU64 = NonZeroU64::MIN;
@@ -151,11 +152,18 @@ impl Catalogues {
         {
             return Err(RegistryError::IncompatibleContract);
         }
+        let provider = descriptor.id.clone();
+        let scope = (tenant.clone(), descriptor.capability.clone());
         register(
             &mut self.providers,
-            (tenant.clone(), descriptor.id.clone()),
+            (tenant.clone(), provider.clone()),
             descriptor,
-        )
+        )?;
+        self.providers_by_capability
+            .entry(scope)
+            .or_default()
+            .insert(provider);
+        Ok(())
     }
 
     pub fn providers_for<'a>(
@@ -163,11 +171,11 @@ impl Catalogues {
         tenant: &'a TenantId,
         capability: &'a CapabilityId,
     ) -> impl Iterator<Item = &'a Record<ProviderDescriptor>> + 'a {
-        self.providers
-            .iter()
-            .filter_map(move |((scope, _), record)| {
-                (scope == tenant && &record.descriptor.capability == capability).then_some(record)
-            })
+        self.providers_by_capability
+            .get(&(tenant.clone(), capability.clone()))
+            .into_iter()
+            .flatten()
+            .filter_map(move |id| self.providers.get(&(tenant.clone(), id.clone())))
     }
 }
 

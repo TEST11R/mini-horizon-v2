@@ -145,6 +145,60 @@ fn stale_client_revision_cannot_overwrite_current_metadata() {
 }
 
 #[test]
+fn scoped_provider_index_excludes_rejected_aliases_and_preserves_order() {
+    let mut catalogues = Catalogues::default();
+    let a = TenantId::new("tenant.a").unwrap();
+    let b = TenantId::new("tenant.b").unwrap();
+    let one = CapabilityId::new("fixture.one").unwrap();
+    let two = CapabilityId::new("fixture.two").unwrap();
+    for scope in [&a, &b] {
+        for capability in [&one, &two] {
+            catalogues
+                .register_capability(
+                    scope,
+                    CapabilityDescriptor {
+                        id: capability.clone(),
+                        contract_version: ver(1, 1),
+                        dependencies: Default::default(),
+                    },
+                )
+                .unwrap();
+        }
+    }
+    catalogues
+        .register_provider(&a, provider("p.shared", &one, 1))
+        .unwrap();
+    catalogues
+        .register_provider(&a, provider("p.first", &one, 1))
+        .unwrap();
+    catalogues
+        .register_provider(&b, provider("p.shared", &two, 1))
+        .unwrap();
+    assert_eq!(
+        catalogues.register_provider(&a, provider("p.shared", &two, 1)),
+        Err(RegistryError::Duplicate)
+    );
+    assert_eq!(
+        catalogues.register_provider(&a, provider("p.refused", &two, 2)),
+        Err(RegistryError::IncompatibleContract)
+    );
+    assert_eq!(catalogues.providers_for(&a, &two).count(), 0);
+    catalogues
+        .register_provider(&a, provider("p.local", &two, 1))
+        .unwrap();
+    let ids = |scope, capability| {
+        catalogues
+            .providers_for(scope, capability)
+            .map(|record| record.descriptor.id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&a, &one), ["p.first", "p.shared"]);
+    assert_eq!(ids(&a, &two), ["p.local"]);
+    assert!(ids(&b, &one).is_empty());
+    assert_eq!(ids(&b, &two), ["p.shared"]);
+}
+
+#[test]
 fn provider_discovery_checks_catalogue_scope_and_compatibility() {
     let mut catalogues = Catalogues::default();
     let a = TenantId::new("a").unwrap();
