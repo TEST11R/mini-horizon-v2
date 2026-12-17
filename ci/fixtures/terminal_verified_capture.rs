@@ -68,15 +68,15 @@ impl OperationAuthority for LabRuntimeAuthority {
 // No listener or connector process. A real caller must come from a verified
 // product session, load the latest authority independently, and know the
 // pre-enrolled device key. Test keys below are disposable fixtures.
-fn verified_window<'a>(
+fn verify_reply(
     dispatch: &ReadDispatch,
     lease_signature: &[u8; 64],
     dispatch_signature: &[u8; 64],
-    reply: &'a SignedReply,
+    reply: &SignedReply,
     current: &CurrentAuthority,
     device_key: &[u8; 32],
     now: u64,
-) -> Option<(SnapshotRead, Option<[u8; 32]>, &'a [u8])> {
+) -> Option<()> {
     verify_exact_lease(&dispatch.lease, lease_signature, current, now).ok()?;
     arcum_domain::verify_execution_outcome(
         &current.issuer_public_key,
@@ -88,6 +88,98 @@ fn verified_window<'a>(
     if reply.receipt.state != ResultState::Succeeded {
         return None;
     }
+    Some(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileStatPayload {
+    size_bytes: u64,
+    #[serde(rename = "mode")]
+    _mode: u32,
+    #[serde(rename = "modified_unix_seconds")]
+    _modified_unix_seconds: i64,
+    identity: [u8; 32],
+}
+
+// Both signed responses have already been independently verified against current
+// authority. Never derive a trusted file identity from an unchecked payload.
+fn stat_pin(stat: &ReadDispatch, payload: &[u8], read: &ReadDispatch) -> Option<[u8; 32]> {
+    let ReadRequest::FileStat { path: stat_path } = &stat.operation else {
+        return None;
+    };
+    let ReadRequest::FileRead {
+        path,
+        offset,
+        length,
+        expected_identity: Some(pin),
+    } = &read.operation
+    else {
+        return None;
+    };
+    let mut scope = stat.lease.binding.clone();
+    // The operations must be separate; all authority fields must otherwise match.
+    if scope.job == read.lease.binding.job
+        || stat.request == read.request
+        || scope.operation_digest == read.lease.binding.operation_digest
+        || path != stat_path
+    {
+        return None;
+    }
+    scope.job = read.lease.binding.job;
+    scope.operation_digest = read.lease.binding.operation_digest;
+    if scope != read.lease.binding {
+        return None;
+    }
+    let metadata: FileStatPayload = serde_json::from_slice(payload).ok()?;
+    if metadata.identity == [0; 32]
+        || metadata.identity != *pin
+        || offset.checked_add(u64::from(*length))? > metadata.size_bytes
+    {
+        return None;
+    }
+    Some(metadata.identity)
+}
+
+fn signed_fixture_reply(
+    dispatch: &ReadDispatch,
+    bytes: &[u8],
+    finished_at: u64,
+    device: &SigningKey,
+) -> SignedReply {
+    let receipt = Receipt::new(dispatch, ResultState::Succeeded, bytes, finished_at).unwrap();
+    let reply = SignedReply {
+        output: bytes.to_vec(),
+        receipt_signature: device.sign(&receipt.signing_bytes()).to_bytes().to_vec(),
+        outcome_signature: device
+            .sign(&receipt.outcome_signing_bytes())
+            .to_bytes()
+            .to_vec(),
+        receipt,
+    };
+    let mut memory = Vec::new();
+    send_reply(&mut memory, &reply).unwrap();
+    receive_reply(&mut Cursor::new(memory)).unwrap()
+}
+
+fn verified_window<'a>(
+    dispatch: &ReadDispatch,
+    lease_signature: &[u8; 64],
+    dispatch_signature: &[u8; 64],
+    reply: &'a SignedReply,
+    current: &CurrentAuthority,
+    device_key: &[u8; 32],
+    now: u64,
+) -> Option<(SnapshotRead, Option<[u8; 32]>, &'a [u8])> {
+    verify_reply(
+        dispatch,
+        lease_signature,
+        dispatch_signature,
+        reply,
+        current,
+        device_key,
+        now,
+    )?;
     let ReadRequest::FileRead {
         offset,
         length,
@@ -314,7 +406,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         active: true,
     };
     let parameters = operation.canonical_bytes().unwrap();
-    let resolve = |members, ctx, grants, connector, connection, now| {
+    let resolve = |members, ctx, grants, connector, connection, now, parameters: &[u8], job| {
         prepare_authority(AuthorityInput {
             members,
             org: &org,
@@ -330,8 +422,8 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             connector,
             connection,
             issuer: &issuer_record,
-            canonical_parameters: &parameters,
-            job: id(10),
+            canonical_parameters: parameters,
+            job,
             now,
             active_jobs: 0,
         })
@@ -343,6 +435,8 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         &connector,
         &connection,
         100,
+        &parameters,
+        id(10),
     )
     .unwrap();
     let binding = current.binding.clone();
@@ -364,19 +458,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     if file_identity.is_some() {
         assert!(Receipt::new(&dispatch, ResultState::Succeeded, b"XYZ", 104).is_err());
     }
-    let receipt = Receipt::new(&dispatch, ResultState::Succeeded, output, 104).unwrap();
-    let reply = SignedReply {
-        output: output.to_vec(),
-        receipt_signature: device.sign(&receipt.signing_bytes()).to_bytes().to_vec(),
-        outcome_signature: device
-            .sign(&receipt.outcome_signing_bytes())
-            .to_bytes()
-            .to_vec(),
-        receipt,
-    };
-    let mut memory = Vec::new();
-    send_reply(&mut memory, &reply).unwrap();
-    let decoded = receive_reply(&mut Cursor::new(memory)).unwrap();
+    let decoded = signed_fixture_reply(&dispatch, output, 104, &device);
     let verify = |d: &ReadDispatch, response, scope, now| {
         verified_window(
             d,
@@ -397,7 +479,9 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         std::slice::from_ref(&grant),
         &connector,
         &connection,
-        105
+        105,
+        &parameters,
+        id(10),
     )
     .is_err());
     let withdrawn = membership_snapshot(false);
@@ -407,7 +491,9 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         std::slice::from_ref(&grant),
         &connector,
         &connection,
-        105
+        105,
+        &parameters,
+        id(10),
     )
     .is_err());
     let mut revoked = grant.clone();
@@ -418,7 +504,9 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         std::slice::from_ref(&revoked),
         &connector,
         &connection,
-        105
+        105,
+        &parameters,
+        id(10),
     )
     .is_err());
     let replacement_key = SigningKey::from_bytes(&[70; 32]);
@@ -439,7 +527,9 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         std::slice::from_ref(&grant),
         &rotated,
         &connection,
-        105
+        105,
+        &parameters,
+        id(10),
     )
     .is_err());
     let mut current_connection = connection.clone();
@@ -451,6 +541,8 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         &rotated,
         &current_connection,
         105,
+        &parameters,
+        id(10),
     )
     .unwrap();
     assert!(decoded
@@ -464,6 +556,8 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         &connector,
         &connection,
         105,
+        &parameters,
+        id(10),
     )
     .unwrap();
     assert!(verify(&dispatch, &decoded, &current, 130).is_none());
@@ -474,7 +568,85 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         tampered.output.push(b'X');
     }
     assert!(verify(&dispatch, &tampered, &current, 105).is_none());
-    let (read, verified_pin, bytes) = verify(&dispatch, &decoded, &still_current, 105).unwrap();
+    let (read, signed_read_pin, bytes) = verify(&dispatch, &decoded, &still_current, 105).unwrap();
+
+    let verified_pin = if let Some(pin) = signed_read_pin {
+        let stat_operation = ReadRequest::FileStat {
+            path: "fixture-only.txt".into(),
+        };
+        let stat_parameters = stat_operation.canonical_bytes().unwrap();
+        let stat_scope = resolve(
+            &members,
+            &actor,
+            std::slice::from_ref(&grant),
+            &connector,
+            &connection,
+            104,
+            &stat_parameters,
+            id(20),
+        )
+        .unwrap();
+        let stat = ReadDispatch {
+            lease: Lease {
+                binding: stat_scope.binding.clone(),
+                nonce: id(21),
+                issued_at: 100,
+                expires_at: 130,
+            },
+            operation: stat_operation,
+            request: id(22),
+            job_revision: 2,
+            claimed_at: 101,
+        };
+        let stat_lease = issuer.sign(&stat.lease.signing_bytes()).to_bytes();
+        let stat_signature = issuer.sign(&stat.signing_bytes().unwrap()).to_bytes();
+        // Exact connector JSON shape, with fixture metadata; this does not open a file.
+        let metadata = |identity: [u8; 32], size_bytes| {
+            serde_json::to_vec(&serde_json::json!({
+                "size_bytes": size_bytes,
+                "mode": 0o600,
+                "modified_unix_seconds": 95,
+                "identity": identity,
+            }))
+            .unwrap()
+        };
+        let verified = |reply: &SignedReply, read: &ReadDispatch| {
+            verify_reply(
+                &stat,
+                &stat_lease,
+                &stat_signature,
+                reply,
+                &stat_scope,
+                &enrolled.public_key,
+                105,
+            )?;
+            if reply.receipt.observed_at >= read.claimed_at {
+                return None;
+            }
+            stat_pin(&stat, &reply.output, read)
+        };
+        let good_stat = signed_fixture_reply(&stat, &metadata(pin, 4100), 101, &device);
+        let wrong_pin = signed_fixture_reply(&stat, &metadata([74; 32], 4100), 101, &device);
+        let too_small = signed_fixture_reply(&stat, &metadata(pin, 4099), 101, &device);
+        let late_stat = signed_fixture_reply(&stat, &metadata(pin, 4100), 103, &device);
+        assert_eq!(verified(&late_stat, &dispatch), None);
+        let mut changed_path = dispatch.clone();
+        if let ReadRequest::FileRead { path, .. } = &mut changed_path.operation {
+            *path = "other.txt".into();
+        }
+        assert_eq!(verified(&good_stat, &changed_path), None);
+        assert_eq!(verified(&wrong_pin, &dispatch), None);
+        assert_eq!(verified(&too_small, &dispatch), None);
+        let mut tampered_stat = good_stat.clone();
+        tampered_stat.output = metadata(pin, 8192);
+        assert_eq!(verified(&tampered_stat, &dispatch), None);
+        let mut other_generation = dispatch.clone();
+        other_generation.lease.binding.connector_generation += 1;
+        assert_eq!(verified(&good_stat, &other_generation), None);
+        Some(verified(&good_stat, &dispatch).expect("exact signed stat identity for this read"))
+    } else {
+        None
+    };
 
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let app = ClientId::new("fixture.terminal").unwrap();

@@ -5,6 +5,21 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: an independently signed earlier FileStat pins the exact read
+
+[Build 8 signed FileStat lineage](../build-log/BUILD-008-TERMINAL-SIGNED-STAT-LINEAGE.md)
+uses two separately authorized Terminal requests and verifies both signatures.
+A stat observed after the read claim or for a different path, scope, file
+identity or range is not usable. The stat output uses the product JSON shape
+with lab metadata. No file was opened by this batch.
+
+Next: exercise the exact connector file observation on an inert disposable
+file without bringing up a service. For the live pilot, locate the trusted
+association between the enrolled Auth tenant/client, established publisher,
+exact signed Terminal release and V2 manifest and deployment. OAuth
+registration or a signed bundle alone cannot establish that association.
+Keep the independent Ship grant and exact device generation checks.
+
 ## Latest: signed producer key comes from the Terminal enrollment decision
 
 [Build 8 connector enrollment decision](../build-log/BUILD-008-TERMINAL-CONNECTOR-ENROLLMENT-DECISION.md)
