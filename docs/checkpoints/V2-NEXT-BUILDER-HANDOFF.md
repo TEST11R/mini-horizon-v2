@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: the actual Terminal claim keeps same-epoch recovery unresolved
+
+[Build 8 same-epoch journal witness](../build-log/BUILD-008-TERMINAL-SAME-EPOCH-RECOVERY-WITNESS.md)
+feeds the actual durable digest from a disposable child into the new
+core witness-aware plan. The lab binds the digest to the signed
+dispatch and exact local task. A same-epoch queued row for that task
+cannot acquire a fresh attempt fence; an unrelated task still can.
+
+Next: recheck newly arrived unresolved evidence after the revision
+fence and before considering fresh admission. Keep the registered app
+publisher binding, independent Terminal owner and current Ship grant
+as separate live acceptance gates. The lab is not a deployed witness
+adapter or permission to retry the original call.
+
 ## Latest: verified unresolved dispatch blocks a same-epoch requeue
 
 [Build 6 witnessed dispatch](../build-log/BUILD-006-UNRESOLVED-DISPATCH-WITNESS.md)

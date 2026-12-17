@@ -704,6 +704,63 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             plan.rows()[&key].action,
             RecoveryAction::ReconcileUnknownOutcome
         );
+
+        use mini_horizon_v2::recovery::{plan_scope_with_dispatch_witnesses, QueuedFenceError};
+        let queued = RecoveredRow {
+            key: key.clone(),
+            row_revision: revision,
+            last_attempt: exact.attempt,
+            state: RecordedState::Queued,
+        };
+        // Read the actual claim written by the disposable child. The fixture
+        // obtained scope/attempt correlation separately from the verified
+        // signed read, not from the journal contents.
+        let claim_digest: [u8; 32] =
+            std::fs::read(fail_stop.join(dispatch.lease.nonce.to_string()))
+                .unwrap()
+                .try_into()
+                .unwrap();
+        assert_eq!(claim_digest, exact.dispatch_digest);
+        let actual_claim = DispatchIdentity {
+            dispatch_digest: claim_digest,
+            ..exact.clone()
+        };
+        let unrelated = RecoveredRow {
+            key: TaskKey {
+                task: NonZeroU64::new(2).unwrap(),
+                ..key.clone()
+            },
+            ..queued.clone()
+        };
+        let same_epoch = plan_scope_with_dispatch_witnesses(
+            &key.tenant,
+            &key.client,
+            epoch,
+            epoch,
+            [queued.clone(), unrelated.clone()],
+            [actual_claim],
+        )
+        .unwrap();
+        assert_eq!(
+            same_epoch.rows()[&key].action,
+            RecoveryAction::ReconcileUnknownOutcome
+        );
+        assert_eq!(
+            same_epoch.guard_queued_fence(epoch, &queued),
+            Err(QueuedFenceError::UnsafeState),
+        );
+        assert_eq!(
+            same_epoch.rows()[&unrelated.key].action,
+            RecoveryAction::FenceBeforeRequeue {
+                next_attempt: NonZeroU64::new(2).unwrap()
+            },
+        );
+        let no_witness = plan_scope(&key.tenant, &key.client, epoch, epoch, [queued]).unwrap();
+        assert!(matches!(
+            no_witness.rows()[&key].action,
+            RecoveryAction::FenceBeforeRequeue { .. }
+        ));
+
         assert_eq!(
             reconcile_dispatch(&exact, epoch, None, None),
             Ok(ReceiptDecision::AwaitReceiptAndClosure)
