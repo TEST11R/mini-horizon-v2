@@ -10,9 +10,9 @@ use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, ClientState, DeploymentView, Manifest, Plan,
     PlanState, RegistrationView, RetirementReceipt,
 };
-use crate::contracts::{CapabilityId, OperationId};
+use crate::contracts::{CapabilityId, OperationId, ProviderDescriptor, TenantId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
-use crate::registry::Catalogues;
+use crate::registry::{Catalogues, RegistryError};
 use crate::tasks::{
     Access, CapturedWindow, CheckedAdd, NativeCleanup, NativeQueue, NativeSnapshotResult,
     SnapshotRead, Start, TaskAttempt, TaskError, TaskEvent, TaskProgress, TaskSnapshot, TaskState,
@@ -72,6 +72,18 @@ pub struct LocalRuntime<'trust> {
 pub struct ClientTransition {
     pub revision: NonZeroU64,
     pub native_cleanup: NativeCleanup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProviderReplacement {
+    pub catalogue_revision: NonZeroU64,
+    pub provider_generation: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderReplacementError {
+    Catalogue(RegistryError),
+    Binding(BindingError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -171,6 +183,32 @@ impl<'trust> LocalRuntime<'trust> {
     /// app or provider capability.
     pub fn configure(&mut self) -> (&mut Catalogues, &mut BindingManager) {
         (&mut self.catalogues, &mut self.bindings)
+    }
+
+    /// Trusted embedding only. Update compatible metadata and replace a
+    /// disabled installation together. Both revisions must be current.
+    /// The replacement starts unqualified and cannot serve operations.
+    pub fn replace_disabled_provider(
+        &mut self,
+        tenant: &TenantId,
+        expected_catalogue: NonZeroU64,
+        expected_generation: NonZeroU64,
+        replacement: ProviderDescriptor,
+        operations: BTreeSet<OperationId>,
+    ) -> Result<ProviderReplacement, ProviderReplacementError> {
+        let provider = replacement.id.clone();
+        let metadata = self
+            .catalogues
+            .prepare_provider_replacement(tenant, expected_catalogue, replacement)
+            .map_err(ProviderReplacementError::Catalogue)?;
+        let provider_generation = self
+            .bindings
+            .replace_disabled(tenant, &provider, expected_generation, operations)
+            .map_err(ProviderReplacementError::Binding)?;
+        Ok(ProviderReplacement {
+            catalogue_revision: metadata.commit(),
+            provider_generation,
+        })
     }
 
     pub fn register_client(

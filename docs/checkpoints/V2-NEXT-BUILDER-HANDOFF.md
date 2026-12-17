@@ -5,6 +5,14 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: replace disabled provider metadata and generation together
+
+Trusted in-process replacement now updates compatible provider metadata and its disabled installation generation together. A stale generation, incompatible descriptor, or enabled installation leaves old metadata unchanged. The replacement starts registered but unqualified. Only after fresh health/qualification observations and explicit enable can new scoped handles run; old handles remain fenced.
+
+On srv22075, Rust 1.85.0 `sh ci/check.sh` passed with locked offline dependencies and Git disabled: formatting, strict Clippy, 84 tests across 12 suites, and optimized release. The new regression drives an ordinary scoped native task through the freshly qualified fixture replacement rather than inspecting a private binding. See the [exact build report](../build-log/BUILD-003-DISABLED-PROVIDER-METADATA-REPLACEMENT.md).
+
+For the later disposable Terminal rollout, record the stable V2 application ID separately from the installed Auth registration, verified publisher, signed release, exact manifest fingerprint/version, and deployment revision. Replace the already-enrolled identity at its current revision; confirm old handles are fenced and another authorized fixture app on the shared provider keeps running. Do not allocate a new app ID per rollout or remove retired identity fences.
+
 ## Latest: incompatible tenant scope cannot change app provider plans
 
 The same app manifest registered in two independently verified fixture tenants resolves against each tenant's own compatible providers. A newer provider in the second tenant is not chosen by the first tenant. Both plans still need a separate binding, and an invalid proof does not reveal the plan.

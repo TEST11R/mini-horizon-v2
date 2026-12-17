@@ -40,6 +40,22 @@ pub struct Catalogues {
     providers_by_capability: BTreeMap<(TenantId, CapabilityId), BTreeSet<ProviderId>>,
 }
 
+pub(crate) struct PendingProviderMetadata<'a> {
+    current: &'a mut Record<ProviderDescriptor>,
+    replacement: ProviderDescriptor,
+    revision: NonZeroU64,
+}
+
+impl PendingProviderMetadata<'_> {
+    pub(crate) fn commit(self) -> NonZeroU64 {
+        *self.current = Record {
+            revision: self.revision,
+            descriptor: self.replacement,
+        };
+        self.revision
+    }
+}
+
 pub(crate) const INITIAL_CATALOGUE_REVISION: NonZeroU64 = NonZeroU64::MIN;
 
 fn register<K: Ord, D>(
@@ -164,6 +180,46 @@ impl Catalogues {
             .or_default()
             .insert(provider);
         Ok(())
+    }
+
+    /// Preflight a same-capability metadata update and reserve the mutable
+    /// record, so its eventual commit cannot race or fail.
+    pub(crate) fn prepare_provider_replacement(
+        &mut self,
+        tenant: &TenantId,
+        expected: NonZeroU64,
+        replacement: ProviderDescriptor,
+    ) -> Result<PendingProviderMetadata<'_>, RegistryError> {
+        let current = self
+            .providers
+            .get_mut(&(tenant.clone(), replacement.id.clone()))
+            .ok_or(RegistryError::Missing)?;
+        if current.revision != expected {
+            return Err(RegistryError::StaleRevision);
+        }
+        if current.descriptor.capability != replacement.capability {
+            return Err(RegistryError::IncompatibleContract);
+        }
+        let capability = self
+            .capabilities
+            .get(&(tenant.clone(), replacement.capability.clone()))
+            .ok_or(RegistryError::Missing)?;
+        if !replacement
+            .supports
+            .supports(capability.descriptor.contract_version)
+        {
+            return Err(RegistryError::IncompatibleContract);
+        }
+        let revision = expected
+            .get()
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(RegistryError::StaleRevision)?;
+        Ok(PendingProviderMetadata {
+            current,
+            replacement,
+            revision,
+        })
     }
 
     pub fn providers_for<'a>(

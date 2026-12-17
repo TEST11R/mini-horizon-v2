@@ -676,6 +676,170 @@ fn a_saturated_native_start_reclaims_an_expired_slot_without_replaying_it() {
 }
 
 #[test]
+fn provider_metadata_and_generation_replace_together_only_when_disabled() {
+    use mini_horizon_v2::local_runtime::{ProviderReplacement, ProviderReplacementError};
+    use mini_horizon_v2::registry::RegistryError;
+
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, app, _) = setup(&authority);
+    let r = &app.requirements[0];
+    let operation = r.operations.first().unwrap();
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let one = NonZeroU64::MIN;
+    let two = NonZeroU64::new(2).unwrap();
+    let three = NonZeroU64::new(3).unwrap();
+    let four = NonZeroU64::new(4).unwrap();
+    let ask = || BindRequest {
+        capability: &r.capability,
+        operation,
+    };
+    let old_binding = runtime
+        .client(&app, b"app-one")
+        .unwrap()
+        .bind(ask())
+        .unwrap();
+    let current = runtime
+        .configure()
+        .0
+        .providers_for(&tenant, &r.capability)
+        .next()
+        .unwrap()
+        .clone();
+    let mut candidate = current.descriptor.clone();
+    candidate.implementation_version.minor += 1;
+    assert_eq!(
+        runtime.replace_disabled_provider(
+            &tenant,
+            one,
+            two,
+            candidate.clone(),
+            [operation.clone()].into()
+        ),
+        Err(ProviderReplacementError::Binding(
+            BindingError::InvalidTransition
+        ))
+    );
+    assert_eq!(
+        runtime
+            .configure()
+            .0
+            .providers_for(&tenant, &r.capability)
+            .next(),
+        Some(&current)
+    );
+    assert_eq!(
+        runtime
+            .configure()
+            .1
+            .transition(&tenant, &provider, two, ProviderState::Disabled),
+        Ok(three)
+    );
+    let mut incompatible = candidate.clone();
+    incompatible.supports = SupportedVersions::new(NonZeroU32::new(2).unwrap(), 0, 0).unwrap();
+    assert_eq!(
+        runtime.replace_disabled_provider(
+            &tenant,
+            one,
+            three,
+            incompatible,
+            [operation.clone()].into()
+        ),
+        Err(ProviderReplacementError::Catalogue(
+            RegistryError::IncompatibleContract
+        ))
+    );
+    assert_eq!(
+        runtime.replace_disabled_provider(
+            &tenant,
+            one,
+            two,
+            candidate.clone(),
+            [operation.clone()].into()
+        ),
+        Err(ProviderReplacementError::Binding(BindingError::Stale))
+    );
+    assert_eq!(
+        runtime
+            .configure()
+            .0
+            .providers_for(&tenant, &r.capability)
+            .next(),
+        Some(&current)
+    );
+    assert_eq!(
+        runtime.replace_disabled_provider(
+            &tenant,
+            one,
+            three,
+            candidate.clone(),
+            [operation.clone()].into()
+        ),
+        Ok(ProviderReplacement {
+            catalogue_revision: two,
+            provider_generation: four
+        })
+    );
+    let recorded = runtime
+        .configure()
+        .0
+        .providers_for(&tenant, &r.capability)
+        .next()
+        .unwrap();
+    assert_eq!(recorded.revision, two);
+    assert_eq!(recorded.descriptor, candidate);
+    assert_eq!(
+        runtime
+            .configure()
+            .1
+            .transition(&tenant, &provider, four, ProviderState::Enabled),
+        Err(BindingError::Unqualified)
+    );
+    assert!(matches!(
+        runtime.client(&app, b"app-one").unwrap().bind(ask()),
+        Err(BindingError::Denied)
+    ));
+    let (_, bindings) = runtime.configure();
+    bindings
+        .observe(&tenant, &provider, four, true, true)
+        .unwrap();
+    let enabled = bindings
+        .transition(&tenant, &provider, four, ProviderState::Enabled)
+        .unwrap();
+    let mut client = runtime.client(&app, b"app-one").unwrap();
+    assert!(matches!(
+        client.submit(
+            old_binding,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 1, right: 2 },
+            Instant::now() + Duration::from_secs(1)
+        ),
+        Err(TaskError::Binding(BindingError::Stale))
+    ));
+    assert_eq!(enabled, NonZeroU64::new(5).unwrap());
+    let binding = client.bind(ask()).unwrap();
+    let ticket = client
+        .submit(
+            binding,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 1, right: 2 },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    let Start::Started(attempt) = runtime.start_native(&app, b"app-one", &ticket).unwrap() else {
+        panic!("freshly qualified provider must start the scoped task");
+    };
+    assert_eq!(
+        runtime.finish_native(&app, b"app-one", &attempt),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(
+        runtime.client(&app, b"app-one").unwrap().observe(&ticket),
+        Ok((TaskState::Completed, Some(3)))
+    );
+}
+
+#[test]
 fn deployment_inspection_reads_one_proof_and_never_consults_operation_authority() {
     use mini_horizon_v2::bootstrap::{PlanState, Selection};
 
