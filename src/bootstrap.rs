@@ -114,6 +114,14 @@ pub struct RegistrationView {
     pub deployment_revision: NonZeroU64,
 }
 
+/// One authenticated catalogue snapshot. The plan lists compatible
+/// candidates and never asserts provider readiness or grants an operation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeploymentView {
+    pub registration: RegistrationView,
+    pub plan: Plan,
+}
+
 /// Historical metadata from a fenced local deployment, not an active
 /// registration, operation grant, or evidence that an external effect ended.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -356,6 +364,29 @@ impl ApplicationClients {
         manifest: &Manifest,
     ) -> Result<RegistrationView, BootstrapError> {
         let identity = self.current_app(catalogues, verifier, evidence, manifest)?;
+        Self::registration_verified(catalogues, identity, manifest)
+    }
+
+    /// Read the exact registration and dependency plan from the same
+    /// catalogue snapshot with one authentication. No bindings are issued.
+    pub fn deployment(
+        &self,
+        catalogues: &Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        evidence: &[u8],
+        manifest: &Manifest,
+    ) -> Result<DeploymentView, BootstrapError> {
+        let identity = self.current_app(catalogues, verifier, evidence, manifest)?;
+        let plan = Self::plan_verified(catalogues, &identity, manifest);
+        let registration = Self::registration_verified(catalogues, identity, manifest)?;
+        Ok(DeploymentView { registration, plan })
+    }
+
+    fn registration_verified(
+        catalogues: &Catalogues,
+        identity: VerifiedApp,
+        manifest: &Manifest,
+    ) -> Result<RegistrationView, BootstrapError> {
         let record = catalogues
             .client(&identity.tenant, &identity.client)
             .ok_or(BootstrapError::Denied)?;

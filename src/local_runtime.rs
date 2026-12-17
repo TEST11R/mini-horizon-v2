@@ -7,8 +7,8 @@ use crate::bindings::{
     OperationAuthority, ResourceScope,
 };
 use crate::bootstrap::{
-    AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan, PlanState,
-    RegistrationView, RetirementReceipt,
+    AppVerifier, ApplicationClients, BootstrapError, ClientState, DeploymentView, Manifest, Plan,
+    PlanState, RegistrationView, RetirementReceipt,
 };
 use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
@@ -199,6 +199,17 @@ impl<'trust> LocalRuntime<'trust> {
             evidence,
             manifest,
         )
+    }
+
+    /// Read a deployment and compatible candidates without creating a
+    /// client session or consulting the operation authority.
+    pub fn inspect_client_deployment(
+        &self,
+        manifest: &Manifest,
+        evidence: &[u8],
+    ) -> Result<DeploymentView, BootstrapError> {
+        self.clients
+            .deployment(&self.catalogues, Some(self.verifier), evidence, manifest)
     }
 
     pub fn client<'run, 'app>(

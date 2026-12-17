@@ -5,6 +5,15 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: inspect application deployment and compatibility with one proof
+
+`LocalRuntime::inspect_client_deployment` returns the authenticated app's exact catalogue registration and compatibility plan under one proof, without establishing an operation-granted client session. The plan does not assert readiness or authorize access. Other apps cannot inspect that deployment using their own proof.
+
+- srv22075: locked/offline Rust 1.85.0 `sh ci/check.sh`, Git disabled, exited 0: formatting, strict Clippy, 78 tests across 12 suites and optimized release. The regression `deployment_inspection_reads_one_proof_and_never_consults_operation_authority` verifies one proof, correct exact registration, no operation lookup and wrong-app denial.
+- srv22075: pinned Rust 1.89.0 Terminal runner `sh ci/check-terminal-read-evidence.sh <pinned-terminal-source> --all-modes` passed both modes with 21 exact source files verified and two selected signed-read cases per mode. The lab reads app identity and compatibility before independently binding the exact resource. No live enrollment, Ship grant, or persistent worker closure was tested.
+
+See [the exact build report](../build-log/BUILD-002-SINGLE-PROOF-DEPLOYMENT-INSPECTION.md).
+
 ## Latest: offline recovery build reproduced byte for byte
 
 On srv22075, two clean source/build paths produced byte-for-byte equal locked offline Rust 1.85.0 release artifacts from `aa965d179448f19c8ea34bcabda00c0e7c4163ef`. `sh ci/check-reproducible.sh` exited 0; the compiled example was not executed. This establishes reproducibility of these exact bytes, not a signed bundle or a qualified provider run. [Exact artifact hashes](../build-log/BUILD-000-PREFENCE-RELEASE-REPRODUCIBILITY.md).

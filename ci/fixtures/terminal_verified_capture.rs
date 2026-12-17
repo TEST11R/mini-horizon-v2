@@ -1076,6 +1076,20 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         .unwrap();
     let evidence = b"stage-only test identity";
     runtime.register_client(evidence, manifest.clone()).unwrap();
+    let deployment = runtime
+        .inspect_client_deployment(&manifest, evidence)
+        .unwrap();
+    assert_eq!(deployment.registration.identity, authority.verified);
+    assert_eq!(
+        deployment.registration.manifest_fingerprint,
+        manifest.fingerprint().unwrap()
+    );
+    assert_eq!(
+        deployment.plan.state,
+        mini_horizon_v2::bootstrap::PlanState::NeedsBindings
+    );
+    // Discovery leaves the actual exact-resource binding and grant check
+    // in the normal operation path below.
     let binding = runtime
         .client(&manifest, evidence)
         .unwrap()

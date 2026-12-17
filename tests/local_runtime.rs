@@ -618,6 +618,63 @@ fn a_saturated_native_start_reclaims_an_expired_slot_without_replaying_it() {
 }
 
 #[test]
+fn deployment_inspection_reads_one_proof_and_never_consults_operation_authority() {
+    use mini_horizon_v2::bootstrap::{PlanState, Selection};
+
+    struct InspectionVerifier {
+        base: FixtureAuthority,
+        remaining: Cell<Option<u8>>,
+    }
+    impl AppVerifier for InspectionVerifier {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            if let Some(remaining) = self.remaining.get() {
+                let remaining = remaining.checked_sub(1).ok_or(BootstrapError::Denied)?;
+                self.remaining.set(Some(remaining));
+            }
+            self.base.verify(evidence, manifest)
+        }
+    }
+    impl OperationAuthority for InspectionVerifier {
+        fn grant_revision(&self, _: &Scope) -> Result<NonZeroU64, BindingError> {
+            panic!("deployment inspection must not ask for an operation grant");
+        }
+    }
+
+    let auth = InspectionVerifier {
+        base: FixtureAuthority::enabled(),
+        remaining: Cell::new(None),
+    };
+    let (runtime, one, two) = setup(&auth);
+    auth.remaining.set(Some(1));
+    let view = runtime.inspect_client_deployment(&one, b"app-one").unwrap();
+    assert_eq!(auth.remaining.get(), Some(0));
+    assert_eq!(view.registration.deployment_revision, NonZeroU64::MIN);
+    assert_eq!(
+        view.registration.manifest_fingerprint,
+        one.fingerprint().unwrap()
+    );
+    assert_eq!(view.registration.identity.client, one.client.id);
+    assert_eq!(view.plan.state, PlanState::NeedsBindings);
+    assert!(matches!(
+        view.plan.selections.get(&one.requirements[0].capability),
+        Some(Selection::Candidate { provider, .. }) if provider.as_str() == "arcum.host.native"
+    ));
+    assert_eq!(
+        runtime.inspect_client_deployment(&one, b"app-one"),
+        Err(BootstrapError::Denied)
+    );
+    auth.remaining.set(Some(1));
+    assert_eq!(
+        runtime.inspect_client_deployment(&two, b"app-one"),
+        Err(BootstrapError::Denied)
+    );
+}
+
+#[test]
 fn registration_view_is_exact_current_app_metadata_not_a_grant() {
     let authority = FixtureAuthority::enabled();
     let (mut runtime, one, two) = setup(&authority);
