@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: full app catalogue preserves retired identity fences
+
+At a saturated tenant's App Catalogue, an unverified request still fails authentication, an overflow registration does not create a readable identity, and retiring an app does not permit resetting its revision or consume another slot. An exact replacement transitions from the retired fence to its next active revision. Another tenant can independently enroll the same app identifier and retains its own revision.
+
+On srv22075, Rust 1.85.0 `sh ci/check.sh` with locked offline dependencies and Git disabled exited 0: formatting, strict Clippy, 81 tests across 12 suites, and optimized release. The added public bootstrap regression uses fixture identity evidence only; no real product enrollment or operation grant was tested. See the [exact build report](../build-log/BUILD-002-SATURATED-CATALOGUE-RETIREMENT.md).
+
 ## Latest: bound in-memory app catalogue identity growth
 
 The in-memory App Catalogue holds at most 256 identity records per tenant and 4,096 in total, including fenced identities. A new identity at capacity fails explicitly without altering existing records. Duplicate registration stays a duplicate; replacing an existing record advances its revision without consuming another slot. Registration grants no operation access.

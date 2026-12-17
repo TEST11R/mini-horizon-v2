@@ -83,6 +83,117 @@ fn install(c: &mut Catalogues, tenant: &TenantId, cap: &Requirement) {
 }
 
 #[test]
+fn saturated_tenant_keeps_retirement_fences_and_admits_replacements() {
+    use mini_horizon_v2::registry::RegistryError;
+    use std::num::NonZeroU64;
+
+    let (base_verifier, base) = fixture();
+    let tenant = base_verifier.0.tenant.clone();
+    let peer = TenantId::new("tenant.two").unwrap();
+    let mut catalogues = Catalogues::default();
+    let mut apps = ApplicationClients::default();
+    let make = |scope: &TenantId, index| {
+        let mut manifest = base.clone();
+        manifest.client.id = ClientId::new(&format!("fixture.app{index}")).unwrap();
+        let verifier = TestVerifier(VerifiedApp {
+            tenant: scope.clone(),
+            client: manifest.client.id.clone(),
+            publisher: manifest.client.publisher.clone(),
+        });
+        (verifier, manifest)
+    };
+    let (first, original) = make(&tenant, 0);
+    let admitted = apps
+        .enroll(&mut catalogues, Some(&first), b"fixture", original.clone())
+        .unwrap();
+    for index in 1..256 {
+        let (verifier, manifest) = make(&tenant, index);
+        apps.enroll(&mut catalogues, Some(&verifier), b"fixture", manifest)
+            .unwrap();
+    }
+    let (overflow, new_manifest) = make(&tenant, 256);
+    assert_eq!(
+        apps.enroll(
+            &mut catalogues,
+            Some(&overflow),
+            b"not-proof",
+            new_manifest.clone()
+        ),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        apps.enroll(
+            &mut catalogues,
+            Some(&overflow),
+            b"fixture",
+            new_manifest.clone()
+        ),
+        Err(BootstrapError::Registry(RegistryError::LimitReached))
+    );
+    assert_eq!(
+        apps.registration(&catalogues, Some(&overflow), b"fixture", &new_manifest),
+        Err(BootstrapError::Denied)
+    );
+
+    let retired = apps
+        .retire_with_receipt(
+            &mut catalogues,
+            Some(&first),
+            b"fixture",
+            &original,
+            admitted.deployment_revision,
+        )
+        .unwrap();
+    assert_eq!(retired.fence_revision, NonZeroU64::new(2).unwrap());
+    assert_eq!(
+        apps.enroll(&mut catalogues, Some(&first), b"fixture", original.clone()),
+        Err(BootstrapError::Registry(RegistryError::Duplicate))
+    );
+    assert_eq!(
+        apps.enroll(&mut catalogues, Some(&overflow), b"fixture", new_manifest),
+        Err(BootstrapError::Registry(RegistryError::LimitReached))
+    );
+    let peer_app = TestVerifier(VerifiedApp {
+        tenant: peer.clone(),
+        ..first.0.clone()
+    });
+    let other = apps
+        .enroll(
+            &mut catalogues,
+            Some(&peer_app),
+            b"fixture",
+            original.clone(),
+        )
+        .unwrap();
+    assert_eq!(other.identity.tenant, peer);
+    assert_eq!(other.deployment_revision, NonZeroU64::MIN);
+    let mut replacement = original.clone();
+    replacement.client.manifest_version.minor += 1;
+    let replaced = apps
+        .replace_with_receipt(
+            &mut catalogues,
+            Some(&first),
+            b"fixture",
+            replacement.clone(),
+            retired.fence_revision,
+        )
+        .unwrap();
+    assert_eq!(replaced.deployment_revision, NonZeroU64::new(3).unwrap());
+    assert_eq!(
+        apps.registration(&catalogues, Some(&first), b"fixture", &original),
+        Err(BootstrapError::Denied)
+    );
+    assert_eq!(
+        apps.registration(&catalogues, Some(&first), b"fixture", &replacement),
+        Ok(replaced)
+    );
+    assert_eq!(
+        apps.registration(&catalogues, Some(&peer_app), b"fixture", &original),
+        Ok(other)
+    );
+}
+
+#[test]
 fn authentication_is_mandatory_and_must_match_exact_client_and_publisher() {
     let (v, manifest) = fixture();
     let mut c = Catalogues::default();
