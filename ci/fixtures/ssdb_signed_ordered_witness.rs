@@ -126,7 +126,7 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     let read_policy = TypedPolicy {
         table,
         first_row: id(1),
-        last_row: id(2),
+        last_row: id(3),
         read_columns: 1,
         write_columns: 0,
         remove: false,
@@ -607,6 +607,181 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         [Value::Bytes(&launch_marker)]
     );
 
+    // Use a distinct task and real current-epoch queue record. Neither
+    // operation below is an execution or an independent closure result.
+    use v2_recovery::{
+        FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite, RecoveredRow, RecoveryAction,
+        confirm_queued_fence_with_dispatch_witnesses, plan_scope,
+        plan_scope_with_dispatch_witnesses,
+    };
+    let queued_key = b"fixture-v2-queued-task";
+    let queued_task = TaskKey {
+        task: id(13),
+        ..dispatch.scope.clone()
+    };
+    let queue_version = commit_once(
+        &path,
+        TARGET,
+        &key,
+        RequestId([215; 16]),
+        &[Mutation::Put {
+            key: queued_key,
+            value: &2u64.to_be_bytes(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(queue_version, 7);
+    let read_queued = || {
+        let flat = Flat::open_scoped(&path, TARGET, &key).unwrap();
+        let value = flat.get(queued_key).unwrap().unwrap();
+        RecoveredRow {
+            key: queued_task.clone(),
+            row_revision: id(value.version()),
+            last_attempt: id(u64::from_be_bytes(value.value().try_into().unwrap())),
+            state: RecordedState::Queued,
+        }
+    };
+    let initial_queue = read_queued();
+    let initial_plan = plan_scope(
+        &queued_task.tenant,
+        &queued_task.client,
+        TARGET.epoch,
+        TARGET.epoch,
+        [initial_queue.clone()],
+    )
+    .unwrap();
+    let fence = initial_plan
+        .guard_queued_fence(TARGET.epoch, &initial_queue)
+        .unwrap();
+    let next_attempt = fence.fence().get().to_be_bytes();
+    let fence_request = RequestId([216; 16]);
+    let write_generation = ssdb_storage::commit_once_at_generation(
+        &path,
+        TARGET.into(),
+        &key,
+        fence_request,
+        queue_version,
+        &[Mutation::CompareAndSet {
+            key: queued_key,
+            expected_version: Some(initial_queue.row_revision.get()),
+            value: &next_attempt,
+        }],
+    )
+    .unwrap();
+    assert_eq!(write_generation, 8);
+    let write = QueuedFenceWrite {
+        proposal: fence,
+        request_id: fence_request.0,
+    };
+    let receipt = QueuedFenceReceipt {
+        write: write.clone(),
+        written_revision: id(write_generation),
+    };
+    assert!(
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            TARGET.epoch,
+            &read_queued(),
+            [217; 16],
+            [],
+        )
+        .is_ok()
+    );
+
+    // Append the genuinely signed witness after the native fence committed.
+    // Payload-to-app/task schema here is fixture-local, not a new wire protocol.
+    let mut late_mark = [0u8; 64];
+    late_mark[..32].copy_from_slice(&[55u8; 32]);
+    late_mark[32..40].copy_from_slice(&queued_task.task.get().to_be_bytes());
+    late_mark[40..48].copy_from_slice(&initial_queue.last_attempt.get().to_be_bytes());
+    late_mark[48..56].copy_from_slice(&initial_queue.row_revision.get().to_be_bytes());
+    late_mark[56..64].copy_from_slice(&TARGET.epoch.get().to_be_bytes());
+    let late_append = nsoe::Request {
+        id: [218; 16],
+        target,
+        operation: nsoe::Operation::Insert {
+            row: id(3),
+            values: vec![Value::Bytes(&late_mark)],
+        },
+    }
+    .encode()
+    .unwrap();
+    let late_version = send(
+        &prove(Operation::OrderedAppend(&late_append), writer),
+        &late_append,
+    )
+    .unwrap();
+    assert_eq!(late_version, 9);
+    let late_read = nsoe::Request {
+        id: [219; 16],
+        target,
+        operation: nsoe::Operation::Read {
+            row: id(3),
+            projection: &[0],
+        },
+    }
+    .encode()
+    .unwrap();
+    let read_late = || {
+        office.read_nsoe(
+            &desk,
+            &prove(Operation::NsoeRead(&late_read), reader),
+            &late_read,
+            |_, _, _| true,
+        )
+    };
+    let observation = read_late().unwrap().unwrap();
+    assert_eq!(observation.version(), late_version);
+    let decoded_late = nsoe::decode_projection(observation.value()).unwrap();
+    let [Value::Bytes(authenticated)] = decoded_late.as_slice() else {
+        panic!("expected the exact typed, scope-authorized witness record");
+    };
+    assert_eq!(*authenticated, late_mark);
+    let match_u64 = |bytes: &[u8]| u64::from_be_bytes(bytes.try_into().unwrap());
+    assert_eq!(match_u64(&authenticated[32..40]), queued_task.task.get());
+    assert_eq!(
+        match_u64(&authenticated[40..48]),
+        initial_queue.last_attempt.get()
+    );
+    assert_eq!(
+        match_u64(&authenticated[48..56]),
+        initial_queue.row_revision.get()
+    );
+    assert_eq!(match_u64(&authenticated[56..64]), TARGET.epoch.get());
+    let late_witness = DispatchIdentity {
+        scope: queued_task.clone(),
+        attempt: id(match_u64(&authenticated[40..48])),
+        dispatch_digest: authenticated[..32].try_into().unwrap(),
+    };
+    let after_late_witness = read_queued();
+    assert_eq!(after_late_witness.row_revision, id(write_generation));
+    assert_eq!(after_late_witness.last_attempt, id(3));
+    assert_eq!(
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            TARGET.epoch,
+            &after_late_witness,
+            [220; 16],
+            [late_witness.clone()],
+        ),
+        Err(FenceConfirmationError::UnresolvedDispatch),
+    );
+    let reconciled = plan_scope_with_dispatch_witnesses(
+        &queued_task.tenant,
+        &queued_task.client,
+        TARGET.epoch,
+        TARGET.epoch,
+        [after_late_witness],
+        [late_witness],
+    )
+    .unwrap();
+    assert_eq!(
+        reconciled.rows()[&queued_task].action,
+        RecoveryAction::ReconcileUnknownOutcome
+    );
+
     desk.revoke_stream_membership(writer.id).unwrap();
     assert!(matches!(
         send(&prove(Operation::OrderedAppend(&append), writer), &append),
@@ -614,8 +789,9 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     ));
     desk.revoke_stream_membership(reader.id).unwrap();
     assert!(matches!(read_witness(), Err(Error::Forbidden)));
+    assert!(matches!(read_late(), Err(Error::Forbidden)));
     assert_eq!(
         ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
-        6
+        late_version
     );
 }

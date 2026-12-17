@@ -5,6 +5,21 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a real late SSDB witness blocks a native queued-fence confirmation
+
+[Build 6 signed late SSDB witness](../build-log/BUILD-006-SSDB-LATE-ORDERED-WITNESS.md)
+exercises the current V2 recovery code against native encrypted-file
+SSDB in a disposable Cloud workspace. The queued fence commits and is
+reread before a matching signed witness is appended. A separately granted
+read observes it, blocking confirmation even though the queue row did
+not change. The existing genuine signed pre-launch audit case is kept
+and retested; no provider was started.
+
+A denied witness read is not proof that no dispatch exists. The
+Terminal-specific late journal test remains a separate VPS check.
+Neither lab qualifies the deployed SSDB service, independent owner
+closure, or authentic Terminal app enrollment and current Ship grant.
+
 ## Latest: late unresolved dispatch can deny a confirmed requeue fence
 
 [Build 6 late dispatch witness](../build-log/BUILD-006-LATE-UNRESOLVED-DISPATCH.md)
