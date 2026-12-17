@@ -386,6 +386,53 @@ fn health_custody_requires_current_stage_generation_and_trust() {
         supervisor.probe(&new_context, &mut channel, Duration::from_secs(1)),
         Err(SupervisionError::Stale)
     );
+
+    // Replace an attached generation, then close only its stale socket.
+    let old_ticket = supervisor
+        .prepare(&new_context, &restaged, expected)
+        .unwrap();
+    let (local, mut old_peer) = UnixStream::pair().unwrap();
+    let mut old_channel = supervisor.attach(&new_context, old_ticket, local).unwrap();
+    let new_ticket = supervisor
+        .prepare(&new_context, &restaged, expected)
+        .unwrap();
+    let (local, mut new_peer) = UnixStream::pair().unwrap();
+    let mut new_channel = supervisor.attach(&new_context, new_ticket, local).unwrap();
+
+    let mut sibling = ProbeSupervisor::new(&quarantine, NonZeroUsize::MIN);
+    assert_eq!(
+        sibling.withdraw_channel(&mut new_channel),
+        Err(SupervisionError::Stale)
+    );
+    assert_eq!(
+        sibling.probe(&new_context, &mut new_channel, Duration::from_secs(1)),
+        Err(SupervisionError::Stale)
+    );
+    let other_quarantine = Quarantine::new(NonZeroUsize::new(1024).unwrap(), NonZeroUsize::MIN);
+    let wrong_context = PackageContext {
+        quarantine: &other_quarantine,
+        ..new_context
+    };
+    assert_eq!(
+        supervisor.probe(&wrong_context, &mut new_channel, Duration::from_secs(1)),
+        Err(SupervisionError::WrongQuarantine)
+    );
+    assert_eq!(
+        supervisor.withdraw_channel(&mut old_channel),
+        Err(SupervisionError::Stale)
+    );
+    old_peer
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    assert_eq!(old_peer.read(&mut [0]).unwrap(), 0);
+
+    new_peer.set_nonblocking(true).unwrap();
+    assert_eq!(
+        new_peer.read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(supervisor.withdraw_channel(&mut new_channel), Ok(()));
+    assert_eq!(new_peer.read(&mut [0]).unwrap(), 0);
 }
 
 #[cfg(target_os = "linux")]

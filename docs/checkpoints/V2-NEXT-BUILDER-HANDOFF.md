@@ -5,6 +5,14 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: revoke stale health sockets without touching replacements
+
+Withdrawing an obsolete health channel now closes the old socket only for its owning supervisor; it does not unregister the replacement candidate. A sibling supervisor or wrong quarantine cannot probe or close the current channel. This is health-only local bookkeeping, not evidence of provider process startup, shutdown, or isolation.
+
+On srv22075 Rust 1.85.0, locked/offline `sh ci/check.sh` with Git disabled exited 0: formatting, strict Clippy, 76 tests in 12 suites, and locked release. The separate exact socket-custody regression also passed under unprivileged UID/GID 65534, with empty environment except system PATH, no supplementary groups and no new privileges. It verified obsolete peer EOF, that the replacement stayed open after foreign calls, and normal owner withdrawal. See the [exact build report](../build-log/BUILD-005-OWNED-STALE-HEALTH-CLEANUP.md).
+
+Separately, pinned Terminal read compatibility on `7f425947064bfafee446728a221e8811ed4fef9b` passed both modes on srv22075 with Rust 1.89.0, locked/offline/Git disabled: 21 exact sources copied, two selected signed-read tests in each mode, exit 0. This does not qualify live Terminal enrollment.
+
 ## Latest: native inline result expiry
 
 Both native inline observation surfaces apply the existing exclusive task deadline after checking current grant. Expired arithmetic output is withheld, while an authorized caller can still see the terminal state and event history until collection. An unrelated app is still denied. Snapshot bytes retain their unchanged expiration rules. No new external operation or live gate was tested.

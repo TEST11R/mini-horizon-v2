@@ -128,15 +128,20 @@ impl ProbeSupervisor {
         })
     }
 
+    fn check_owner(&self, ticket: &ProbeTicket) -> Result<(), SupervisionError> {
+        if !Arc::ptr_eq(&self.identity, &ticket.supervisor) {
+            return Err(SupervisionError::Stale);
+        }
+        Ok(())
+    }
+
     fn exact_candidate(&self, ticket: &ProbeTicket) -> Result<&Candidate, SupervisionError> {
+        self.check_owner(ticket)?;
         let candidate = self
             .candidates
             .get(&ticket.stage.coordinate)
             .ok_or(SupervisionError::Stale)?;
-        if !Arc::ptr_eq(&self.identity, &ticket.supervisor)
-            || ticket.generation != candidate.generation
-            || ticket.stage != candidate.stage
-        {
+        if ticket.generation != candidate.generation || ticket.stage != candidate.stage {
             return Err(SupervisionError::Stale);
         }
         Ok(candidate)
@@ -180,6 +185,9 @@ impl ProbeSupervisor {
         observed: &mut ObservedChannel,
         timeout: Duration,
     ) -> Result<Health, SupervisionError> {
+        // A foreign supervisor or quarantine cannot close this socket.
+        self.check_owner(&observed.ticket)?;
+        self.check_scope(package.quarantine)?;
         let result = (|| {
             let deadline = probe_deadline(timeout).map_err(SupervisionError::Probe)?;
             let live = observed.channel.as_mut().ok_or(SupervisionError::Stale)?;
@@ -207,15 +215,18 @@ impl ProbeSupervisor {
         Ok(())
     }
 
-    /// Withdraw the exact attached probe and close its health-only channel.
+    /// Close this supervisor's attached health-only channel, even if its
+    /// generation was superseded. Only the current generation can remove
+    /// the candidate; a foreign channel is left untouched.
     /// This does not stop or qualify a provider process.
     pub fn withdraw_channel(
         &mut self,
         observed: &mut ObservedChannel,
     ) -> Result<(), SupervisionError> {
-        self.withdraw_probe(&observed.ticket)?;
+        self.check_owner(&observed.ticket)?;
+        let outcome = self.withdraw_probe(&observed.ticket);
         observed.channel.take();
-        Ok(())
+        outcome
     }
 
     /// Withdraw all health observations for this exact installation only.
