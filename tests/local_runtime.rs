@@ -2763,10 +2763,31 @@ fn deployment_pin_rejects_a_replaced_identical_manifest_and_unrelated_proofs() {
         runtime.inspect_pinned_deployment(&one, b"app-one", pin),
         Err(BootstrapError::Denied)
     );
+    assert!(matches!(
+        runtime.client_for_pinned_deployment(&one, b"app-one", pin),
+        Err(BootstrapError::Denied)
+    ));
+    assert!(runtime.client(&two, b"app-two").is_ok());
     let current = runtime.inspect_client_deployment(&one, b"app-one").unwrap();
     let mut updated = pin.clone();
     updated.deployment_revision = current.registration.deployment_revision;
     authority.enabled.set(false);
+    assert!(matches!(
+        runtime.client_for_pinned_deployment(&one, b"app-two", &updated),
+        Err(BootstrapError::Denied)
+    ));
+    let pinned = runtime
+        .client_for_pinned_deployment(&one, b"app-one", &updated)
+        .unwrap();
+    let requirement = &one.requirements[0];
+    assert!(
+        pinned
+            .bind(BindRequest {
+                capability: &requirement.capability,
+                operation: requirement.operations.first().unwrap(),
+            })
+            .is_err()
+    );
     assert_eq!(
         runtime.inspect_pinned_deployment(&one, b"app-one", &updated),
         Ok(current)

@@ -1083,6 +1083,10 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         runtime.inspect_pinned_deployment(&manifest, evidence, &mismatch),
         Err(BootstrapError::Denied)
     );
+    assert!(matches!(
+        runtime.client_for_pinned_deployment(&manifest, evidence, &mismatch),
+        Err(BootstrapError::Denied)
+    ));
     let deployment = runtime
         .inspect_pinned_deployment(&manifest, evidence, &pin)
         .unwrap();
@@ -1098,7 +1102,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     // Discovery leaves the actual exact-resource binding and grant check
     // in the normal operation path below.
     let binding = runtime
-        .client(&manifest, evidence)
+        .client_for_pinned_deployment(&manifest, evidence, &pin)
         .unwrap()
         .bind_resource(request, resource.clone())
         .unwrap();
@@ -1113,7 +1117,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         // another Terminal request or evidence of remote cancellation.
         let admit = |runtime: &mut LocalRuntime<'_>| {
             let binding = runtime
-                .client(&manifest, evidence)
+                .client_for_pinned_deployment(&manifest, evidence, &pin)
                 .unwrap()
                 .bind_resource(
                     BindRequest {
@@ -1150,7 +1154,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             bytes.len() as u64
         );
         runtime
-            .client(&manifest, evidence)
+            .client_for_pinned_deployment(&manifest, evidence, &pin)
             .unwrap()
             .cancel_for_resource(&resource, &cancelled)
             .unwrap();
@@ -1160,7 +1164,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             Err(TaskError::StaleAttempt)
         );
         let replay = admit(&mut runtime);
-        let mut owner = runtime.client(&manifest, evidence).unwrap();
+        let mut owner = runtime.client_for_pinned_deployment(&manifest, evidence, &pin).unwrap();
         assert_eq!(
             owner
                 .snapshot_for_resource(&resource, &replay)
@@ -1208,7 +1212,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     };
     if output.is_empty() {
         assert!(runtime
-            .client(&manifest, evidence)
+            .client_for_pinned_deployment(&manifest, evidence, &pin)
             .unwrap()
             .read_snapshot_output(&resource, &ticket)
             .unwrap()
@@ -1225,7 +1229,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         Ok(TaskState::Completed)
     );
     let result = runtime
-        .client(&manifest, evidence)
+        .client_for_pinned_deployment(&manifest, evidence, &pin)
         .unwrap()
         .read_snapshot_output(&resource, &ticket)
         .unwrap()
@@ -1242,7 +1246,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         // The already verified capture is used for a second local admission
         // only. No new Terminal request or external cancellation occurs.
         let binding = runtime
-            .client(&manifest, evidence)
+            .client_for_pinned_deployment(&manifest, evidence, &pin)
             .unwrap()
             .bind_resource(
                 BindRequest {
@@ -1286,7 +1290,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             runtime.finish_native_for_resource(&manifest, evidence, &resource, &stale),
             Err(TaskError::Binding(BindingError::Stale))
         );
-        let mut owner = runtime.client(&manifest, evidence).unwrap();
+        let mut owner = runtime.client_for_pinned_deployment(&manifest, evidence, &pin).unwrap();
         assert!(matches!(
             owner.read_snapshot_output(&resource, &ticket),
             Err(TaskError::Binding(BindingError::Stale))
@@ -1296,7 +1300,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         assert_eq!(result.bytes.as_ref(), output);
     }
     if output.is_empty() {
-        let mut owner = runtime.client(&manifest, evidence).unwrap();
+        let mut owner = runtime.client_for_pinned_deployment(&manifest, evidence, &pin).unwrap();
         let completed = owner.snapshot_for_resource(&resource, &ticket).unwrap();
         assert_eq!(completed.state, TaskState::Completed);
         assert_eq!(completed.revision, result.receipt.task_revision);

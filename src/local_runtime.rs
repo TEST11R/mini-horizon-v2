@@ -354,6 +354,28 @@ impl<'trust> LocalRuntime<'trust> {
         })
     }
 
+    /// Open a local client only for this independently authenticated
+    /// deployment pin. An identical manifest reinstalled at a new revision
+    /// does not match. This does not grant any operation or resource access.
+    pub fn client_for_pinned_deployment<'run, 'app>(
+        &'run mut self,
+        manifest: &'app Manifest,
+        evidence: &'app [u8],
+        expected: &RegistrationView,
+    ) -> Result<LocalClient<'run, 'trust, 'app>, BootstrapError> {
+        let current =
+            self.clients
+                .registration(&self.catalogues, Some(self.verifier), evidence, manifest)?;
+        if &current != expected {
+            return Err(BootstrapError::Denied);
+        }
+        Ok(LocalClient {
+            runtime: self,
+            manifest,
+            evidence,
+        })
+    }
+
     /// Fence one verified deployment and release its local reservations.
     /// This is not provider shutdown or cancellation of a remote effect.
     pub fn retire_client(
