@@ -11,6 +11,8 @@ The same app manifest registered in two independently verified fixture tenants r
 
 On srv22075, Rust 1.85.0 `sh ci/check.sh` passed with locked offline dependencies and Git disabled: formatting, strict Clippy, 83 tests across 12 suites, and optimized release. This is a catalogue integration regression, not production auth or remote capacity. See the [exact build report](../build-log/BUILD-002-TENANT-SCOPED-PROVIDER-PLAN.md).
 
+After the provider index change, both pinned Terminal signed-read fixture modes passed on srv22075: Rust 1.89.0, locked/offline and Git disabled, 21 source files verified, two selected tests in each mode, true exit 0. No production auth, provider activation, or deployment was tested.
+
 ## Latest: provider discovery has a scoped index
 
 Compatible provider discovery now looks up only the requested tenant and capability rather than walking unrelated registry records. Provider identity stays unique per tenant. A rejected duplicate or incompatible registration makes no index entry; ordering of accepted candidates is unchanged. Discovery still grants no access.
