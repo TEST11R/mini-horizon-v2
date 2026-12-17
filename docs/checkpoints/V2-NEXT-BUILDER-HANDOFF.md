@@ -5,6 +5,26 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: app replacement returns its exact admitted deployment receipt
+
+[Build 2 deployment replacement receipt](../build-log/BUILD-002-APP-REPLACEMENT-RECEIPT.md)
+returns the new revision, exact manifest fingerprint and app identity from
+the same single-use authenticated replacement proof. The native host
+also returns cleanup of the previous generation. Stale application
+revision does not replace current metadata, and previous work is not
+inherited by the new deployment. The earlier revision-only methods are
+still available.
+
+The preceding witness-read recovery core at `e0400b1` also reproduced on
+srv22075: both clean locked offline builds were byte-for-byte identical.
+Exact hashes are in this build log; they do not describe the newer app
+replacement release.
+
+This is catalogue and native-runtime code, not a grant or declaration of
+product readiness. No real publisher/deployed Terminal binding is assumed.
+The live pilot and independent per-operation closure still require the
+source-of-truth deployment records and actual authorized operation.
+
 ## Latest: both Terminal evidence modes share one exact offline build
 
 [Build 8 combined Terminal evidence](../build-log/BUILD-008-TERMINAL-COMBINED-OFFLINE-CHECK.md)

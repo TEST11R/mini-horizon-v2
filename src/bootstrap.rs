@@ -261,24 +261,26 @@ impl ApplicationClients {
         replacement: Manifest,
         expected_revision: NonZeroU64,
     ) -> Result<NonZeroU64, BootstrapError> {
-        self.replace_scoped(
+        self.replace_with_receipt(
             catalogues,
             verifier,
             evidence,
             replacement,
             expected_revision,
         )
-        .map(|(_, revision)| revision)
+        .map(|receipt| receipt.deployment_revision)
     }
 
-    pub(crate) fn replace_scoped(
+    /// Return the exact replacement registration from this admitted proof.
+    /// This does not issue a credential, reauthenticate, or grant an operation.
+    pub fn replace_with_receipt(
         &mut self,
         catalogues: &mut Catalogues,
         verifier: Option<&dyn AppVerifier>,
         evidence: &[u8],
         replacement: Manifest,
         expected_revision: NonZeroU64,
-    ) -> Result<(VerifiedApp, NonZeroU64), BootstrapError> {
+    ) -> Result<RegistrationView, BootstrapError> {
         let app = authenticate(verifier, evidence, &replacement)?;
         let current = catalogues
             .client(&app.tenant, &app.client)
@@ -288,12 +290,19 @@ impl ApplicationClients {
         {
             return Err(BootstrapError::Denied);
         }
-        let revision = catalogues
+        let manifest_version = replacement.client.manifest_version;
+        let manifest_fingerprint = replacement.fingerprint()?;
+        let deployment_revision = catalogues
             .update_client(&app.tenant, expected_revision, replacement.client.clone())
             .map_err(BootstrapError::Registry)?;
         self.manifests
             .insert((app.tenant.clone(), app.client.clone()), replacement);
-        Ok((app, revision))
+        Ok(RegistrationView {
+            identity: app,
+            manifest_version,
+            manifest_fingerprint,
+            deployment_revision,
+        })
     }
 
     pub(crate) fn current_app(

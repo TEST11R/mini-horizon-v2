@@ -405,9 +405,12 @@ fn replacing_a_live_deployment_does_not_inherit_its_receipts_or_idempotency_keys
     else {
         panic!("second old task did not start");
     };
-    let replacement = runtime
-        .replace_client(one.clone(), b"app-one", NonZeroU64::MIN)
+    let (receipt, replacement) = runtime
+        .replace_client_with_receipt(one.clone(), b"app-one", NonZeroU64::MIN)
         .unwrap();
+    assert_eq!(receipt.deployment_revision, replacement.revision);
+    assert_eq!(receipt.manifest_fingerprint, one.fingerprint().unwrap());
+    assert_eq!(receipt.identity.client, one.client.id);
     assert_eq!(
         replacement.native_cleanup,
         NativeCleanup {

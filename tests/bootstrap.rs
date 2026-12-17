@@ -237,6 +237,90 @@ fn enrollment_receipt_does_not_resubmit_single_use_proof() {
 }
 
 #[test]
+fn replacement_receipt_matches_exact_new_manifest_with_one_authenticated_proof() {
+    use std::cell::Cell;
+    use std::num::NonZeroU64;
+
+    struct OneShotReplacement<'a> {
+        expected: &'a Manifest,
+        verifier: &'a TestVerifier,
+        spent: Cell<bool>,
+    }
+    impl AppVerifier for OneShotReplacement<'_> {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            if self.expected != manifest || self.spent.replace(true) {
+                return Err(BootstrapError::Denied);
+            }
+            self.verifier.verify(evidence, manifest)
+        }
+    }
+
+    let (verifier, old) = fixture();
+    let mut catalogue = Catalogues::default();
+    let mut apps = ApplicationClients::default();
+    let initial = apps
+        .enroll(&mut catalogue, Some(&verifier), b"fixture", old.clone())
+        .unwrap();
+    let mut replacement = old.clone();
+    replacement.requirements[0]
+        .operations
+        .insert(OperationId::new("inspect").unwrap());
+    let proof = OneShotReplacement {
+        expected: &replacement,
+        verifier: &verifier,
+        spent: Cell::new(false),
+    };
+    let receipt = apps
+        .replace_with_receipt(
+            &mut catalogue,
+            Some(&proof),
+            b"fixture",
+            replacement.clone(),
+            initial.deployment_revision,
+        )
+        .unwrap();
+    assert!(proof.spent.get());
+    assert_eq!(receipt.identity, initial.identity);
+    assert_eq!(receipt.manifest_version, initial.manifest_version);
+    assert_eq!(
+        receipt.manifest_fingerprint,
+        replacement.fingerprint().unwrap()
+    );
+    assert_ne!(receipt.manifest_fingerprint, initial.manifest_fingerprint);
+    assert_eq!(receipt.deployment_revision, NonZeroU64::new(2).unwrap());
+    assert_eq!(
+        apps.registration(&catalogue, Some(&proof), b"fixture", &replacement),
+        Err(BootstrapError::Denied),
+    );
+    assert_eq!(
+        apps.registration(&catalogue, Some(&verifier), b"fixture", &replacement),
+        Ok(receipt.clone()),
+    );
+    assert!(
+        apps.replace_with_receipt(
+            &mut catalogue,
+            Some(&verifier),
+            b"fixture",
+            old.clone(),
+            initial.deployment_revision,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        apps.registration(&catalogue, Some(&verifier), b"fixture", &old),
+        Err(BootstrapError::Denied),
+    );
+    assert_eq!(
+        apps.registration(&catalogue, Some(&verifier), b"fixture", &replacement),
+        Ok(receipt),
+    );
+}
+
+#[test]
 fn duplicate_manifest_requests_are_rejected() {
     let (v, mut manifest) = fixture();
     manifest.requirements.push(manifest.requirements[0].clone());

@@ -244,17 +244,32 @@ impl<'trust> LocalRuntime<'trust> {
         evidence: &[u8],
         expected_revision: NonZeroU64,
     ) -> Result<ClientTransition, BootstrapError> {
-        let (app, revision) = self.clients.replace_scoped(
+        self.replace_client_with_receipt(replacement, evidence, expected_revision)
+            .map(|(_, transition)| transition)
+    }
+
+    /// Return the exact admitted replacement and the fenced old generation's
+    /// cleanup in one transition. The receipt is metadata, not authorization.
+    pub fn replace_client_with_receipt(
+        &mut self,
+        replacement: Manifest,
+        evidence: &[u8],
+        expected_revision: NonZeroU64,
+    ) -> Result<(RegistrationView, ClientTransition), BootstrapError> {
+        let receipt = self.clients.replace_with_receipt(
             &mut self.catalogues,
             Some(self.verifier),
             evidence,
             replacement,
             expected_revision,
         )?;
-        Ok(ClientTransition {
-            revision,
-            native_cleanup: self.tasks.drain_client(&app, expected_revision),
-        })
+        let transition = ClientTransition {
+            revision: receipt.deployment_revision,
+            native_cleanup: self
+                .tasks
+                .drain_client(&receipt.identity, expected_revision),
+        };
+        Ok((receipt, transition))
     }
 
     /// Trusted host ingestion; applications cannot inject bytes through the
