@@ -468,3 +468,109 @@ fn installed_cutover_does_not_mutate_local_state_on_denied_or_unavailable_eviden
     );
     assert!(runtime.client(&manifest, EVIDENCE).is_err());
 }
+
+#[test]
+fn native_candidate_and_local_identity_are_not_installed_authority() {
+    use mini_horizon_v2::{
+        Placement,
+        bindings::ResourceScope,
+        bootstrap::{PlanState, Selection},
+        contracts::AppResourceId,
+        local_runtime::PrepareError,
+    };
+
+    // Non-Terminal app. Delegation here models only verified identity; the
+    // installed registration and exact resource authority are separate.
+    struct IdentityOnly<'a>(&'a Authority);
+    impl AppVerifier for IdentityOnly<'_> {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            self.0.verify(evidence, manifest)
+        }
+    }
+
+    let (mut authority, mut manifest, mut installed) = fixture();
+    let client = ClientId::new("lab.other").unwrap();
+    manifest.client.id = client.clone();
+    authority.app.client = client.clone();
+    installed.identity.client = client;
+    installed.manifest_fingerprint = manifest.fingerprint().unwrap();
+    authority.current.replace(Some(installed.clone()));
+    let identity_only = IdentityOnly(&authority);
+    let app_wide_only = ConfiguredGrants(Cell::new(true));
+    let tenant = &installed.identity.tenant;
+    let requirement = &manifest.requirements[0];
+    let operation = requirement.operations.first().unwrap();
+    let mut runtime = LocalRuntime::new(
+        &identity_only,
+        &app_wide_only,
+        NonZeroUsize::MIN,
+        NonZeroUsize::MIN,
+    );
+    configure_native(&mut runtime, &manifest, tenant);
+    let before = runtime.native_usage();
+    assert_eq!(Placement::default(), Placement::NativeHost);
+    assert_eq!(
+        runtime.attach_installed_client(EVIDENCE, manifest.clone(), &installed),
+        Err(BootstrapError::AuthorityUnavailable)
+    );
+    assert!(
+        runtime
+            .configure()
+            .0
+            .client(tenant, &installed.identity.client)
+            .is_none()
+    );
+    assert_eq!(runtime.native_usage(), before);
+
+    let local = runtime.enroll_client(EVIDENCE, manifest.clone()).unwrap();
+    let diagnostic = runtime
+        .inspect_pinned_deployment(&manifest, EVIDENCE, &local)
+        .unwrap();
+    assert_eq!(diagnostic.plan.state, PlanState::NeedsBindings);
+    assert!(matches!(
+        diagnostic.plan.selections.get(&requirement.capability),
+        Some(Selection::Candidate { provider, .. }) if provider.as_str() == "arcum.host.native"
+    ));
+    assert_eq!(
+        runtime.inspect_pinned_deployment(&manifest, EVIDENCE, &installed),
+        Err(BootstrapError::Denied)
+    );
+
+    let mut installed_runtime = LocalRuntime::new(
+        &authority,
+        &app_wide_only,
+        NonZeroUsize::MIN,
+        NonZeroUsize::MIN,
+    );
+    configure_native(&mut installed_runtime, &manifest, tenant);
+    installed_runtime
+        .attach_installed_client(EVIDENCE, manifest.clone(), &installed)
+        .unwrap();
+    let client = installed_runtime
+        .client_for_pinned_deployment(&manifest, EVIDENCE, &installed)
+        .unwrap();
+    let request = || BindRequest {
+        capability: &requirement.capability,
+        operation,
+    };
+    assert!(
+        client.bind(request()).is_ok(),
+        "app-wide authority is deliberately present"
+    );
+    let target = ResourceScope {
+        id: AppResourceId::new("lab.independent-resource").unwrap(),
+        generation: NonZeroU64::MIN,
+    };
+    assert!(matches!(
+        client.prepare_resource_bindings(target, &[request()]),
+        Err(PrepareError::Required {
+            reason: BindingError::Denied,
+            ..
+        })
+    ));
+    assert_eq!(installed_runtime.native_usage().active_reservations, 0);
+}
