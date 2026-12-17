@@ -1,5 +1,7 @@
 # Application Manifest and Bootstrapper
 
+See the [client app developer quickstart](CLIENT-APP-QUICKSTART.md) for the Rust APIs and runnable native example. The phases and YAML below describe the design, not a claim of live integration.
+
 ## 1. Purpose
 
 The bootstrapper turns an application declaration into an explicit, auditable set of capability bindings. It is the composition mechanism between applications and Mini Horizon. It does not run arbitrary app code or grant permissions automatically.

@@ -1,5 +1,7 @@
 # Offline V2 SDK installation and Terminal staging
 
+For integrating an app after SDK verification, see the [client app developer quickstart](CLIENT-APP-QUICKSTART.md). This is separate from Terminal end-user enrollment.
+
 The source SDK contains the Rust library, Cargo manifest, lockfile and toolchain pin. The installer needs Python 3.11+ and OpenSSL 3 with Ed25519. Compilation requires a populated offline Cargo cache. Use a trusted checkout and dedicated real directories under exclusive operator control. Keep public verification keys and approved version and digest pins separate from artifact delivery. Use a new prefix for every install. An interrupted install may leave an empty prefix. Inspect it and choose a fresh one.
 
 ## Prepare and check the SDK

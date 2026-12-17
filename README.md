@@ -8,6 +8,8 @@ V2 is not intended to be a copy of the original 24-crate workspace. Existing fou
 
 ## Start here
 
+Building an app on V2? Start with the [client app developer quickstart](docs/CLIENT-APP-QUICKSTART.md).
+
 1. [Architecture map](docs/ARCHITECTURE.md) — system layers, planes, trust boundaries and runtime flow.
 2. [Original-to-V2 migration map](docs/MIGRATION-MAP.md) — disposition of the original components.
 3. [Capability model](docs/CAPABILITY-MODEL.md) — capability identity, provider, lifecycle, grants, bindings and dependencies.
