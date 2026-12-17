@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: app lifecycle release is reproducible
+
+[Build evidence](../build-log/BUILD-000-APP-LIFECYCLE-REPRODUCIBILITY.md)
+records matching bytes from two clean offline builds of the exact
+app replacement and retirement core. The offline implementation is
+qualified for this checkpoint, not deployed.
+
+The next live Terminal gate is the existing trusted deployment record
+linking the authenticated app client, publisher, signed release and
+exact V2 manifest. Current Ship/device authorization and a separately
+provisioned owner observation are also required. A dedicated child's
+exit is not independent closure for an operation in a persistent worker.
+The published worker catalogue remains optional; no remote path is enabled.
+
 ## Latest: app retirement returns its exact historical fence receipt
 
 [Build 2 deployment retirement](../build-log/BUILD-002-APP-RETIREMENT-RECEIPT.md)
