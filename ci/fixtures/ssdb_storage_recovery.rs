@@ -930,3 +930,101 @@ fn ordered_native_witness_binds_dispatch_before_terminal_publication() {
         end
     );
 }
+
+#[test]
+fn read_only_reopen_cannot_confirm_lost_terminal_acknowledgement() {
+    use recovery::{ReceiptDecision, reconcile_dispatch};
+    use ssdb_storage::FlatSnapshot;
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("lost-terminal-ack");
+    let identity = Identity {
+        building: [101; 16],
+        flat: [103; 16],
+    };
+    let scope = Scope::initial(identity);
+    let key = FlatKey::generate().unwrap();
+    let row_key = b"lab-terminal-metadata";
+    provision(&path, identity, &key).unwrap();
+    commit_once(
+        &path,
+        scope,
+        &key,
+        RequestId([104; 16]),
+        &[Mutation::Put {
+            key: row_key,
+            value: b"D",
+        }],
+    )
+    .unwrap();
+    let dispatch = DispatchIdentity {
+        scope: TaskKey {
+            tenant: TenantId::new("fixture.tenant").unwrap(),
+            client: ClientId::new("fixture.app").unwrap(),
+            task: number(13),
+        },
+        attempt: number(6),
+        dispatch_digest: [105; 32],
+    };
+    let first = FlatSnapshot::open_scoped(&path, scope, &key).unwrap();
+    let prior_revision = number(first.get(row_key).unwrap().unwrap().version());
+    let before = CurrentDispatchRow {
+        dispatch: dispatch.clone(),
+        epoch: scope.epoch,
+        row_revision: prior_revision,
+        state: RecordedState::Dispatched,
+    };
+    // Synthetic independent evidence prepares the metadata write only.
+    let original_receipt = CommittedReceipt {
+        dispatch: dispatch.clone(),
+        row_revision: prior_revision,
+        epoch: scope.epoch,
+    };
+    let write = TerminalUpdateWrite {
+        proposal: guard_terminal_update(
+            &dispatch,
+            &before,
+            Some(&original_receipt),
+            Some(&IndependentClosure {
+                dispatch: dispatch.clone(),
+            }),
+        )
+        .unwrap(),
+        request_id: [106; 16],
+    };
+    drop(first);
+
+    // Commit exactly once; the recovery phase receives no write generation or
+    // receipt, and does not call any mutation or writer replay to get one.
+    commit_once(
+        &path,
+        scope,
+        &key,
+        RequestId(write.request_id),
+        &[Mutation::CompareAndSet {
+            key: row_key,
+            expected_version: Some(prior_revision.get()),
+            value: b"T",
+        }],
+    )
+    .unwrap();
+
+    let reopened = FlatSnapshot::open_scoped(&path, scope, &key).unwrap();
+    let saved = reopened.get(row_key).unwrap().unwrap();
+    assert_eq!(saved.value(), b"T"); // marker only; no captured bytes were stored
+    let current = CurrentDispatchRow {
+        dispatch: dispatch.clone(),
+        epoch: scope.epoch,
+        row_revision: number(saved.version()),
+        state: RecordedState::Terminal,
+    };
+    assert!(current.row_revision > prior_revision);
+    assert_eq!(
+        confirm_terminal_update(&write, None, &current, [107; 16]),
+        Err(TerminalConfirmationError::MissingReceipt)
+    );
+    assert_eq!(
+        reconcile_dispatch(&dispatch, scope.epoch, Some(&original_receipt), None),
+        Ok(ReceiptDecision::AwaitIndependentClosure)
+    );
+}
