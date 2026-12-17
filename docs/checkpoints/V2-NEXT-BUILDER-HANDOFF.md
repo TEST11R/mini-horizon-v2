@@ -7,6 +7,10 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: qualification-fence release reproduced from two clean paths
+
+Two clean locked offline Rust 1.85.0 builds on srv22075 produced identical bytes for the library and provider lab example at the qualification-fence production source (`8e837e4`, unchanged in test-only `38e993e`). The example was compiled, not executed. These hashes do not apply to later production source. See [the exact hashes](../build-log/BUILD-000-QUALIFICATION-FENCE-REPRODUCIBILITY.md).
+
 ## Latest: in-flight completion stays fenced after qualification loss
 
 The fixture now holds an actual native reservation when the provider loses qualification. Its completion is denied before any result is returned. Trusted disable releases the slot; after fresh qualification and enable, the earlier attempt is stale and still cannot complete.
