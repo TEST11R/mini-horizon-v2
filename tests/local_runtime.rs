@@ -108,6 +108,13 @@ fn setup<T: AppVerifier + OperationAuthority>(auth: &T) -> (LocalRuntime<'_>, Ma
         },
         NonZeroUsize::MIN,
     );
+    setup_with_host(auth, host)
+}
+
+fn setup_with_host<T: AppVerifier + OperationAuthority>(
+    auth: &T,
+    host: NativeHost,
+) -> (LocalRuntime<'_>, Manifest, Manifest) {
     let mut runtime =
         LocalRuntime::with_native_host(auth, auth, host, NonZeroUsize::new(8).unwrap());
     let one = manifest("fixture.one");
@@ -440,6 +447,57 @@ fn replacing_a_live_deployment_does_not_inherit_its_receipts_or_idempotency_keys
     assert_eq!(
         client.observe(&old_done),
         Err(TaskError::Binding(BindingError::Stale))
+    );
+}
+
+#[test]
+fn one_app_cancellation_leaves_the_other_running_native_reservation_intact() {
+    let authority = FixtureAuthority::enabled();
+    let parallelism = NonZeroUsize::new(2).unwrap();
+    let host = NativeHost::new(
+        HostCapacity {
+            parallelism: Some(parallelism),
+            memory_bytes: None,
+            storage_bytes: None,
+        },
+        parallelism,
+    );
+    let (mut runtime, one, two) = setup_with_host(&authority, host);
+    // Keys are local to the app, even when both target the same provider.
+    let first = submit(&mut runtime, &one, b"app-one", 1, 20);
+    let second = submit(&mut runtime, &two, b"app-two", 1, 40);
+    let Start::Started(first_attempt) = runtime.start_native(&one, b"app-one", &first).unwrap()
+    else {
+        panic!("first app must hold a native reservation");
+    };
+    let Start::Started(second_attempt) = runtime.start_native(&two, b"app-two", &second).unwrap()
+    else {
+        panic!("second app must hold a distinct native reservation");
+    };
+    assert_eq!(runtime.native_usage().active_reservations, 2);
+    let mut first_app = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(
+        first_app.cancel(&second),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+    first_app.cancel(&first).unwrap();
+    assert_eq!(first_app.observe(&first), Ok((TaskState::Cancelled, None)));
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &first_attempt),
+        Err(TaskError::StaleAttempt)
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    let mut second_app = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(second_app.observe(&second), Ok((TaskState::Running, None)));
+    assert_eq!(
+        runtime.finish_native(&two, b"app-two", &second_attempt),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert_eq!(
+        runtime.client(&two, b"app-two").unwrap().observe(&second),
+        Ok((TaskState::Completed, Some(41)))
     );
 }
 

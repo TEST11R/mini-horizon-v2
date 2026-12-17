@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: cancellation preserves another app's concurrent native reservation
+
+Two independently authorized fixture apps held overlapping reservations on one native provider using the same app-local request key. The first could not cancel the second. Cancelling its own task released only its reservation and fenced its late completion; the other reservation stayed active and the second task completed with `41`.
+
+Rust 1.85.0 `sh ci/check.sh` on srv22075, locked/offline and Git disabled: formatting, strict Clippy, 79 tests across 12 suites, optimized release and exit 0. This is a local concurrency and scope regression, not second-product onboarding or a remote worker test. See the [exact build report](../build-log/BUILD-004-CONCURRENT-APP-CANCELLATION.md).
+
 ## Latest: signed Terminal preview cancellation is fenced in native custody
 
 The pinned Terminal fixture now checks cancellation of one locally admitted verified short preview. The local reservation is released, its old completion is stale, and an identical resubmission still sees Cancelled and no bytes. The already obtained capture is reused inside the fixture; no second request is sent to a Terminal server.
