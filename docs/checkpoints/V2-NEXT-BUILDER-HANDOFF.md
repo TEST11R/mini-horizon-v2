@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a late Terminal journal claim blocks a confirmed fence
+
+[Build 8 late Terminal journal](../build-log/BUILD-008-TERMINAL-LATE-JOURNAL-CONFIRMATION.md)
+feeds the actual persisted nonce digest from a disposable child into
+the post-fence check. The signed read identifies the exact task scope
+and attempt in the lab. An otherwise valid queued fence verifies without
+the fixture witness and is denied once that matching unresolved dispatch
+is observed. No reservation or operation is started.
+
+The encrypted SSDB late-witness and native preflight race remain
+separately tested. Live acceptance still requires a verified application
+deployment association, exact current Ship/device authority and a
+separately provisioned owner observing actual closure.
+
 ## Latest: a late signed witness invalidates a stale native write preflight
 
 [Build 6 storage race](../build-log/BUILD-006-SSDB-LATE-WITNESS-RACE.md)

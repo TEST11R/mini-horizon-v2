@@ -755,7 +755,8 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
                 next_attempt: NonZeroU64::new(2).unwrap()
             },
         );
-        let no_witness = plan_scope(&key.tenant, &key.client, epoch, epoch, [queued]).unwrap();
+        let no_witness =
+            plan_scope(&key.tenant, &key.client, epoch, epoch, [queued.clone()]).unwrap();
         assert!(matches!(
             no_witness.rows()[&key].action,
             RecoveryAction::FenceBeforeRequeue { .. }
@@ -774,13 +775,14 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         use mini_horizon_v2::recovery::{CommittedReceipt, EvidenceMismatch, IndependentClosure};
         // The actual Terminal scheduling reply is correct for this dispatch.
         let binding = GrantBinding::from_dispatch(&dispatch).unwrap();
-        let queued = serde_json::to_vec(&GrantReply::Queued(binding)).unwrap();
-        let GrantReply::Queued(queued) = serde_json::from_slice(&queued).unwrap() else {
+        let queued_bytes = serde_json::to_vec(&GrantReply::Queued(binding)).unwrap();
+        let GrantReply::Queued(queued_grant) = serde_json::from_slice(&queued_bytes).unwrap()
+        else {
             panic!("expected the exact scheduling acknowledgement");
         };
-        assert!(queued.matches(&dispatch));
-        assert_eq!(queued.dispatch_digest, exact.dispatch_digest);
-        assert!(!queued.matches(&same_nonce_other_request));
+        assert!(queued_grant.matches(&dispatch));
+        assert_eq!(queued_grant.dispatch_digest, exact.dispatch_digest);
+        assert!(!queued_grant.matches(&same_nonce_other_request));
 
         // Even the receipt of a genuine verified signed device reply is
         // only device evidence. This does not make an SSDB commit or imply
@@ -828,6 +830,50 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             reconcile_dispatch(&exact, epoch, None, Some(&closure)),
             Ok(ReceiptDecision::AwaitCommittedReceipt),
         );
+        use mini_horizon_v2::recovery::{
+            confirm_queued_fence_with_dispatch_witnesses, FenceConfirmationError,
+            QueuedFenceReceipt, QueuedFenceWrite,
+        };
+        let fence = no_witness.guard_queued_fence(epoch, &queued).unwrap();
+        let after_native_write = RecoveredRow {
+            last_attempt: fence.fence(),
+            row_revision: NonZeroU64::new(7).unwrap(),
+            ..queued.clone()
+        };
+        let write = QueuedFenceWrite {
+            proposal: fence,
+            request_id: [92; 16],
+        };
+        let receipt = QueuedFenceReceipt {
+            write: write.clone(),
+            written_revision: after_native_write.row_revision,
+        };
+        let read_id = [93; 16];
+        assert!(confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            epoch,
+            &after_native_write,
+            read_id,
+            [],
+        )
+        .is_ok());
+        let witness = DispatchIdentity {
+            dispatch_digest: claim_digest,
+            ..exact.clone()
+        };
+        assert_eq!(
+            confirm_queued_fence_with_dispatch_witnesses(
+                &write,
+                Some(&receipt),
+                epoch,
+                &after_native_write,
+                read_id,
+                [witness],
+            ),
+            Err(FenceConfirmationError::UnresolvedDispatch),
+        );
+
         let proposed =
             guard_terminal_update(&exact, &current_row, Some(&journal_commit), Some(&closure))
                 .unwrap();
