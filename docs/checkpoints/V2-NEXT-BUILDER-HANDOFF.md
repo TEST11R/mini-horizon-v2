@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: lost provider qualification cannot revive an enabled generation
+
+Temporary unhealthiness can recover within a provider generation while qualification remains valid. Once an enabled generation loses qualification, a later positive observation cannot revive it. A trusted disable and fresh qualified enable advance the generation, so handles from before the loss stay fenced.
+
+srv22075 Rust 1.85.0 `sh ci/check.sh`, locked offline with Git disabled, exited 0: formatting, strict Clippy, 86 tests across 12 suites, and optimized release. The regression covers temporary unhealthy recovery separately from qualification loss. No actual provider process or live qualification was tested. See [the exact build report](../build-log/BUILD-003-PROVIDER-QUALIFICATION-GENERATION-FENCE.md).
+
 ## Latest: provider disable releases only matching tenant reservations
 
 The trusted local runtime can disable the exact current provider generation and release its older native reservations without replacing metadata. A stale disable leaves reservations untouched. With the same provider ID in two authenticated fixture tenants, disabling one leaves the other tenant's running task intact.

@@ -820,6 +820,92 @@ fn disabling_a_provider_releases_only_its_tenants_native_reservations() {
 }
 
 #[test]
+fn lost_provider_qualification_requires_a_new_enabled_generation() {
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, app, _) = setup(&authority);
+    let requirement = &app.requirements[0];
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let enabled = NonZeroU64::new(2).unwrap();
+    let ask = || BindRequest {
+        capability: &requirement.capability,
+        operation: requirement.operations.first().unwrap(),
+    };
+    let old = runtime
+        .client(&app, b"app-one")
+        .unwrap()
+        .bind(ask())
+        .unwrap();
+    // Brief unhealthiness is distinct from loss of qualification.
+    runtime
+        .configure()
+        .1
+        .observe(&tenant, &provider, enabled, false, true)
+        .unwrap();
+    assert!(matches!(
+        runtime.client(&app, b"app-one").unwrap().bind(ask()),
+        Err(BindingError::Denied)
+    ));
+    runtime
+        .configure()
+        .1
+        .observe(&tenant, &provider, enabled, true, true)
+        .unwrap();
+    assert!(
+        runtime
+            .client(&app, b"app-one")
+            .unwrap()
+            .bind(ask())
+            .is_ok()
+    );
+
+    runtime
+        .configure()
+        .1
+        .observe(&tenant, &provider, enabled, true, false)
+        .unwrap();
+    assert_eq!(
+        runtime
+            .configure()
+            .1
+            .observe(&tenant, &provider, enabled, true, true),
+        Err(BindingError::InvalidTransition)
+    );
+    assert!(matches!(
+        runtime.client(&app, b"app-one").unwrap().bind(ask()),
+        Err(BindingError::Denied)
+    ));
+
+    let disabled = runtime
+        .disable_provider(&tenant, &provider, enabled)
+        .unwrap();
+    let (_, bindings) = runtime.configure();
+    bindings
+        .observe(&tenant, &provider, disabled.provider_generation, true, true)
+        .unwrap();
+    let fresh = bindings
+        .transition(
+            &tenant,
+            &provider,
+            disabled.provider_generation,
+            ProviderState::Enabled,
+        )
+        .unwrap();
+    assert!(fresh > enabled);
+    let mut client = runtime.client(&app, b"app-one").unwrap();
+    assert!(matches!(
+        client.submit(
+            old,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 9, right: 24 },
+            Instant::now() + Duration::from_secs(5)
+        ),
+        Err(TaskError::Binding(BindingError::Stale))
+    ));
+    assert!(client.bind(ask()).is_ok());
+}
+
+#[test]
 fn provider_metadata_and_generation_replace_together_only_when_disabled() {
     use mini_horizon_v2::local_runtime::{ProviderReplacement, ProviderReplacementError};
     use mini_horizon_v2::registry::RegistryError;

@@ -217,6 +217,9 @@ impl BindingManager {
         }
     }
 
+    /// A transient health loss can recover in place while qualification
+    /// remains valid. Once an enabled generation loses qualification it
+    /// must be disabled and freshly enabled before serving again.
     pub fn observe(
         &mut self,
         tenant: &TenantId,
@@ -226,6 +229,9 @@ impl BindingManager {
         qualified: bool,
     ) -> Result<(), BindingError> {
         let p = self.get_mut(tenant, provider, expected)?;
+        if p.state == ProviderState::Enabled && !p.qualified && qualified {
+            return Err(BindingError::InvalidTransition);
+        }
         p.healthy = healthy;
         p.qualified = qualified;
         Ok(())
