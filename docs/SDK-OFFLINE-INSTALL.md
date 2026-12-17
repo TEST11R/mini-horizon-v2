@@ -8,6 +8,24 @@ The source SDK contains the Rust library, Cargo manifest, lockfile and toolchain
 
 Run the packer against reviewed source. Submit the exact output to the approved signing process for a detached raw Ed25519 signature. Independently verify the printed SHA-256 against the approved digest before use. This procedure does not establish publisher identity or make a production signing decision.
 
+On Linux with non-executable memfd sealing and procfs, check the signed SDK without staging it:
+
+```sh
+python3 tools/sdk_bundle.py preflight "$BUNDLE" --target source-sdk \
+  --public-key "$SDK_PUBLIC_KEY" --signature "$SIGNATURE" \
+  --version "$VERSION" --sha256 "$SDK_SHA256"
+```
+
+The JSON scope is `verified-v2-source-sdk-only`: the signature matched the
+supplied key on the exact, version-pinned archive. The archive does not attest
+a source revision or publisher identity. Obtain the approved source revision,
+digest and key from an independent custody record. `--target host-service`
+always refuses: there is no supported standalone V2 host service package.
+Neither Terminal's installer nor a provider package or V1 archive substitutes
+for it. Preflight writes no SDK stage, runs no bundled code, and starts no service.
+
+To prepare a new SDK archive and stage it after it has been independently signed:
+
 ```sh
 python3 tools/sdk_bundle.py pack . "$BUNDLE"
 python3 tools/sdk_bundle.py install "$BUNDLE" "$PREFIX" \
