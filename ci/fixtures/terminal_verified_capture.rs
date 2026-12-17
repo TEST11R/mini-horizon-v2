@@ -1028,7 +1028,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             },
             NonZeroUsize::MIN,
         ),
-        NonZeroUsize::MIN,
+        NonZeroUsize::new(2).unwrap(),
     );
     let (catalogue, bindings) = runtime.configure();
     catalogue
@@ -1101,6 +1101,71 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         } else {
             Duration::from_secs(5)
         };
+    if file_identity.is_none() && !output.is_empty() {
+        // This is a second local admission of a verified lab capture, not
+        // another Terminal request or evidence of remote cancellation.
+        let admit = |runtime: &mut LocalRuntime<'_>| {
+            let binding = runtime
+                .client(&manifest, evidence)
+                .unwrap()
+                .bind_resource(
+                    BindRequest {
+                        capability: &capability,
+                        operation: &operation,
+                    },
+                    resource.clone(),
+                )
+                .unwrap();
+            runtime
+                .submit_native_captured_preview(
+                    &manifest,
+                    evidence,
+                    NativeCapturedWindowSubmission {
+                        resource: &resource,
+                        binding,
+                        idempotency: NonZeroU64::new(2).unwrap(),
+                        read,
+                        bytes,
+                        deadline,
+                    },
+                )
+                .unwrap()
+        };
+        let cancelled = admit(&mut runtime);
+        let Start::Started(attempt) = runtime
+            .start_native_for_resource(&manifest, evidence, &resource, &cancelled)
+            .unwrap()
+        else {
+            panic!("the disposable preview must reserve native capacity");
+        };
+        assert_eq!(
+            runtime.native_usage().memory_reserved_bytes,
+            bytes.len() as u64
+        );
+        runtime
+            .client(&manifest, evidence)
+            .unwrap()
+            .cancel_for_resource(&resource, &cancelled)
+            .unwrap();
+        assert_eq!(runtime.native_usage().memory_reserved_bytes, 0);
+        assert_eq!(
+            runtime.finish_native_for_resource(&manifest, evidence, &resource, &attempt),
+            Err(TaskError::StaleAttempt)
+        );
+        let replay = admit(&mut runtime);
+        let mut owner = runtime.client(&manifest, evidence).unwrap();
+        assert_eq!(
+            owner
+                .snapshot_for_resource(&resource, &replay)
+                .unwrap()
+                .state,
+            TaskState::Cancelled
+        );
+        assert!(owner
+            .read_snapshot_output(&resource, &replay)
+            .unwrap()
+            .is_none());
+    }
     let window = NativeCapturedWindowSubmission {
         resource: &resource,
         binding,

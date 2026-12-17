@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed Terminal preview cancellation is fenced in native custody
+
+The pinned Terminal fixture now checks cancellation of one locally admitted verified short preview. The local reservation is released, its old completion is stale, and an identical resubmission still sees Cancelled and no bytes. The already obtained capture is reused inside the fixture; no second request is sent to a Terminal server.
+
+On srv22075, Rust 1.89.0 `sh ci/check-terminal-read-evidence.sh <pinned-terminal-source> --all-modes` ran locked, offline and with Git disabled: 21 source files verified, both default in-memory and connector file-observation modes passed their two selected tests, exit 0. This is not live enrollment, independent remote cancellation, or provider qualification. See [the exact lab report](../build-log/BUILD-008-TERMINAL-SIGNED-PREVIEW-CANCELLATION.md).
+
 ## Latest: release queue-owned bytes on native snapshot cancellation
 
 Cancelling an authorized native snapshot task now drops its queue-owned bytes without losing the retry fence. A private typed fingerprint compares any resubmission: identical input returns the same cancelled task, changed input conflicts, and neither returns bytes. A distinct authorized request can use the freed memory. This does not reclaim bytes already delivered or prove external cancellation.
