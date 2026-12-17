@@ -20,6 +20,7 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_PUBLIC_KEY_BYTES = 16 * 1024
 # Linux UAPI memfd.h; Python releases predating this flag may not export it.
 MFD_NOEXEC_SEAL = 0x0008
+PREFLIGHT_OPENSSL = "/usr/bin/openssl"
 
 
 def require(condition, message):
@@ -123,6 +124,13 @@ def sealed_memory(body):
         yield fd
 
 
+def run_preflight_openssl(arguments, **kwargs):
+    # Use the operator-managed system binary and its default site config;
+    # do not inherit PATH, OPENSSL_CONF/MODULES, or dynamic-loader variables.
+    return subprocess.run([PREFLIGHT_OPENSSL, *arguments], env={"LC_ALL": "C"},
+                          check=True, **kwargs)
+
+
 def verify_readonly_signature(args, payload):
     require(sys.platform.startswith("linux") and hasattr(os, "memfd_create")
             and Path("/proc/self/fd").is_dir(),
@@ -133,14 +141,15 @@ def verify_readonly_signature(args, payload):
         signature = source.read(65)
     require(0 < len(pem) <= MAX_PUBLIC_KEY_BYTES, "invalid public key size")
     require(len(signature) == 64, "expected raw Ed25519 signature")
-    der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pem,
-                         check=True, stdout=subprocess.PIPE).stdout
+    der = run_preflight_openssl(["pkey", "-pubin", "-outform", "DER"], input=pem,
+                                stdout=subprocess.PIPE).stdout
     verify_ed25519_der(der)
     with sealed_memory(der) as key, sealed_memory(payload) as snapshot, sealed_memory(signature) as sig:
-        subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
-                        "-keyform", "DER", "-inkey", f"/proc/self/fd/{key}",
-                        "-in", f"/proc/self/fd/{snapshot}", "-sigfile", f"/proc/self/fd/{sig}"],
-                       pass_fds=(key, snapshot, sig), check=True, stdout=subprocess.DEVNULL)
+        run_preflight_openssl(["pkeyutl", "-verify", "-rawin", "-pubin",
+                               "-keyform", "DER", "-inkey", f"/proc/self/fd/{key}",
+                               "-in", f"/proc/self/fd/{snapshot}", "-sigfile", f"/proc/self/fd/{sig}"],
+                              pass_fds=(key, snapshot, sig), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL)
 
 
 def verify_bundle(args, *, readonly=False):

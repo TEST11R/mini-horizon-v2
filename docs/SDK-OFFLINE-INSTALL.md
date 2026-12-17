@@ -23,6 +23,10 @@ digest and key from an independent custody record. `--target host-service`
 always refuses: there is no supported standalone V2 host service package.
 Neither Terminal's installer nor a provider package or V1 archive substitutes
 for it. Preflight writes no SDK stage, runs no bundled code, and starts no service.
+Read-only preflight requires the trusted system OpenSSL 3 at
+`/usr/bin/openssl`. It uses the system OpenSSL configuration, not inherited
+PATH, crypto provider or loader settings, and refuses if that fixed verifier
+is unavailable or fails. This prerequisite does not change install or verify.
 
 To prepare a new SDK archive and stage it after it has been independently signed:
 

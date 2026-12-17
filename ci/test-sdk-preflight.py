@@ -2,11 +2,13 @@
 """No signing or stage. Check the standalone SDK/host classification boundary."""
 
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -76,6 +78,32 @@ class PreflightTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             with MODULE["sealed_memory"](b""):
                 self.fail("empty verification data accepted")
+
+    def test_source_preflight_does_not_select_a_path_verifier(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            substitute = root / "openssl"
+            substitute.write_text("#!/bin/sh\nprintf '%s\\n' fake-verifier >&2\nexit 0\n")
+            substitute.chmod(0o700)
+            bundle = root / "source"
+            body = encode(sdk())
+            bundle.write_bytes(body)
+            public = root / "invalid-public"
+            public.write_bytes(b"not a public key")
+            signature = root / "invalid-signature"
+            signature.write_bytes(bytes(64))
+            run = subprocess.run(
+                [sys.executable, "-I", "-S", str(TOOL), "preflight", str(bundle),
+                 "--target", "source-sdk", "--public-key", str(public),
+                 "--signature", str(signature), "--sha256", hashlib.sha256(body).hexdigest(),
+                 "--version", "0.1.0"],
+                capture_output=True, text=True, check=False,
+                env={**os.environ, "PATH": scratch},
+            )
+            self.assertEqual(run.returncode, 1)
+            self.assertEqual(run.stdout, "")
+            self.assertIn("/usr/bin/openssl", run.stderr)
+            self.assertNotIn("fake-verifier", run.stderr)
 
     def test_source_preflight_never_accepts_without_readable_pinned_input(self):
         run = subprocess.run(
