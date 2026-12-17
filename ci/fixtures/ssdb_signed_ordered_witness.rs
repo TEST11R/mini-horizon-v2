@@ -611,8 +611,9 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     // operation below is an execution or an independent closure result.
     use v2_recovery::{
         FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite, RecoveredRow, RecoveryAction,
-        RecoveryError, WitnessReadUnavailable, confirm_queued_fence_with_dispatch_witnesses,
-        plan_scope, plan_scope_with_dispatch_witnesses,
+        RecoveryError, WitnessFenceGuardError, WitnessReadUnavailable,
+        confirm_queued_fence_with_dispatch_witnesses, plan_scope,
+        plan_scope_with_dispatch_witnesses,
     };
     let queued_key = b"fixture-v2-queued-task";
     let queued_task = TaskKey {
@@ -819,6 +820,25 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     let after_late_witness = read_queued();
     assert_eq!(after_late_witness.row_revision, id(write_generation));
     assert_eq!(after_late_witness.last_attempt, id(3));
+    // A planner with only the current queue row must not offer another
+    // native CAS once the separately scoped signed witness is observed.
+    let before_new_write = plan_scope(
+        &queued_task.tenant,
+        &queued_task.client,
+        TARGET.epoch,
+        TARGET.epoch,
+        [after_late_witness.clone()],
+    )
+    .unwrap();
+    assert_eq!(
+        before_new_write.guard_queued_fence_with_dispatch_witnesses(
+            TARGET.epoch,
+            &after_late_witness,
+            Ok([late_witness.clone()]),
+        ),
+        Err(WitnessFenceGuardError::UnresolvedDispatch),
+    );
+    assert_eq!(read_queued(), after_late_witness);
     assert_eq!(
         confirm_queued_fence_with_dispatch_witnesses(
             &write,
@@ -1040,6 +1060,14 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         _ => panic!("expected a revoked scoped witness read"),
     };
     let fresh = read_queued();
+    assert_eq!(
+        before_new_write.guard_queued_fence_with_dispatch_witnesses(
+            TARGET.epoch,
+            &fresh,
+            unavailable.clone(),
+        ),
+        Err(WitnessFenceGuardError::DispatchWitnessUnavailable),
+    );
     assert_eq!(
         confirm_queued_fence_with_dispatch_witnesses(
             &write,

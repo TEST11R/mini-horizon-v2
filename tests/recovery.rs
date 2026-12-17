@@ -600,6 +600,66 @@ fn malformed_foreign_or_oversized_unresolved_dispatch_evidence_refuses_the_plan(
 }
 
 #[test]
+fn fresh_witness_is_checked_before_proposing_a_queued_fence() {
+    use mini_horizon_v2::recovery::{
+        DispatchIdentity, QueuedFenceError, WitnessFenceGuardError, WitnessReadUnavailable,
+        plan_scope_with_dispatch_witnesses,
+    };
+    let row = sample(70, RecordedState::Queued);
+    let epoch = n(3);
+    let ready = plan_scope_with_dispatch_witnesses(
+        &row.key.tenant,
+        &row.key.client,
+        epoch,
+        epoch,
+        [row.clone()],
+        Ok([]),
+    )
+    .unwrap();
+    let fresh = DispatchIdentity {
+        scope: row.key.clone(),
+        attempt: row.last_attempt,
+        dispatch_digest: [7; 32],
+    };
+    assert_eq!(
+        ready.guard_queued_fence_with_dispatch_witnesses(epoch, &row, Ok([fresh.clone()])),
+        Err(WitnessFenceGuardError::UnresolvedDispatch)
+    );
+    assert_eq!(
+        ready.guard_queued_fence_with_dispatch_witnesses(
+            epoch,
+            &row,
+            Err::<[DispatchIdentity; 0], _>(WitnessReadUnavailable)
+        ),
+        Err(WitnessFenceGuardError::DispatchWitnessUnavailable)
+    );
+    let mut wrong = fresh.clone();
+    wrong.scope.tenant = TenantId::new("tenant.b").unwrap();
+    assert_eq!(
+        ready.guard_queued_fence_with_dispatch_witnesses(epoch, &row, Ok([wrong])),
+        Err(WitnessFenceGuardError::InvalidDispatchWitness)
+    );
+    let changed = RecoveredRow {
+        row_revision: n(9),
+        ..row.clone()
+    };
+    assert_eq!(
+        ready.guard_queued_fence_with_dispatch_witnesses(epoch, &changed, Ok([])),
+        Err(WitnessFenceGuardError::Fence(QueuedFenceError::RowChanged))
+    );
+    let unrelated = DispatchIdentity {
+        scope: sample(72, RecordedState::Queued).key,
+        ..fresh
+    };
+    assert_eq!(
+        ready.guard_queued_fence_with_dispatch_witnesses(epoch, &row, Ok([unrelated])),
+        ready
+            .guard_queued_fence(epoch, &row)
+            .map_err(WitnessFenceGuardError::Fence)
+    );
+}
+
+#[test]
 fn late_unresolved_dispatch_denies_confirmation_despite_a_committed_fence() {
     use mini_horizon_v2::recovery::{
         DispatchIdentity, FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite,

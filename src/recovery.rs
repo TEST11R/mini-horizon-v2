@@ -109,6 +109,42 @@ impl RecoveryPlan {
             next_attempt,
         })
     }
+
+    /// Check a fresh authenticated witness view before proposing the queued
+    /// CAS. A late witness or unavailable read leaves the queued row alone.
+    /// This does not replace the native atomic compare or post-write checks.
+    pub fn guard_queued_fence_with_dispatch_witnesses(
+        &self,
+        current_epoch: NonZeroU64,
+        current: &RecoveredRow,
+        unresolved: Result<impl IntoIterator<Item = DispatchIdentity>, WitnessReadUnavailable>,
+    ) -> Result<QueuedFence, WitnessFenceGuardError> {
+        let proposal = self
+            .guard_queued_fence(current_epoch, current)
+            .map_err(WitnessFenceGuardError::Fence)?;
+        let key = &proposal.key;
+        let witnessed =
+            unresolved_dispatch_tasks(&key.tenant, &key.client, unresolved).map_err(|error| {
+                match error {
+                    RecoveryError::DispatchWitnessUnavailable => {
+                        WitnessFenceGuardError::DispatchWitnessUnavailable
+                    }
+                    _ => WitnessFenceGuardError::InvalidDispatchWitness,
+                }
+            })?;
+        if witnessed.contains(key) {
+            return Err(WitnessFenceGuardError::UnresolvedDispatch);
+        }
+        Ok(proposal)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WitnessFenceGuardError {
+    Fence(QueuedFenceError),
+    DispatchWitnessUnavailable,
+    InvalidDispatchWitness,
+    UnresolvedDispatch,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

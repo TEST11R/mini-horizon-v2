@@ -5,6 +5,15 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: check dispatch evidence before proposing a recovery fence
+
+A witness-aware caller can now refresh independently authenticated dispatch evidence before proposing a queued recovery fence. A matching unresolved dispatch, unreadable evidence, or invalid scope prevents the proposal. Existing native compare and separate post-write observation remain mandatory; no proposal authorizes retry or dispatch.
+
+- srv22075: Rust 1.85.0 `sh ci/check.sh`, locked/offline and Git disabled, exited 0: formatting, strict Clippy, 77 tests in 12 suites, and optimized release. The new exact regression is `fresh_witness_is_checked_before_proposing_a_queued_fence`.
+- Disposable file-only SSDB: Rust 1.89.0 `sh ci/check-ssdb-ordered-local.sh <pinned-ssdb-source>` exited 0 with 190 verified pinned files and three selected passing cases. A real scoped signed late witness blocked the proposal with the row unchanged; reader revocation returned explicit unavailable. The earlier post-fence and audit cases still passed. No live socket service, provider process, or Terminal production access was tested.
+
+See [the exact build report](../build-log/BUILD-006-WITNESS-BEFORE-QUEUED-FENCE.md).
+
 ## Latest: Terminal can distinguish a signed empty preview from expiry
 
 The pinned Terminal read fixture distinguishes a queued result from a successful signed zero-byte preview. After the preview's delivery deadline, the task is still complete at the same event revision with no new events, but the read returns `TaskError::Deadline`. The test does not submit another operation; the event cursor is not a freshness check.
