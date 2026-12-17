@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: release queue-owned bytes on native snapshot cancellation
+
+Cancelling an authorized native snapshot task now drops its queue-owned bytes without losing the retry fence. A private typed fingerprint compares any resubmission: identical input returns the same cancelled task, changed input conflicts, and neither returns bytes. A distinct authorized request can use the freed memory. This does not reclaim bytes already delivered or prove external cancellation.
+
+On srv22075, Rust 1.85.0 `sh ci/check.sh` exited 0 with locked offline dependencies and Git disabled: formatting, strict Clippy, 78 tests across 12 suites, and optimized release. The extended bounded-byte result test independently exercises the byte limit with a spare task record. See [the exact build report](../build-log/BUILD-004-CANCELLED-SNAPSHOT-CUSTODY.md).
+
 ## Latest: inspect application deployment and compatibility with one proof
 
 `LocalRuntime::inspect_client_deployment` returns the authenticated app's exact catalogue registration and compatibility plan under one proof, without establishing an operation-granted client session. The plan does not assert readiness or authorize access. Other apps cannot inspect that deployment using their own proof.

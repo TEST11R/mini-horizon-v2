@@ -1325,7 +1325,7 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
             },
             NonZeroUsize::MIN,
         ),
-        NonZeroUsize::new(9).unwrap(),
+        NonZeroUsize::new(10).unwrap(),
     );
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let provider = ProviderId::new("arcum.host.native").unwrap();
@@ -2039,4 +2039,55 @@ fn bounded_native_byte_result_requires_exact_fresh_resource_authority() {
         TaskState::Completed
     );
     assert_eq!(app.read_snapshot_result(&exact, &pending), Ok(None));
+
+    // Cancellation releases the queued byte budget, but keeps the exact
+    // idempotency tombstone and never makes the old payload retrievable.
+    let fresh_id = NonZeroU64::new(3).unwrap();
+    assert!(matches!(
+        admit_other(&mut runtime, fresh_id, deadline),
+        Err(TaskError::Full)
+    ));
+    let mut app = runtime.client(&two, b"app-two").unwrap();
+    app.cancel_for_resource(&exact, &pending).unwrap();
+    assert_eq!(app.read_snapshot_result(&exact, &pending), Ok(None));
+    let replay = admit_other(&mut runtime, next_id, deadline).unwrap();
+    let mut app = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        app.snapshot_for_resource(&exact, &replay).unwrap().state,
+        TaskState::Cancelled
+    );
+    let changed = [8u8; 1024];
+    let approved = app
+        .bind_resource(
+            BindRequest {
+                capability: &capability,
+                operation: &operation,
+            },
+            exact.clone(),
+        )
+        .unwrap();
+    assert!(matches!(
+        runtime.submit_native_snapshot(
+            &two,
+            b"app-two",
+            NativeSnapshotSubmission {
+                resource: &exact,
+                binding: approved,
+                idempotency: next_id,
+                read: SnapshotRead {
+                    offset: 0,
+                    length: NonZeroUsize::new(changed.len()).unwrap(),
+                },
+                snapshot: &changed,
+                deadline,
+            },
+        ),
+        Err(TaskError::Conflict)
+    ));
+    let fresh = admit_other(&mut runtime, fresh_id, deadline).unwrap();
+    let mut app = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        app.snapshot_for_resource(&exact, &fresh).unwrap().state,
+        TaskState::Queued
+    );
 }

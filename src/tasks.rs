@@ -176,6 +176,15 @@ pub(crate) struct CapturedWindow<'a> {
 }
 
 #[derive(Eq, PartialEq)]
+struct SnapshotIdentity {
+    read: SnapshotRead,
+    mode: SnapshotReadMode,
+    end_of_snapshot: bool,
+    length: usize,
+    digest: [u8; 32],
+}
+
+#[derive(Eq, PartialEq)]
 enum TaskWork<Bytes> {
     Add(CheckedAdd),
     // Retired or expired work can keep its task record without its bytes.
@@ -214,6 +223,26 @@ impl<Bytes: AsRef<[u8]>> TaskWork<Bytes> {
         }
     }
 
+    fn snapshot_identity(&self) -> Option<SnapshotIdentity> {
+        let Self::Snapshot {
+            read,
+            mode,
+            end_of_snapshot,
+            bytes,
+        } = self
+        else {
+            return None;
+        };
+        let bytes = bytes.as_ref();
+        Some(SnapshotIdentity {
+            read: *read,
+            mode: *mode,
+            end_of_snapshot: *end_of_snapshot,
+            length: bytes.len(),
+            digest: Sha256::digest(bytes).into(),
+        })
+    }
+
     fn resources(&self) -> ResourceRequest {
         ResourceRequest {
             cpu: NonZeroUsize::MIN,
@@ -250,6 +279,8 @@ struct Task {
     state: TaskState,
     result: Option<u64>,
     snapshot_digest: Option<[u8; 32]>,
+    // Private retry fingerprint only; no cancelled bytes or result receipt.
+    cancelled_snapshot: Option<SnapshotIdentity>,
     events: Vec<TaskEvent>,
     reservation: Option<Reservation>,
 }
@@ -269,6 +300,10 @@ impl Task {
     }
 
     fn finish(&mut self, state: TaskState, result: Option<u64>) {
+        if state == TaskState::Cancelled {
+            self.cancelled_snapshot = self.input.snapshot_identity();
+            self.discard_snapshot();
+        }
         self.state = state;
         self.result = result;
         self.snapshot_digest = None;
@@ -476,7 +511,14 @@ impl NativeQueue {
             if !retained(old.deadline, Instant::now()) {
                 return Err(TaskError::Deadline);
             }
-            if old.input.borrowed() != input || old.binding.scope() != scope {
+            if old.binding.scope() != scope {
+                return Err(TaskError::Conflict);
+            }
+            let same_input = match &old.cancelled_snapshot {
+                Some(cancelled) => input.snapshot_identity().as_ref() == Some(cancelled),
+                None => old.input.borrowed() == input,
+            };
+            if !same_input {
                 return Err(TaskError::Conflict);
             }
             return Ok(Ticket {
@@ -547,6 +589,7 @@ impl NativeQueue {
                 state: TaskState::Queued,
                 result: None,
                 snapshot_digest: None,
+                cancelled_snapshot: None,
                 events: vec![TaskEvent::Queued],
                 reservation: None,
             },
@@ -613,10 +656,13 @@ impl NativeQueue {
             bytes,
         } = &task.input
         else {
-            if matches!(task.input, TaskWork::DiscardedSnapshot)
-                && !retained(task.deadline, Instant::now())
-            {
-                return Err(TaskError::Deadline);
+            if matches!(task.input, TaskWork::DiscardedSnapshot) {
+                if !retained(task.deadline, Instant::now()) {
+                    return Err(TaskError::Deadline);
+                }
+                if task.cancelled_snapshot.is_some() {
+                    return Ok(None);
+                }
             }
             return Err(TaskError::Unsupported);
         };
