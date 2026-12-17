@@ -1,0 +1,7 @@
+# Cold recovery of signed, inactive release artifacts
+
+The pair verifier can recover both inactive products from independently verified custody copies into a fresh prefix. It verifies both temporary stages before publishing them together. A failed verification does not leave a partially published pair; existing output is refused.
+
+The Linux lab build used Rust 1.89, locked and offline, to build all six actual Terminal 4.2.3 executables from review source `85d96e635decade3b9c0ac6ca8586c062a8f455f` with the verified SDK overlay, plus the canonical SSDB CLI at `8cf908cdb58191fc8eaae2d98c18da84b4f1ba90`. These were debug product binaries signed with a lab-only key. After original source artifacts and the disposable signer were removed, the custody copies recovered and the two stages reopened under independent verification keys. Terminal manifest SHA-256: `439e0d9c56e01c22a80c92835bcd5affc432cc91c72e59c01e6a49d167261d81`. SDK bundle SHA-256: `dd2ae9fd427c7f8cdabf09ae19448d7afca07fcca4923b1a89704789ee8572d4`. The recovered SDK built in Rust 1.85 locked/offline release mode. A copy missing SSDB was rejected even after SDK staging; nothing was published.
+
+The integrated synthetic regression passed six existing mismatch cases and four new failed-recovery cases. These custody copies were in the isolated lab, not proven independently off-host. No service started and no SSDB data, installed authority, or live deployment was restored.

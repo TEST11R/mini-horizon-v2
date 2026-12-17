@@ -39,3 +39,24 @@ Success emits one JSON inventory record. It does not attest binary provenance, c
 
 - `sh ci/check-sdk-install.sh` uses disposable signing keys and compiles the installed library. An optional pinned Terminal source path adds both signed-read modes and a final installed-tree verification.
 - `sh ci/check-offline-pair.sh "$TERMINAL_SOURCE/installers"` stages synthetic Terminal bytes and a real SDK under disposable keys. It checks mismatches without executing any staged binary.
+
+## Rehearse recovery of the release artifacts
+
+In an isolated recovery workspace, copy in the SDK bundle and detached signature and
+the whole signed Terminal bundle from backup custody. Supply the verification
+keys, expected versions, revisions and digests from a separate trusted record.
+Neither original installation is needed. Use the same verification command
+above, but replace **both** prefix flags with `--restore-prefix "$FRESH_PREFIX"`.
+The destination's existing parent must be a trusted real directory with no
+unrelated writers. Keep the artifact input directories separate from the
+destination. Both stages are verified and published together under
+`$FRESH_PREFIX/v2` and `$FRESH_PREFIX/terminal`; a refusal never replaces an
+existing prefix. After an uncertain publication, verify the two existing stages
+before trying again.
+
+The JSON scope is `cold-recovery-of-inactive-artifacts-only`. This proves that the
+provided copies can recreate the two inactive artifacts without the original
+installation or signing keys. It does not prove that the copies were stored
+off-host, that the products can reconnect, or that SSDB data or authority can
+be recovered. It does not start services, restore data, authorize cutover, or
+change SSDB's generation check. Qualify those separately in the isolated pilot.

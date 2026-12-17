@@ -4,17 +4,18 @@ set -eu
 umask 077
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 installer=$(CDPATH= cd -- "$1" && pwd -P)
+verifier_revision=${2:-a7563bd182940c294979f164f079b25e31c9add6}
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 cd "$lab"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir verifier
-python3 -I -S - "$root/tools/verify_offline_pair.py" "$installer" <<'PY'
+python3 -I -S - "$root/tools/verify_offline_pair.py" "$installer" "$verifier_revision" <<'PY'
 from pathlib import Path
 import runpy
 import sys
 module = runpy.run_path(sys.argv[1])
-for name, digest in module["INSTALLER"].items():
+for name, digest in module["INSTALLER_PINS"][sys.argv[3]].items():
     body = module["checked"](Path(sys.argv[2]) / name, digest, 262144)
     (Path("verifier") / name).write_bytes(body)
 PY
@@ -38,12 +39,18 @@ python3 "$installer/bundle.py" pack inputs bundle terminal.key --version 0.0.1 -
 python3 "$installer/bundle.py" stage bundle stage terminal.pub --expect-version 0.0.1 \
     --expect-source-revision "$revision"
 manifest=$(sha256sum bundle/manifest.json | cut -d' ' -f1)
-pair() {
+check() {
+    key=$1 revision_arg=$2 manifest_arg=$3
+    shift 3
     python3 "$root/tools/verify_offline_pair.py" --installers "$installer" \
-        --sdk-bundle sdk.bundle --sdk-signature sdk.sig --sdk-prefix v2 --sdk-public-key sdk.pub \
+        --terminal-verifier-revision "$verifier_revision" \
+        --sdk-bundle sdk.bundle --sdk-signature sdk.sig --sdk-public-key sdk.pub \
         --sdk-version "$version" --sdk-sha256 "$digest" --terminal-bundle bundle \
-        --terminal-prefix stage --terminal-public-key "$1" --terminal-version 0.0.1 \
-        --terminal-revision "$2" --terminal-manifest-sha256 "$3"
+        --terminal-public-key "$key" --terminal-version 0.0.1 \
+        --terminal-revision "$revision_arg" --terminal-manifest-sha256 "$manifest_arg" "$@"
+}
+pair() {
+    check "$@" --sdk-prefix v2 --terminal-prefix stage
 }
 deny() {
     if pair "$@" > report 2> error; then exit 1; fi
@@ -64,3 +71,49 @@ pair terminal.pub "$revision" "$manifest"
 printf 'changed' >> stage/bin/arcum-connector
 deny terminal.pub "$revision" "$manifest"
 echo "Synthetic offline pair verified and six mismatches rejected"
+
+# Reconstruct from custody copies alone, without either original stage or any private key.
+mkdir custody recovery
+cp -R sdk.bundle sdk.sig bundle custody/
+rm -r v2 stage bundle
+rm sdk.bundle sdk.sig sdk.key terminal.key
+restore() {
+    python3 "$root/tools/verify_offline_pair.py" --installers "$installer" \
+        --terminal-verifier-revision "$verifier_revision" \
+        --sdk-bundle custody/sdk.bundle --sdk-signature custody/sdk.sig --sdk-public-key sdk.pub \
+        --sdk-version "$version" --sdk-sha256 "$digest" --terminal-bundle custody/bundle \
+        --terminal-public-key "$1" --terminal-version 0.0.1 \
+        --terminal-revision "$revision" --terminal-manifest-sha256 "$manifest" \
+        --restore-prefix "$2"
+}
+refuse_restore() {
+    if restore "$@" > refused 2> error; then exit 1; fi
+    test ! -s refused
+    test -z "$(find recovery -name '.arcum-recovery-*' -print)"
+}
+refuse_restore sdk.pub recovery/wrong-key
+test ! -e recovery/wrong-key
+mv custody/bundle/arcum-admin custody/arcum-admin
+refuse_restore terminal.pub recovery/missing-member
+test ! -e recovery/missing-member
+mv custody/arcum-admin custody/bundle/arcum-admin
+mkdir recovery/existing
+printf '%s\n' preserve > recovery/existing/sentinel
+refuse_restore terminal.pub recovery/existing
+test "$(cat recovery/existing/sentinel)" = preserve
+ln -s existing recovery/linked
+refuse_restore terminal.pub recovery/linked
+test -L recovery/linked
+restore terminal.pub recovery/recovered > receipt.json
+python3 - <<'PY_TEST'
+import json
+with open("receipt.json") as file:
+    receipt = json.load(file)
+assert receipt["scope"] == "cold-recovery-of-inactive-artifacts-only"
+assert receipt["services_started"] is False
+assert receipt["data_restored"] is False
+PY_TEST
+test -f recovery/recovered/v2/sdk/src/lib.rs
+test -x recovery/recovered/terminal/bin/arcum-operations
+test -z "$(find recovery/recovered/terminal/data -mindepth 1 -print)"
+echo "Both inactive stages recovered from custody copies; four failed attempts left no partial stages"
