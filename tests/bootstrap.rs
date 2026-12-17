@@ -562,6 +562,60 @@ fn planning_is_deterministic_but_never_claims_readiness() {
 }
 
 #[test]
+fn app_deployment_plans_only_with_its_tenants_provider_candidates() {
+    let (local, manifest) = fixture();
+    let foreign = TestVerifier(VerifiedApp {
+        tenant: TenantId::new("tenant.two").unwrap(),
+        ..local.0.clone()
+    });
+    let mut catalogue = Catalogues::default();
+    let required = &manifest.requirements[0];
+    install(&mut catalogue, &local.0.tenant, required);
+    install(&mut catalogue, &foreign.0.tenant, required);
+    catalogue
+        .register_provider(
+            &foreign.0.tenant,
+            ProviderDescriptor {
+                id: ProviderId::new("sample.updated").unwrap(),
+                implementation_version: Version {
+                    minor: 3,
+                    ..version()
+                },
+                capability: required.capability.clone(),
+                supports: required.versions,
+            },
+        )
+        .unwrap();
+    let mut apps = ApplicationClients::default();
+    apps.enroll(&mut catalogue, Some(&local), b"fixture", manifest.clone())
+        .unwrap();
+    apps.enroll(&mut catalogue, Some(&foreign), b"fixture", manifest.clone())
+        .unwrap();
+    let local_view = apps
+        .deployment(&catalogue, Some(&local), b"fixture", &manifest)
+        .unwrap();
+    let foreign_view = apps
+        .deployment(&catalogue, Some(&foreign), b"fixture", &manifest)
+        .unwrap();
+    assert_eq!(local_view.registration.identity, local.0);
+    assert_eq!(foreign_view.registration.identity, foreign.0);
+    assert_eq!(local_view.plan.state, PlanState::NeedsBindings);
+    assert_eq!(foreign_view.plan.state, PlanState::NeedsBindings);
+    assert!(matches!(
+        local_view.plan.selections.get(&required.capability),
+        Some(Selection::Candidate { provider, .. }) if provider.as_str() == "sample.a"
+    ));
+    assert!(matches!(
+        foreign_view.plan.selections.get(&required.capability),
+        Some(Selection::Candidate { provider, .. }) if provider.as_str() == "sample.updated"
+    ));
+    assert_eq!(
+        apps.deployment(&catalogue, Some(&foreign), b"wrong-proof", &manifest),
+        Err(BootstrapError::Denied)
+    );
+}
+
+#[test]
 fn missing_optional_capability_reports_degradation_without_a_ready_binding() {
     let (v, mut manifest) = fixture();
     manifest

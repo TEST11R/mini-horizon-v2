@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: incompatible tenant scope cannot change app provider plans
+
+The same app manifest registered in two independently verified fixture tenants resolves against each tenant's own compatible providers. A newer provider in the second tenant is not chosen by the first tenant. Both plans still need a separate binding, and an invalid proof does not reveal the plan.
+
+On srv22075, Rust 1.85.0 `sh ci/check.sh` passed with locked offline dependencies and Git disabled: formatting, strict Clippy, 83 tests across 12 suites, and optimized release. This is a catalogue integration regression, not production auth or remote capacity. See the [exact build report](../build-log/BUILD-002-TENANT-SCOPED-PROVIDER-PLAN.md).
+
 ## Latest: provider discovery has a scoped index
 
 Compatible provider discovery now looks up only the requested tenant and capability rather than walking unrelated registry records. Provider identity stays unique per tenant. A rejected duplicate or incompatible registration makes no index entry; ordering of accepted candidates is unchanged. Discovery still grants no access.
