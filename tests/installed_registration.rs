@@ -574,3 +574,92 @@ fn native_candidate_and_local_identity_are_not_installed_authority() {
     ));
     assert_eq!(installed_runtime.native_usage().active_reservations, 0);
 }
+
+#[test]
+fn installed_epoch_advance_during_resource_grant_denies_bind_and_native_admission() {
+    use mini_horizon_v2::{bindings::ResourceScope, contracts::AppResourceId};
+
+    struct Grants<'a> {
+        authority: &'a Authority,
+        advance: Cell<bool>,
+    }
+    impl OperationAuthority for Grants<'_> {
+        fn grant_revision(&self, _: &Scope) -> Result<NonZeroU64, BindingError> {
+            panic!("an exact resource must not fall back to an app-wide grant")
+        }
+
+        fn resource_grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            assert!(scope.resource.is_some());
+            if self.advance.replace(false) {
+                let mut current = self.authority.current.borrow_mut();
+                current.as_mut().unwrap().deployment_revision = NonZeroU64::new(8).unwrap();
+            }
+            // The operation grant itself is still unchanged.
+            Ok(NonZeroU64::MIN)
+        }
+    }
+
+    for advance_in_bind in [true, false] {
+        let (authority, manifest, installed) = fixture();
+        let grants = Grants {
+            authority: &authority,
+            advance: Cell::new(false),
+        };
+        let tenant = &installed.identity.tenant;
+        let requirement = &manifest.requirements[0];
+        let operation = requirement.operations.first().unwrap();
+        let resource = ResourceScope {
+            id: AppResourceId::new("lab.pinned-resource").unwrap(),
+            generation: NonZeroU64::MIN,
+        };
+        let mut runtime =
+            LocalRuntime::new(&authority, &grants, NonZeroUsize::MIN, NonZeroUsize::MIN);
+        configure_native(&mut runtime, &manifest, tenant);
+        runtime
+            .configure()
+            .1
+            .require_resource(tenant, &requirement.capability, operation)
+            .unwrap();
+        runtime
+            .attach_installed_client(EVIDENCE, manifest.clone(), &installed)
+            .unwrap();
+        let before = runtime.native_usage();
+        let mut client = runtime
+            .client_for_pinned_deployment(&manifest, EVIDENCE, &installed)
+            .unwrap();
+        let bind = BindRequest {
+            capability: &requirement.capability,
+            operation,
+        };
+        grants.advance.set(advance_in_bind);
+        if advance_in_bind {
+            assert!(
+                matches!(
+                    client.bind_resource(bind, resource),
+                    Err(BindingError::Client(BootstrapError::Denied))
+                ),
+                "installed deployment changed within the resource grant callback"
+            );
+        } else {
+            let held = client.bind_resource(bind, resource.clone()).unwrap();
+            grants.advance.set(true);
+            assert!(
+                matches!(
+                    client.submit_for_resource(
+                        &resource,
+                        held,
+                        NonZeroU64::MIN,
+                        CheckedAdd { left: 1, right: 2 },
+                        Instant::now() + Duration::from_secs(5)
+                    ),
+                    Err(TaskError::Binding(BindingError::Client(
+                        BootstrapError::Denied
+                    )))
+                ),
+                "stale installed deployment must not queue work"
+            );
+        }
+        assert!(!grants.advance.get(), "the grant callback must have run");
+        assert_eq!(runtime.native_usage(), before);
+    }
+}

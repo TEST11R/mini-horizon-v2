@@ -457,8 +457,8 @@ impl BindingManager {
             .map(|(descriptor, generation)| (descriptor.id.clone(), generation))
             .ok_or(BindingError::Denied)?;
         let scope = Scope {
-            tenant: actor.tenant,
-            client: actor.client,
+            tenant: actor.tenant.clone(),
+            client: actor.client.clone(),
             capability: request.capability.clone(),
             provider,
             contract: *contract,
@@ -470,6 +470,10 @@ impl BindingManager {
         // An explicit policy denial for this exact eligible provider never
         // causes an unrequested fallback to another implementation.
         let grant_revision = scoped_grant(authority, &scope)?;
+        // A slow or separate grant store cannot validate an earlier installed
+        // app record on behalf of the install authority.
+        apps.recheck_installed(catalogues, app.verifier, &actor, app.manifest)
+            .map_err(BindingError::Client)?;
         Ok(Binding {
             scope,
             grant_revision,
@@ -519,7 +523,9 @@ impl BindingManager {
         let actor = apps
             .current_app(catalogues, app.verifier, app.evidence, app.manifest)
             .map_err(BindingError::Client)?;
-        self.revalidate_for_actor(catalogues, &actor, app.manifest, binding, authority)
+        self.revalidate_for_actor(catalogues, &actor, app.manifest, binding, authority)?;
+        apps.recheck_installed(catalogues, app.verifier, &actor, app.manifest)
+            .map_err(BindingError::Client)
     }
 
     fn revalidate_for_actor(
@@ -603,6 +609,10 @@ impl BindingManager {
             if !report.missing_required.remove(&item) && !report.missing_optional.remove(&item) {
                 return Err(BindingError::Denied);
             }
+        }
+        if !bindings.is_empty() {
+            apps.recheck_installed(catalogues, app.verifier, &actor, app.manifest)
+                .map_err(BindingError::Client)?;
         }
         Ok(report)
     }

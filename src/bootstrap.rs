@@ -459,15 +459,31 @@ impl ApplicationClients {
             return Err(BootstrapError::Denied);
         }
 
-        if self.installed.contains(&key) {
+        self.recheck_installed(catalogues, verifier, &app, manifest)?;
+        Ok(app)
+    }
+
+    /// Confirm an already authenticated app after a separate authority read.
+    /// This does not reuse the caller's proof or qualify atomic Auth/SSDB admission.
+    pub(crate) fn recheck_installed(
+        &self,
+        catalogues: &Catalogues,
+        verifier: Option<&dyn AppVerifier>,
+        app: &VerifiedApp,
+        manifest: &Manifest,
+    ) -> Result<(), BootstrapError> {
+        if self
+            .installed
+            .contains(&(app.tenant.clone(), app.client.clone()))
+        {
             let trusted = verifier
                 .ok_or(BootstrapError::AuthorityUnavailable)?
-                .installed_registration(&app, manifest)?;
+                .installed_registration(app, manifest)?;
             if trusted != Self::registration_verified(catalogues, app.clone(), manifest)? {
                 return Err(BootstrapError::Denied);
             }
         }
-        Ok(app)
+        Ok(())
     }
 
     /// Read only the authenticated caller's exact current registration.
