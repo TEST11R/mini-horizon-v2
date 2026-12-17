@@ -8,7 +8,7 @@ use crate::bindings::{
 };
 use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, ClientState, Manifest, Plan, PlanState,
-    RegistrationView,
+    RegistrationView, RetirementReceipt,
 };
 use crate::contracts::{CapabilityId, OperationId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
@@ -223,17 +223,32 @@ impl<'trust> LocalRuntime<'trust> {
         evidence: &[u8],
         expected_revision: NonZeroU64,
     ) -> Result<ClientTransition, BootstrapError> {
-        let (app, revision) = self.clients.retire_scoped(
+        self.retire_client_with_receipt(manifest, evidence, expected_revision)
+            .map(|(_, transition)| transition)
+    }
+
+    /// Return the fenced deployment's historical receipt and only its native
+    /// task cleanup. Never infer remote cancellation or closure from this.
+    pub fn retire_client_with_receipt(
+        &mut self,
+        manifest: &Manifest,
+        evidence: &[u8],
+        expected_revision: NonZeroU64,
+    ) -> Result<(RetirementReceipt, ClientTransition), BootstrapError> {
+        let receipt = self.clients.retire_with_receipt(
             &mut self.catalogues,
             Some(self.verifier),
             evidence,
             manifest,
             expected_revision,
         )?;
-        Ok(ClientTransition {
-            revision,
-            native_cleanup: self.tasks.drain_client(&app, expected_revision),
-        })
+        let transition = ClientTransition {
+            revision: receipt.fence_revision,
+            native_cleanup: self
+                .tasks
+                .drain_client(&receipt.identity, receipt.retired_revision),
+        };
+        Ok((receipt, transition))
     }
 
     /// Cut over to the verified replacement before reclaiming the previous

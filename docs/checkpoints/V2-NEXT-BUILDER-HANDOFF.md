@@ -5,6 +5,21 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: app retirement returns its exact historical fence receipt
+
+[Build 2 deployment retirement](../build-log/BUILD-002-APP-RETIREMENT-RECEIPT.md)
+returns the scoped app identity, retired manifest fingerprint, prior
+deployment revision and new fence revision from the same admitted
+proof. The native caller also gets cleanup for only that deployment.
+The receipt is historical: the retired app cannot act or read an active
+registration, and reactivation requires a newly admitted replacement
+under the latest fence.
+
+This makes local shutdown observable without overstating external
+closure. A persistent or remote effect still needs separately
+authenticated observation; real Terminal app provenance remains
+unverified. Do not use this receipt to open the production selector.
+
 ## Latest: app replacement returns its exact admitted deployment receipt
 
 [Build 2 deployment replacement receipt](../build-log/BUILD-002-APP-REPLACEMENT-RECEIPT.md)

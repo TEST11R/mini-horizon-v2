@@ -320,9 +320,13 @@ fn retiring_a_client_drains_only_that_deployment_and_preserves_other_client_prog
     // Retirement uses authenticated lifecycle authority, even if the
     // operation grant was withdrawn while work was running.
     auth.enabled.set(false);
-    let retired = runtime
-        .retire_client(&one, b"app-one", NonZeroU64::MIN)
+    let (receipt, retired) = runtime
+        .retire_client_with_receipt(&one, b"app-one", NonZeroU64::MIN)
         .unwrap();
+    assert_eq!(receipt.retired_revision, NonZeroU64::MIN);
+    assert_eq!(receipt.fence_revision, retired.revision);
+    assert_eq!(receipt.manifest_fingerprint, one.fingerprint().unwrap());
+    assert_eq!(receipt.identity.client, one.client.id);
     assert_eq!(retired.revision.get(), 2);
     assert_eq!(
         retired.native_cleanup,

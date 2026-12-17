@@ -114,6 +114,17 @@ pub struct RegistrationView {
     pub deployment_revision: NonZeroU64,
 }
 
+/// Historical metadata from a fenced local deployment, not an active
+/// registration, operation grant, or evidence that an external effect ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetirementReceipt {
+    pub identity: VerifiedApp,
+    pub manifest_version: Version,
+    pub manifest_fingerprint: ManifestFingerprint,
+    pub retired_revision: NonZeroU64,
+    pub fence_revision: NonZeroU64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanState {
     Blocked,
@@ -229,25 +240,34 @@ impl ApplicationClients {
         manifest: &Manifest,
         expected_revision: NonZeroU64,
     ) -> Result<NonZeroU64, BootstrapError> {
-        self.retire_scoped(catalogues, verifier, evidence, manifest, expected_revision)
-            .map(|(_, revision)| revision)
+        self.retire_with_receipt(catalogues, verifier, evidence, manifest, expected_revision)
+            .map(|receipt| receipt.fence_revision)
     }
 
-    pub(crate) fn retire_scoped(
+    /// Acknowledge the exact retired generation using the same authenticated
+    /// proof that fenced it. This receipt cannot authorize an operation.
+    pub fn retire_with_receipt(
         &mut self,
         catalogues: &mut Catalogues,
         verifier: Option<&dyn AppVerifier>,
         evidence: &[u8],
         manifest: &Manifest,
         expected_revision: NonZeroU64,
-    ) -> Result<(VerifiedApp, NonZeroU64), BootstrapError> {
+    ) -> Result<RetirementReceipt, BootstrapError> {
         let app = self.current_app(catalogues, verifier, evidence, manifest)?;
-        let revision = catalogues
+        let manifest_fingerprint = manifest.fingerprint()?;
+        let fence_revision = catalogues
             .update_client(&app.tenant, expected_revision, manifest.client.clone())
             .map_err(BootstrapError::Registry)?;
         self.manifests
             .remove(&(app.tenant.clone(), app.client.clone()));
-        Ok((app, revision))
+        Ok(RetirementReceipt {
+            identity: app,
+            manifest_version: manifest.client.manifest_version,
+            manifest_fingerprint,
+            retired_revision: expected_revision,
+            fence_revision,
+        })
     }
 
     /// Install a newly verified manifest for the same scoped publisher/client.
