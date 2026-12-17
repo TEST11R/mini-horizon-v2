@@ -631,6 +631,28 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     )
     .unwrap();
     assert_eq!(queue_version, 7);
+
+    // Export an authenticated, pinned recovery point before the fixture's ordered dispatch evidence arrives. Backup custody is independent.
+    use ssdb_storage::{BackupKey, RestoreSource, RestoreTarget, export_backup, restore_backup};
+    let backup_key = BackupKey::generate().unwrap();
+    let mut backup = Vec::new();
+    export_backup(
+        RestoreSource {
+            path: &path,
+            scope: TARGET,
+            generation: queue_version,
+            key: &key,
+        },
+        &backup_key,
+        &mut backup,
+    )
+    .unwrap();
+    assert!(
+        !backup
+            .windows(queued_key.len())
+            .any(|bytes| bytes == queued_key)
+    );
+
     let read_queued = || {
         let flat = Flat::open_scoped(&path, TARGET, &key).unwrap();
         let value = flat.get(queued_key).unwrap().unwrap();
@@ -820,6 +842,91 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     assert_eq!(
         reconciled.rows()[&queued_task].action,
         RecoveryAction::ReconcileUnknownOutcome
+    );
+
+    // Restore the earlier exact recovery point with a new epoch and key.
+    // The restored queue is real and readable, but that stale prefix cannot
+    // prove non-dispatch merely because the later signed witness is absent.
+    let restored_path = root.join("restore-before-late-dispatch");
+    let wrong_path = root.join("restore-wrong-generation");
+    let restored_key = FlatKey::generate().unwrap();
+    let restored_scope = ssdb_storage::Scope {
+        identity: TARGET.identity,
+        epoch: TARGET.epoch.saturating_add(1),
+    };
+    assert!(
+        restore_backup(
+            backup.as_slice(),
+            TARGET,
+            late_version,
+            &key,
+            &backup_key,
+            RestoreTarget {
+                path: &wrong_path,
+                epoch: restored_scope.epoch,
+                key: &restored_key
+            },
+        )
+        .is_err()
+    );
+    assert!(!wrong_path.exists());
+    restore_backup(
+        backup.as_slice(),
+        TARGET,
+        queue_version,
+        &key,
+        &backup_key,
+        RestoreTarget {
+            path: &restored_path,
+            epoch: restored_scope.epoch,
+            key: &restored_key,
+        },
+    )
+    .unwrap();
+    assert!(Flat::open_scoped(&restored_path, TARGET, &restored_key).is_err());
+    assert!(Flat::open_scoped(&restored_path, restored_scope, &key).is_err());
+    let restored_flat = Flat::open_scoped(&restored_path, restored_scope, &restored_key).unwrap();
+    assert_eq!(restored_flat.generation(), queue_version);
+    let restored_row = restored_flat.get(queued_key).unwrap().unwrap();
+    assert_eq!(restored_row.version(), queue_version);
+    assert_eq!(
+        match_u64(restored_row.value()),
+        initial_queue.last_attempt.get()
+    );
+    let from_backup = RecoveredRow {
+        key: queued_task.clone(),
+        row_revision: id(restored_row.version()),
+        last_attempt: id(match_u64(restored_row.value())),
+        state: RecordedState::Queued,
+    };
+    // End the authenticated queue read before opening the table snapshot;
+    // SSDB intentionally does not allow concurrent handles in this lane.
+    drop(restored_flat);
+    let restored_tables =
+        TableTransaction::open(&restored_path, restored_scope, &restored_key).unwrap();
+    assert!(restored_tables.get(table, id(1)).unwrap().is_some());
+    assert!(restored_tables.get(table, id(2)).unwrap().is_some());
+    assert!(restored_tables.get(table, id(3)).unwrap().is_none());
+    let plan_from_backup = plan_scope_with_dispatch_witnesses(
+        &queued_task.tenant,
+        &queued_task.client,
+        TARGET.epoch,
+        restored_scope.epoch,
+        [from_backup.clone()],
+        Ok([]),
+    )
+    .unwrap();
+    assert_eq!(
+        plan_from_backup.rows()[&queued_task].action,
+        RecoveryAction::ReconcileUnknownOutcome
+    );
+    assert_eq!(
+        plan_from_backup.guard_queued_fence(restored_scope.epoch, &from_backup),
+        Err(v2_recovery::QueuedFenceError::UnsafeState),
+    );
+    assert_eq!(
+        ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
+        late_version
     );
 
     desk.revoke_stream_membership(writer.id).unwrap();

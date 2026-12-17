@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: authenticated pre-dispatch backup restores safely without retry
+
+[Build 6 earlier snapshot](../build-log/BUILD-006-AUTHENTICATED-PRE-DISPATCH-BACKUP.md)
+verifies a pinned encrypted SSDB backup from before the signed dispatch
+witness. Restoration uses a new key and epoch, retains the actual queued
+row and earlier signed records, and correctly omits the later witness.
+Even that genuine absence cannot authorize retry from the old epoch.
+This is a file-only restore rehearsal, not restored application enrollment
+or live service recovery.
+
+Two clean VPS builds of recovery core at `9e21e86` also matched
+byte-for-byte with Rust 1.85.0, locked offline. The library and compiled
+example hashes are in the build log. The real pilot still needs trusted
+app deployment, current Ship authority and the separately held owner
+observation; do not use the restore or one-shot evidence to imply them.
+
 ## Latest: a signed Terminal reply still needs an independently observed end
 
 [Build 8 dedicated one-shot observer](../build-log/BUILD-008-TERMINAL-ONE-SHOT-OWNER-OBSERVATION.md)
