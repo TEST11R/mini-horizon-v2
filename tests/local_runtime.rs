@@ -859,6 +859,10 @@ fn lost_provider_qualification_requires_a_new_enabled_generation() {
             .is_ok()
     );
 
+    let running = submit(&mut runtime, &app, b"app-one", 2, 20);
+    let Start::Started(attempt) = runtime.start_native(&app, b"app-one", &running).unwrap() else {
+        panic!("qualified provider must hold the native slot");
+    };
     runtime
         .configure()
         .1
@@ -876,9 +880,22 @@ fn lost_provider_qualification_requires_a_new_enabled_generation() {
         Err(BindingError::Denied)
     ));
 
+    assert_eq!(
+        runtime.finish_native(&app, b"app-one", &attempt),
+        Err(TaskError::Binding(BindingError::Unqualified))
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 1);
     let disabled = runtime
         .disable_provider(&tenant, &provider, enabled)
         .unwrap();
+    assert_eq!(
+        disabled.native_cleanup,
+        NativeCleanup {
+            cancelled: 1,
+            pending: 0
+        }
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
     let (_, bindings) = runtime.configure();
     bindings
         .observe(&tenant, &provider, disabled.provider_generation, true, true)
@@ -892,6 +909,10 @@ fn lost_provider_qualification_requires_a_new_enabled_generation() {
         )
         .unwrap();
     assert!(fresh > enabled);
+    assert_eq!(
+        runtime.finish_native(&app, b"app-one", &attempt),
+        Err(TaskError::Binding(BindingError::Stale))
+    );
     let mut client = runtime.client(&app, b"app-one").unwrap();
     assert!(matches!(
         client.submit(
