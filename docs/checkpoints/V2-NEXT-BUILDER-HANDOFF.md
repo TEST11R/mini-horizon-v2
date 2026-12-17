@@ -5,6 +5,10 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: provider replacement release reproduced byte for byte
+
+Two clean locked offline Rust 1.85.0 builds on srv22075 produced byte-for-byte identical release library and provider lab example at the exact provider-replacement source (`58640d9` and the test-only `d472eef` successor). The script exited 0 with Git disabled; the example was compiled, not run. This is not a signed package or service qualification. See [both artifact hashes](../build-log/BUILD-000-PROVIDER-REPLACEMENT-REPRODUCIBILITY.md).
+
 ## Latest: compatible provider metadata rollback keeps both fences
 
 Restoring an older compatible provider descriptor still advances the catalogue revision and installation generation. A stale catalogue write cannot begin replacement. Fresh qualification is mandatory, and pre-rollback handles remain invalid even after the compatible version is restored.
