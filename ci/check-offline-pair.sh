@@ -117,3 +117,35 @@ test -f recovery/recovered/v2/sdk/src/lib.rs
 test -x recovery/recovered/terminal/bin/arcum-operations
 test -z "$(find recovery/recovered/terminal/data -mindepth 1 -print)"
 echo "Both inactive stages recovered from custody copies; four failed attempts left no partial stages"
+
+python3 -I -S - "$root/tools/verify_offline_pair.py" <<'PY_TEST'
+from pathlib import Path
+import os
+import runpy
+import sys
+
+publish = runpy.run_path(sys.argv[1])["publish_new"]
+parent = Path("recovery")
+staged = parent / "atomic-stage"
+occupied = parent / "atomic-occupied"
+staged.mkdir()
+(staged / "sentinel").write_text("staged")
+occupied.mkdir()
+inode = occupied.stat().st_ino
+fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    try:
+        publish(fd, staged.name, occupied.name)
+    except ValueError as error:
+        assert "existing path is untouched" in str(error)
+    else:
+        raise AssertionError("an existing empty directory was overwritten")
+    assert occupied.stat().st_ino == inode and not list(occupied.iterdir())
+    assert (staged / "sentinel").read_text() == "staged"
+    publish(fd, staged.name, "atomic-published")
+    assert not staged.exists()
+    assert (parent / "atomic-published" / "sentinel").read_text() == "staged"
+finally:
+    os.close(fd)
+PY_TEST
+echo "Atomic publication preserved an occupied prefix and accepted a fresh prefix"

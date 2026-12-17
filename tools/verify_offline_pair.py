@@ -2,6 +2,8 @@
 """Read-only checks for two independently signed, inactive artifacts."""
 
 import argparse
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -26,6 +28,7 @@ INSTALLER_PINS = {
         "bundle.py": "1a832261be427b47b1df339202281b92288a253a788c97b3069dc95df104ba39",
     },
 }
+RENAME_NOREPLACE = 1
 
 
 def checked(path, digest, limit):
@@ -81,6 +84,24 @@ def sync_tree(directory):
         os.close(fd)
 
 
+def publish_new(parent_fd, temporary_name, destination_name):
+    # A cooperative flock cannot stop another process creating the prefix.
+    # Linux RENAME_NOREPLACE enforces non-overwrite at the actual rename.
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as error:
+        raise ValueError("atomic non-overwriting restore is not supported") from error
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                       ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(parent_fd, os.fsencode(temporary_name), parent_fd,
+              os.fsencode(destination_name), RENAME_NOREPLACE) != 0:
+        code = ctypes.get_errno()
+        if code == errno.EEXIST:
+            raise ValueError("restore prefix appeared; existing path is untouched")
+        raise OSError(code, os.strerror(code), destination_name)
+
+
 def cold_restore(args, verifier):
     """Reconstitute fresh, inactive stages from copies; never replace a prefix."""
     destination = args.restore_prefix.absolute()
@@ -104,9 +125,7 @@ def cold_restore(args, verifier):
             terminal_action(args, verifier, "stage", terminal_prefix)
             verify_stages(args, verifier, sdk_prefix, terminal_prefix)
             sync_tree(temporary)
-            if destination.exists() or destination.is_symlink():
-                raise ValueError("restore prefix appeared; existing path is untouched")
-            temporary.rename(destination)
+            publish_new(fd, temporary.name, destination.name)
             temporary = None
             try:
                 os.fsync(fd)
