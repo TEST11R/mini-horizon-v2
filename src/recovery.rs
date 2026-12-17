@@ -60,6 +60,7 @@ pub enum RecoveryError {
     LimitReached,
     AttemptExhausted,
     InvalidDispatchWitness,
+    DispatchWitnessUnavailable,
 }
 
 /// An inert scoped plan. The map is inspectable but cannot be rewritten
@@ -171,6 +172,7 @@ pub enum FenceConfirmationError {
     RowChanged,
     InvalidDispatchWitness,
     UnresolvedDispatch,
+    DispatchWitnessUnavailable,
 }
 
 /// A fresh queued observation suitable only for considering a new admission.
@@ -239,24 +241,36 @@ pub fn confirm_queued_fence_with_dispatch_witnesses(
     current_epoch: NonZeroU64,
     current: &RecoveredRow,
     read_request_id: [u8; 16],
-    unresolved: impl IntoIterator<Item = DispatchIdentity>,
+    unresolved: Result<impl IntoIterator<Item = DispatchIdentity>, WitnessReadUnavailable>,
 ) -> Result<ConfirmedQueuedFence, FenceConfirmationError> {
     let confirmed = confirm_queued_fence(write, receipt, current_epoch, current, read_request_id)?;
     let key = &confirmed.row.key;
-    let witnessed = unresolved_dispatch_tasks(&key.tenant, &key.client, unresolved)
-        .map_err(|_| FenceConfirmationError::InvalidDispatchWitness)?;
+    let witnessed = unresolved_dispatch_tasks(&key.tenant, &key.client, unresolved).map_err(
+        |error| match error {
+            RecoveryError::DispatchWitnessUnavailable => {
+                FenceConfirmationError::DispatchWitnessUnavailable
+            }
+            _ => FenceConfirmationError::InvalidDispatchWitness,
+        },
+    )?;
     if witnessed.contains(key) {
         return Err(FenceConfirmationError::UnresolvedDispatch);
     }
     Ok(confirmed)
 }
 
+/// The trusted adapter could not complete a fresh authenticated witness read.
+/// Permission loss, timeouts and unreadable evidence are not an empty success.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WitnessReadUnavailable;
+
 fn unresolved_dispatch_tasks(
     tenant: &TenantId,
     client: &ClientId,
-    unresolved: impl IntoIterator<Item = DispatchIdentity>,
+    unresolved: Result<impl IntoIterator<Item = DispatchIdentity>, WitnessReadUnavailable>,
 ) -> Result<BTreeSet<TaskKey>, RecoveryError> {
     let mut witnessed = BTreeSet::new();
+    let unresolved = unresolved.map_err(|_| RecoveryError::DispatchWitnessUnavailable)?;
     for (index, dispatch) in unresolved.into_iter().enumerate() {
         if index >= MAX_ROWS {
             return Err(RecoveryError::LimitReached);
@@ -281,7 +295,7 @@ pub fn plan_scope(
     current_epoch: NonZeroU64,
     rows: impl IntoIterator<Item = RecoveredRow>,
 ) -> Result<RecoveryPlan, RecoveryError> {
-    plan_scope_with_dispatch_witnesses(tenant, client, recovered_epoch, current_epoch, rows, [])
+    plan_scope_with_dispatch_witnesses(tenant, client, recovered_epoch, current_epoch, rows, Ok([]))
 }
 
 /// A verified unresolved dispatch is positive evidence against a new admission,
@@ -296,7 +310,7 @@ pub fn plan_scope_with_dispatch_witnesses(
     recovered_epoch: NonZeroU64,
     current_epoch: NonZeroU64,
     rows: impl IntoIterator<Item = RecoveredRow>,
-    unresolved: impl IntoIterator<Item = DispatchIdentity>,
+    unresolved: Result<impl IntoIterator<Item = DispatchIdentity>, WitnessReadUnavailable>,
 ) -> Result<RecoveryPlan, RecoveryError> {
     if current_epoch < recovered_epoch {
         return Err(RecoveryError::EpochRegressed);

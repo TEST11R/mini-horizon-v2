@@ -5,6 +5,19 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: unavailable witness observation cannot be treated as empty
+
+[Build 6 witness read unavailable](../build-log/BUILD-006-WITNESS-READ-UNAVAILABLE.md)
+requires the witness-aware recovery paths to distinguish a verified empty
+observation from a read the adapter could not complete. The latter blocks
+both planning and post-write confirmation rather than quietly allowing
+requeue. The existing no-witness entry point keeps its original behavior.
+
+The actual disk-only SSDB check revokes the scoped reader and passes
+the real denial to the new recovery APIs. The Terminal lab continues to
+check known signed journal custody. Neither establishes the real Terminal
+app deployment link, independent owner closure, or live SSDB restore.
+
 ## Latest: a late Terminal journal claim blocks a confirmed fence
 
 [Build 8 late Terminal journal](../build-log/BUILD-008-TERMINAL-LATE-JOURNAL-CONFIRMATION.md)

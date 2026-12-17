@@ -738,7 +738,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             epoch,
             epoch,
             [queued.clone(), unrelated.clone()],
-            [actual_claim],
+            Ok([actual_claim]),
         )
         .unwrap();
         assert_eq!(
@@ -855,7 +855,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             epoch,
             &after_native_write,
             read_id,
-            [],
+            Ok([]),
         )
         .is_ok());
         let witness = DispatchIdentity {
@@ -869,7 +869,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
                 epoch,
                 &after_native_write,
                 read_id,
-                [witness],
+                Ok([witness]),
             ),
             Err(FenceConfirmationError::UnresolvedDispatch),
         );

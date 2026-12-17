@@ -526,7 +526,7 @@ fn known_unresolved_dispatch_disables_same_epoch_requeue_only_for_its_task() {
             n(3),
             n(3),
             [queued.clone(), unrelated.clone(), terminal.clone()],
-            [witness],
+            Ok([witness]),
         )
         .unwrap();
         assert_eq!(
@@ -568,7 +568,7 @@ fn malformed_foreign_or_oversized_unresolved_dispatch_evidence_refuses_the_plan(
             n(3),
             n(3),
             [row.clone()],
-            [witness.clone()]
+            Ok([witness.clone()])
         ),
         Err(RecoveryError::InvalidDispatchWitness)
     );
@@ -581,7 +581,7 @@ fn malformed_foreign_or_oversized_unresolved_dispatch_evidence_refuses_the_plan(
             n(3),
             n(3),
             [row.clone()],
-            [witness.clone()]
+            Ok([witness.clone()])
         ),
         Err(RecoveryError::ScopeMismatch)
     );
@@ -593,7 +593,7 @@ fn malformed_foreign_or_oversized_unresolved_dispatch_evidence_refuses_the_plan(
             n(3),
             n(3),
             [row.clone()],
-            std::iter::repeat_n(witness, 1025),
+            Ok(std::iter::repeat_n(witness, 1025)),
         ),
         Err(RecoveryError::LimitReached)
     );
@@ -640,7 +640,7 @@ fn late_unresolved_dispatch_denies_confirmation_despite_a_committed_fence() {
             n(3),
             &fresh,
             [11; 16],
-            [witness],
+            Ok([witness]),
         )
     };
     assert_eq!(
@@ -676,8 +676,70 @@ fn late_unresolved_dispatch_denies_confirmation_despite_a_committed_fence() {
             n(3),
             &fresh,
             [11; 16],
-            [unresolved]
+            Ok([unresolved])
         ),
         Err(FenceConfirmationError::MissingReceipt)
+    );
+}
+
+#[test]
+fn unavailable_authenticated_witness_read_is_not_an_empty_success() {
+    use mini_horizon_v2::recovery::{
+        DispatchIdentity, FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite,
+        WitnessReadUnavailable, confirm_queued_fence_with_dispatch_witnesses,
+        plan_scope_with_dispatch_witnesses,
+    };
+    let queued = sample(79, RecordedState::Queued);
+    let (tenant, client) = (&queued.key.tenant, &queued.key.client);
+    let epoch = n(3);
+    assert_eq!(
+        plan_scope_with_dispatch_witnesses(
+            tenant,
+            client,
+            epoch,
+            epoch,
+            [queued.clone()],
+            Err::<[DispatchIdentity; 0], _>(WitnessReadUnavailable),
+        ),
+        Err(RecoveryError::DispatchWitnessUnavailable),
+    );
+    let ready =
+        plan_scope_with_dispatch_witnesses(tenant, client, epoch, epoch, [queued.clone()], Ok([]))
+            .unwrap();
+    let proposal = ready.guard_queued_fence(epoch, &queued).unwrap();
+    let fresh = RecoveredRow {
+        row_revision: n(7),
+        last_attempt: proposal.fence(),
+        ..queued.clone()
+    };
+    let write = QueuedFenceWrite {
+        proposal,
+        request_id: [21; 16],
+    };
+    let receipt = QueuedFenceReceipt {
+        write: write.clone(),
+        written_revision: fresh.row_revision,
+    };
+    assert_eq!(
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            epoch,
+            &fresh,
+            [22; 16],
+            Err::<[DispatchIdentity; 0], _>(WitnessReadUnavailable),
+        ),
+        Err(FenceConfirmationError::DispatchWitnessUnavailable),
+    );
+    assert!(
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            epoch,
+            &fresh,
+            [22; 16],
+            Ok([]),
+        )
+        .is_ok()
     );
 }

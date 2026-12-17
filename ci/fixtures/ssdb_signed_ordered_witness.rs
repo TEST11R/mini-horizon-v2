@@ -611,8 +611,8 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     // operation below is an execution or an independent closure result.
     use v2_recovery::{
         FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite, RecoveredRow, RecoveryAction,
-        confirm_queued_fence_with_dispatch_witnesses, plan_scope,
-        plan_scope_with_dispatch_witnesses,
+        RecoveryError, WitnessReadUnavailable, confirm_queued_fence_with_dispatch_witnesses,
+        plan_scope, plan_scope_with_dispatch_witnesses,
     };
     let queued_key = b"fixture-v2-queued-task";
     let queued_task = TaskKey {
@@ -684,7 +684,7 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
             TARGET.epoch,
             &read_queued(),
             [217; 16],
-            [],
+            Ok([]),
         )
         .is_ok()
     );
@@ -804,7 +804,7 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
             TARGET.epoch,
             &after_late_witness,
             [220; 16],
-            [late_witness.clone()],
+            Ok([late_witness.clone()]),
         ),
         Err(FenceConfirmationError::UnresolvedDispatch),
     );
@@ -814,7 +814,7 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         TARGET.epoch,
         TARGET.epoch,
         [after_late_witness],
-        [late_witness],
+        Ok([late_witness]),
     )
     .unwrap();
     assert_eq!(
@@ -829,7 +829,33 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     ));
     desk.revoke_stream_membership(reader.id).unwrap();
     assert!(matches!(read_witness(), Err(Error::Forbidden)));
-    assert!(matches!(read_late(), Err(Error::Forbidden)));
+    let unavailable = match read_late() {
+        Err(Error::Forbidden) => Err::<[DispatchIdentity; 0], _>(WitnessReadUnavailable),
+        _ => panic!("expected a revoked scoped witness read"),
+    };
+    let fresh = read_queued();
+    assert_eq!(
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            TARGET.epoch,
+            &fresh,
+            [222; 16],
+            unavailable.clone(),
+        ),
+        Err(FenceConfirmationError::DispatchWitnessUnavailable),
+    );
+    assert_eq!(
+        plan_scope_with_dispatch_witnesses(
+            &queued_task.tenant,
+            &queued_task.client,
+            TARGET.epoch,
+            TARGET.epoch,
+            [fresh],
+            unavailable,
+        ),
+        Err(RecoveryError::DispatchWitnessUnavailable),
+    );
     assert_eq!(
         ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
         late_version
