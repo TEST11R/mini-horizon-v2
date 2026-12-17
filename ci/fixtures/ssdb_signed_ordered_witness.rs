@@ -689,6 +689,31 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         .is_ok()
     );
 
+    // A native write preflight against the confirmed queue row predicts
+    // a generation but does not reserve it. This inert marker cannot start work.
+    let stale_followup = [Mutation::CompareAndSet {
+        key: queued_key,
+        expected_version: Some(receipt.written_revision.get()),
+        value: &4u64.to_be_bytes(),
+    }];
+    let stale_followup_id = RequestId([221; 16]);
+    assert_eq!(
+        ssdb_storage::preflight_write_at_generation(
+            &path,
+            TARGET.into(),
+            &key,
+            stale_followup_id,
+            write_generation,
+            &stale_followup,
+        )
+        .unwrap(),
+        9,
+    );
+    assert_eq!(
+        ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
+        write_generation
+    );
+
     // Append the genuinely signed witness after the native fence committed.
     // Payload-to-app/task schema here is fixture-local, not a new wire protocol.
     let mut late_mark = [0u8; 64];
@@ -713,6 +738,21 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     )
     .unwrap();
     assert_eq!(late_version, 9);
+
+    // The exact earlier compare can no longer commit. Row version did not
+    // change: it is the actual signed append which advanced the native root.
+    assert!(matches!(
+        ssdb_storage::commit_once_at_generation(
+            &path,
+            TARGET.into(),
+            &key,
+            stale_followup_id,
+            write_generation,
+            &stale_followup,
+        ),
+        Err(ssdb_storage::Error::Conflict)
+    ));
+
     let late_read = nsoe::Request {
         id: [219; 16],
         target,

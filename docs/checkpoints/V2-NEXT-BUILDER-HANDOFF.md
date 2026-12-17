@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a late signed witness invalidates a stale native write preflight
+
+[Build 6 storage race](../build-log/BUILD-006-SSDB-LATE-WITNESS-RACE.md)
+checks both defenses with the existing encrypted-file SSDB implementation.
+The signed append advances native generation without changing the queue
+row. A previously valid write preflight cannot commit at that earlier
+generation. An independently read scoped witness also prevents fresh
+V2 confirmation. The prior signed launch-intent case remains intact.
+
+This is a disposable disk-only test, not a deployed app or closure check.
+Continue the separate Terminal late-journal fixture and repro checks.
+The live pilot still needs authorized app deployment, current Ship
+permission and a separately provisioned owner observer.
+
 ## Latest: a real late SSDB witness blocks a native queued-fence confirmation
 
 [Build 6 signed late SSDB witness](../build-log/BUILD-006-SSDB-LATE-ORDERED-WITNESS.md)
