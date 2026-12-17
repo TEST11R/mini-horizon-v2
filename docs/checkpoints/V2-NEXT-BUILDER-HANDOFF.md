@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: retain durable provider intent on uncertain handoff
+
+- The Opt-in `with_audited_handoff` returns the acknowledged intent with the backend outcome, even when that outcome is an error. A refusal before handoff still does not return a dispatch result. Treat uncertainty as evidence to reconcile, not permission to retry.
+- On srv22075, Rust 1.85.0 `sh ci/check.sh` passed with Git disabled and dependencies offline: formatting, strict Clippy, 75 tests in 12 suites, and locked release. See the [provider handoff build log](../build-log/BUILD-005-AUDITED-PROVIDER-HANDOFF.md) for exact blobs.
+- In a disposable file-only lab, Rust 1.89.0 `sh ci/check-ssdb-ordered-local.sh <pinned-ssdb-checkout>` verified the record separately under the scoped reader after an inert backend timeout. No provider started. Strict isolation, live Terminal enrollment and persistent worker closure remain open.
+
 ## Latest: app lifecycle release is reproducible
 
 [Build evidence](../build-log/BUILD-000-APP-LIFECYCLE-REPRODUCIBILITY.md)

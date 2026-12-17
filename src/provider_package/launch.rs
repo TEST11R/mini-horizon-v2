@@ -123,6 +123,37 @@ pub fn with_authorized_image<T>(
     with_handoff_clock(package, scope, authority, audit, use_image, Instant::now)
 }
 
+/// Keep the exact committed audit intent even if the backend reports an
+/// error or an uncertain result. An acknowledged handoff is not proof of
+/// a PID, successful launch, safe retry, or observed external closure.
+#[must_use]
+#[derive(Debug)]
+pub struct AuditedHandoff<T> {
+    pub intent: NonZeroU128,
+    pub outcome: T,
+}
+
+/// Same guarded handoff, with the acknowledged record retained outside the
+/// backend's result. The original isolation and deadline contract remains.
+pub fn with_audited_handoff<T>(
+    package: &PackageContext<'_>,
+    scope: &LaunchScope<'_>,
+    authority: Option<&dyn LaunchAuthority>,
+    audit: Option<&dyn LaunchAudit>,
+    use_image: impl FnOnce(File, LaunchApproval, NonZeroU128, Instant) -> T,
+) -> Result<AuditedHandoff<T>, LaunchError> {
+    with_authorized_image(
+        package,
+        scope,
+        authority,
+        audit,
+        |image, approval, intent, deadline| AuditedHandoff {
+            intent,
+            outcome: use_image(image, approval, intent, deadline),
+        },
+    )
+}
+
 fn with_handoff_clock<T>(
     package: &PackageContext<'_>,
     scope: &LaunchScope<'_>,
@@ -257,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn post_intent_refusals_keep_the_receipt_without_handing_off_image() {
+    fn acknowledged_intent_survives_pre_handoff_refusal_and_backend_error() {
         let core = Version {
             major: NonZeroU32::MIN,
             minor: 0,
@@ -396,5 +427,50 @@ mod tests {
                 )
             ));
         }
+
+        // No process is started; a trusted backend callback returns an
+        // uncertain error and its caller must still have the exact audit ID.
+        trust.1.set(true);
+        let current = Instant::now();
+        let clock = Cell::new(current);
+        let authority = Authority {
+            calls: Cell::new(0),
+            delay_on: 0,
+            recheck: Recheck::Stable,
+            clock: &clock,
+        };
+        let audit = Audit {
+            called: Cell::new(false),
+            delayed: false,
+            withdraw: None,
+            clock: &clock,
+        };
+        let original_deadline = current + Duration::from_secs(20);
+        let scope = LaunchScope {
+            tenant: &tenant,
+            host: &host,
+            installation: &stage,
+            deadline: original_deadline,
+        };
+        let calls = Cell::new(0);
+        let handoff = with_audited_handoff(
+            &package,
+            &scope,
+            Some(&authority),
+            Some(&audit),
+            |_, approval, intent, deadline| {
+                calls.set(calls.get() + 1);
+                assert_eq!(approval.revision, NonZeroU64::MIN);
+                assert_eq!(intent, NonZeroU128::MIN);
+                assert_eq!(deadline, original_deadline);
+                Err::<(), _>(io::ErrorKind::TimedOut)
+            },
+        )
+        .unwrap();
+        assert!(audit.called.get());
+        assert_eq!(authority.calls.get(), 2);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(handoff.intent, NonZeroU128::MIN);
+        assert_eq!(handoff.outcome, Err(io::ErrorKind::TimedOut));
     }
 }

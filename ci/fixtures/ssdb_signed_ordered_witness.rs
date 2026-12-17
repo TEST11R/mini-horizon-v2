@@ -126,7 +126,7 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     let read_policy = TypedPolicy {
         table,
         first_row: id(1),
-        last_row: id(3),
+        last_row: id(4),
         read_columns: 1,
         write_columns: 0,
         remove: false,
@@ -929,6 +929,105 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
         late_version
     );
 
+    // A second explicit fixture approval has a new revision. The signed
+    // audit persists its exact intent before a simulated uncertain backend.
+    use mini_horizon_v2::provider_package::launch::with_audited_handoff;
+    let revised = LaunchApproval {
+        installation: approval.installation.clone(),
+        revision: id(8),
+    };
+    let new_scope = LaunchScope {
+        tenant: &tenant,
+        host: &host,
+        installation: &stage,
+        deadline: Instant::now() + Duration::from_secs(8),
+    };
+    let allowed = Cell::new(true);
+    let authority = TestLaunchAuthority {
+        scope: &new_scope,
+        manifest: &manifest,
+        approval: &revised,
+        current: &allowed,
+    };
+    let uncertain_request = [223; 16];
+    let uncertain_id = NonZeroU128::new(u128::from_be_bytes(uncertain_request)).unwrap();
+    let mut uncertain_mark = Vec::new();
+    uncertain_mark.extend_from_slice(&manifest.sha256);
+    uncertain_mark.extend_from_slice(&revised.revision.get().to_be_bytes());
+    uncertain_mark.extend_from_slice(revised.installation.as_str().as_bytes());
+    let uncertain_append = nsoe::Request {
+        id: uncertain_request,
+        target,
+        operation: nsoe::Operation::Insert {
+            row: id(4),
+            values: vec![Value::Bytes(&uncertain_mark)],
+        },
+    }
+    .encode()
+    .unwrap();
+    let audit = FixtureAuditSink(
+        |passed_scope: &LaunchScope<'_>,
+         passed_manifest: &PackageManifest,
+         passed: &LaunchApproval| {
+            assert_eq!(passed_scope, &new_scope);
+            assert_eq!(passed_manifest, &manifest);
+            assert_eq!(passed, &revised);
+            assert_eq!(
+                send(
+                    &prove(Operation::OrderedAppend(&uncertain_append), writer),
+                    &uncertain_append
+                )
+                .map_err(|_| LaunchAuditFailure::Unconfirmed)?,
+                late_version + 1,
+            );
+            Ok(uncertain_id)
+        },
+    );
+    let callbacks = Cell::new(0);
+    let handoff = with_audited_handoff(
+        &context,
+        &new_scope,
+        Some(&authority),
+        Some(&audit),
+        |_, actual_approval, actual_intent, original_deadline| {
+            assert_eq!(actual_approval, revised);
+            assert_eq!(actual_intent, uncertain_id);
+            assert_eq!(original_deadline, new_scope.deadline);
+            callbacks.set(callbacks.get() + 1);
+            Err::<(), _>(std::io::ErrorKind::TimedOut)
+        },
+    )
+    .unwrap();
+    assert_eq!(callbacks.get(), 1);
+    assert_eq!(handoff.intent, uncertain_id);
+    assert_eq!(handoff.outcome, Err(std::io::ErrorKind::TimedOut));
+    let uncertain_read = nsoe::Request {
+        id: [224; 16],
+        target,
+        operation: nsoe::Operation::Read {
+            row: id(4),
+            projection: &[0],
+        },
+    }
+    .encode()
+    .unwrap();
+    let saved_uncertain = office
+        .read_nsoe(
+            &desk,
+            &prove(Operation::NsoeRead(&uncertain_read), reader),
+            &uncertain_read,
+            |_, _, _| true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_uncertain.version(), late_version + 1);
+    assert_eq!(
+        nsoe::decode_projection(saved_uncertain.value()).unwrap(),
+        [Value::Bytes(&uncertain_mark)],
+    );
+    // This is one backend callback and one audit. There is no launched
+    // process, no independent closure and no retry on the ambiguous result.
+
     desk.revoke_stream_membership(writer.id).unwrap();
     assert!(matches!(
         send(&prove(Operation::OrderedAppend(&append), writer), &append),
@@ -965,6 +1064,6 @@ fn v2_signed_ordered_witness_guards_one_exact_terminal_write() {
     );
     assert_eq!(
         ssdb_storage::recover_scoped(&path, TARGET, &key).unwrap(),
-        late_version
+        late_version + 1
     );
 }
