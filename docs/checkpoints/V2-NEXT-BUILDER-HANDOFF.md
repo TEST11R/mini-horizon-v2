@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: provider disable releases only matching tenant reservations
+
+The trusted local runtime can disable the exact current provider generation and release its older native reservations without replacing metadata. A stale disable leaves reservations untouched. With the same provider ID in two authenticated fixture tenants, disabling one leaves the other tenant's running task intact.
+
+srv22075 locked offline Rust 1.85.0 `sh ci/check.sh`, Git disabled, exited 0: formatting, strict Clippy, 85 tests across 12 suites, and optimized release. The new test confirms exactly one released reservation, rejects stale completion, and observes result `31` from the unaffected tenant. No live provider process, authentication or remote shutdown was exercised. See [the exact build report](../build-log/BUILD-003-SCOPED-PROVIDER-DISABLE.md).
+
 ## Latest: replacing a disabled provider releases older native reservations
 
 Successful replacement of a disabled provider now releases local native reservations associated with older generations of that same tenant/provider. The replacement receipt reports completed and pending local cleanup. A rejected replacement still leaves native reservations alone. This does not prove any external process or remote operation stopped.

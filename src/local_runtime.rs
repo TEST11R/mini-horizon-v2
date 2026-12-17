@@ -4,13 +4,13 @@
 
 use crate::bindings::{
     AppContext, BindRequest, Binding, BindingCoverage, BindingError, BindingManager,
-    OperationAuthority, ResourceScope,
+    OperationAuthority, ProviderState, ResourceScope,
 };
 use crate::bootstrap::{
     AppVerifier, ApplicationClients, BootstrapError, ClientState, DeploymentView, Manifest, Plan,
     PlanState, RegistrationView, RetirementReceipt,
 };
-use crate::contracts::{CapabilityId, OperationId, ProviderDescriptor, TenantId};
+use crate::contracts::{CapabilityId, OperationId, ProviderDescriptor, ProviderId, TenantId};
 use crate::native_host::{HostCapacity, HostUsage, NativeHost};
 use crate::registry::{Catalogues, RegistryError};
 use crate::tasks::{
@@ -71,6 +71,12 @@ pub struct LocalRuntime<'trust> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClientTransition {
     pub revision: NonZeroU64,
+    pub native_cleanup: NativeCleanup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProviderDisable {
+    pub provider_generation: NonZeroU64,
     pub native_cleanup: NativeCleanup,
 }
 
@@ -184,6 +190,31 @@ impl<'trust> LocalRuntime<'trust> {
     /// app or provider capability.
     pub fn configure(&mut self) -> (&mut Catalogues, &mut BindingManager) {
         (&mut self.catalogues, &mut self.bindings)
+    }
+
+    /// Trusted embedding only. Disable the exact current generation and
+    /// release its old native reservations without replacing metadata.
+    /// Local bookkeeping does not assert an external process has stopped.
+    pub fn disable_provider(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        expected_generation: NonZeroU64,
+    ) -> Result<ProviderDisable, BindingError> {
+        let provider_generation = self.bindings.transition(
+            tenant,
+            provider,
+            expected_generation,
+            ProviderState::Disabled,
+        )?;
+        Ok(ProviderDisable {
+            provider_generation,
+            native_cleanup: self.tasks.drain_replaced_provider(
+                tenant,
+                provider,
+                provider_generation,
+            ),
+        })
     }
 
     /// Trusted embedding only. Update compatible metadata and replace a

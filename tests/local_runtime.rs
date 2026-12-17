@@ -676,6 +676,150 @@ fn a_saturated_native_start_reclaims_an_expired_slot_without_replaying_it() {
 }
 
 #[test]
+fn disabling_a_provider_releases_only_its_tenants_native_reservations() {
+    use mini_horizon_v2::local_runtime::ProviderDisable;
+
+    struct TwoTenants {
+        left: TenantId,
+        right: TenantId,
+        base: FixtureAuthority,
+    }
+    impl AppVerifier for TwoTenants {
+        fn verify(
+            &self,
+            evidence: &[u8],
+            manifest: &Manifest,
+        ) -> Result<VerifiedApp, BootstrapError> {
+            let mut verified = self.base.verify(evidence, manifest)?;
+            verified.tenant = match evidence {
+                b"app-one" => self.left.clone(),
+                b"app-two" => self.right.clone(),
+                _ => return Err(BootstrapError::Denied),
+            };
+            Ok(verified)
+        }
+    }
+    impl OperationAuthority for TwoTenants {
+        fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            let allowed = (scope.tenant == self.left && scope.client.as_str() == "fixture.one")
+                || (scope.tenant == self.right && scope.client.as_str() == "fixture.two");
+            if !allowed {
+                return Err(BindingError::Denied);
+            }
+            self.base.grant_revision(scope)
+        }
+    }
+
+    let auth = TwoTenants {
+        left: TenantId::new("fixture.left").unwrap(),
+        right: TenantId::new("fixture.right").unwrap(),
+        base: FixtureAuthority::enabled(),
+    };
+    let two = NonZeroU64::new(2).unwrap();
+    let one = NonZeroU64::MIN;
+    let three = NonZeroU64::new(3).unwrap();
+    let capacity = NonZeroUsize::new(2).unwrap();
+    let mut runtime = LocalRuntime::with_native_host(
+        &auth,
+        &auth,
+        NativeHost::new(
+            HostCapacity {
+                parallelism: Some(capacity),
+                memory_bytes: None,
+                storage_bytes: None,
+            },
+            capacity,
+        ),
+        NonZeroUsize::new(8).unwrap(),
+    );
+    let left = manifest("fixture.one");
+    let right = manifest("fixture.two");
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let requirement = &left.requirements[0];
+    let operation = requirement.operations.first().unwrap();
+    let (catalogue, bindings) = runtime.configure();
+    for tenant in [&auth.left, &auth.right] {
+        catalogue
+            .register_capability(
+                tenant,
+                CapabilityDescriptor {
+                    id: requirement.capability.clone(),
+                    contract_version: version(),
+                    dependencies: Default::default(),
+                },
+            )
+            .unwrap();
+        catalogue
+            .register_provider(
+                tenant,
+                ProviderDescriptor {
+                    id: provider.clone(),
+                    implementation_version: version(),
+                    capability: requirement.capability.clone(),
+                    supports: requirement.versions,
+                },
+            )
+            .unwrap();
+        bindings
+            .register(tenant, &provider, [operation.clone()].into())
+            .unwrap();
+        bindings
+            .observe(tenant, &provider, one, true, true)
+            .unwrap();
+        assert_eq!(
+            bindings.transition(tenant, &provider, one, ProviderState::Enabled),
+            Ok(two)
+        );
+    }
+    runtime.register_client(b"app-one", left.clone()).unwrap();
+    runtime.register_client(b"app-two", right.clone()).unwrap();
+    let left_task = submit(&mut runtime, &left, b"app-one", 1, 10);
+    let right_task = submit(&mut runtime, &right, b"app-two", 1, 30);
+    let Start::Started(old) = runtime.start_native(&left, b"app-one", &left_task).unwrap() else {
+        panic!("left tenant must hold a native slot");
+    };
+    let Start::Started(other) = runtime
+        .start_native(&right, b"app-two", &right_task)
+        .unwrap()
+    else {
+        panic!("right tenant must hold an independent native slot");
+    };
+    assert_eq!(runtime.native_usage().active_reservations, 2);
+    assert_eq!(
+        runtime.disable_provider(&auth.left, &provider, one),
+        Err(BindingError::Stale)
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 2);
+    assert_eq!(
+        runtime.disable_provider(&auth.left, &provider, two),
+        Ok(ProviderDisable {
+            provider_generation: three,
+            native_cleanup: NativeCleanup {
+                cancelled: 1,
+                pending: 0
+            },
+        })
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert_eq!(
+        runtime.finish_native(&left, b"app-one", &old),
+        Err(TaskError::Binding(BindingError::Stale))
+    );
+    assert_eq!(
+        runtime.finish_native(&right, b"app-two", &other),
+        Ok(TaskState::Completed)
+    );
+    assert_eq!(
+        runtime
+            .client(&right, b"app-two")
+            .unwrap()
+            .observe(&right_task),
+        Ok((TaskState::Completed, Some(31)))
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+}
+
+#[test]
 fn provider_metadata_and_generation_replace_together_only_when_disabled() {
     use mini_horizon_v2::local_runtime::{ProviderReplacement, ProviderReplacementError};
     use mini_horizon_v2::registry::RegistryError;
