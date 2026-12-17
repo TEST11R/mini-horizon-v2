@@ -3,7 +3,7 @@
 //! under its native receipt rules and revalidate destination authority.
 
 use crate::contracts::{ClientId, TenantId};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::num::NonZeroU64;
 
 const MAX_ROWS: usize = 1024;
@@ -169,6 +169,8 @@ pub enum FenceConfirmationError {
     WrongRead,
     EpochChanged,
     RowChanged,
+    InvalidDispatchWitness,
+    UnresolvedDispatch,
 }
 
 /// A fresh queued observation suitable only for considering a new admission.
@@ -227,6 +229,51 @@ pub fn confirm_queued_fence(
     })
 }
 
+/// Also check a fresh authenticated external witness set after the native
+/// fence write. A matching unresolved dispatch can arrive after planning;
+/// the committed queued row must not hide it. This is only a consideration
+/// step, not an atomic admission, reservation, or permission to execute.
+pub fn confirm_queued_fence_with_dispatch_witnesses(
+    write: &QueuedFenceWrite,
+    receipt: Option<&QueuedFenceReceipt>,
+    current_epoch: NonZeroU64,
+    current: &RecoveredRow,
+    read_request_id: [u8; 16],
+    unresolved: impl IntoIterator<Item = DispatchIdentity>,
+) -> Result<ConfirmedQueuedFence, FenceConfirmationError> {
+    let confirmed = confirm_queued_fence(write, receipt, current_epoch, current, read_request_id)?;
+    let key = &confirmed.row.key;
+    let witnessed = unresolved_dispatch_tasks(&key.tenant, &key.client, unresolved)
+        .map_err(|_| FenceConfirmationError::InvalidDispatchWitness)?;
+    if witnessed.contains(key) {
+        return Err(FenceConfirmationError::UnresolvedDispatch);
+    }
+    Ok(confirmed)
+}
+
+fn unresolved_dispatch_tasks(
+    tenant: &TenantId,
+    client: &ClientId,
+    unresolved: impl IntoIterator<Item = DispatchIdentity>,
+) -> Result<BTreeSet<TaskKey>, RecoveryError> {
+    let mut witnessed = BTreeSet::new();
+    for (index, dispatch) in unresolved.into_iter().enumerate() {
+        if index >= MAX_ROWS {
+            return Err(RecoveryError::LimitReached);
+        }
+        if &dispatch.scope.tenant != tenant || &dispatch.scope.client != client {
+            return Err(RecoveryError::ScopeMismatch);
+        }
+        if dispatch.dispatch_digest == [0; 32] {
+            return Err(RecoveryError::InvalidDispatchWitness);
+        }
+        // A stale row can trail an attempt ahead of it or still look queued
+        // while an older uncertain attempt remains. Neither warrants requeue.
+        witnessed.insert(dispatch.scope);
+    }
+    Ok(witnessed)
+}
+
 pub fn plan_scope(
     tenant: &TenantId,
     client: &ClientId,
@@ -254,21 +301,7 @@ pub fn plan_scope_with_dispatch_witnesses(
     if current_epoch < recovered_epoch {
         return Err(RecoveryError::EpochRegressed);
     }
-    let mut witnessed = std::collections::BTreeSet::new();
-    for (index, dispatch) in unresolved.into_iter().enumerate() {
-        if index >= MAX_ROWS {
-            return Err(RecoveryError::LimitReached);
-        }
-        if &dispatch.scope.tenant != tenant || &dispatch.scope.client != client {
-            return Err(RecoveryError::ScopeMismatch);
-        }
-        if dispatch.dispatch_digest == [0; 32] {
-            return Err(RecoveryError::InvalidDispatchWitness);
-        }
-        // A stale row can trail an attempt ahead of it or still look queued
-        // while an older uncertain attempt remains. Neither warrants requeue.
-        witnessed.insert(dispatch.scope);
-    }
+    let witnessed = unresolved_dispatch_tasks(tenant, client, unresolved)?;
     let mut plan = BTreeMap::new();
     for row in rows {
         if plan.len() >= MAX_ROWS {

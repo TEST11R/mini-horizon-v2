@@ -598,3 +598,86 @@ fn malformed_foreign_or_oversized_unresolved_dispatch_evidence_refuses_the_plan(
         Err(RecoveryError::LimitReached)
     );
 }
+
+#[test]
+fn late_unresolved_dispatch_denies_confirmation_despite_a_committed_fence() {
+    use mini_horizon_v2::recovery::{
+        DispatchIdentity, FenceConfirmationError, QueuedFenceReceipt, QueuedFenceWrite,
+        confirm_queued_fence_with_dispatch_witnesses,
+    };
+    let queued = sample(71, RecordedState::Queued);
+    let plan = plan_scope(
+        &queued.key.tenant,
+        &queued.key.client,
+        n(3),
+        n(3),
+        [queued.clone()],
+    )
+    .unwrap();
+    let proposal = plan.guard_queued_fence(n(3), &queued).unwrap();
+    let fresh = RecoveredRow {
+        row_revision: n(7),
+        last_attempt: proposal.fence(),
+        ..queued.clone()
+    };
+    let write = QueuedFenceWrite {
+        proposal,
+        request_id: [10; 16],
+    };
+    let receipt = QueuedFenceReceipt {
+        write: write.clone(),
+        written_revision: fresh.row_revision,
+    };
+    let unresolved = DispatchIdentity {
+        scope: queued.key.clone(),
+        attempt: queued.last_attempt,
+        dispatch_digest: [7; 32],
+    };
+    let result = |witness| {
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            Some(&receipt),
+            n(3),
+            &fresh,
+            [11; 16],
+            [witness],
+        )
+    };
+    assert_eq!(
+        result(unresolved.clone()),
+        Err(FenceConfirmationError::UnresolvedDispatch)
+    );
+    let unrelated = DispatchIdentity {
+        scope: sample(72, RecordedState::Queued).key,
+        ..unresolved.clone()
+    };
+    assert_eq!(
+        result(unrelated).unwrap().current_condition(),
+        (&fresh.key, n(3), n(7), n(10))
+    );
+    let mut foreign = unresolved.clone();
+    foreign.scope.tenant = TenantId::new("tenant.b").unwrap();
+    assert_eq!(
+        result(foreign),
+        Err(FenceConfirmationError::InvalidDispatchWitness)
+    );
+    let malformed = DispatchIdentity {
+        dispatch_digest: [0; 32],
+        ..unresolved.clone()
+    };
+    assert_eq!(
+        result(malformed),
+        Err(FenceConfirmationError::InvalidDispatchWitness)
+    );
+    assert_eq!(
+        confirm_queued_fence_with_dispatch_witnesses(
+            &write,
+            None,
+            n(3),
+            &fresh,
+            [11; 16],
+            [unresolved]
+        ),
+        Err(FenceConfirmationError::MissingReceipt)
+    );
+}

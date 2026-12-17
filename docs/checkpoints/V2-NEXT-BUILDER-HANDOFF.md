@@ -5,6 +5,20 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: late unresolved dispatch can deny a confirmed requeue fence
+
+[Build 6 late dispatch witness](../build-log/BUILD-006-LATE-UNRESOLVED-DISPATCH.md)
+adds a post-write check for newly observed unresolved dispatch evidence.
+The existing exact native receipt and fresh row must still match. Even
+then, an authenticated witness for the same scoped task blocks new
+admission consideration. Invalid evidence rejects the confirmation, while a
+valid witness for a different task does not change it.
+
+Next: prove that the actual private Terminal journal observation still
+blocks consideration at this later gate, and independently qualify the
+real storage and owner receipt path. A local confirmation never reserves
+or starts work. Live app approval and independent closure remain separate.
+
 ## Latest: the actual Terminal claim keeps same-epoch recovery unresolved
 
 [Build 8 same-epoch journal witness](../build-log/BUILD-008-TERMINAL-SAME-EPOCH-RECOVERY-WITNESS.md)
