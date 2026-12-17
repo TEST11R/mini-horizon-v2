@@ -5,6 +5,10 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: offline recovery build reproduced byte for byte
+
+On srv22075, two clean source/build paths produced byte-for-byte equal locked offline Rust 1.85.0 release artifacts from `aa965d179448f19c8ea34bcabda00c0e7c4163ef`. `sh ci/check-reproducible.sh` exited 0; the compiled example was not executed. This establishes reproducibility of these exact bytes, not a signed bundle or a qualified provider run. [Exact artifact hashes](../build-log/BUILD-000-PREFENCE-RELEASE-REPRODUCIBILITY.md).
+
 ## Latest: check dispatch evidence before proposing a recovery fence
 
 A witness-aware caller can now refresh independently authenticated dispatch evidence before proposing a queued recovery fence. A matching unresolved dispatch, unreadable evidence, or invalid scope prevents the proposal. Existing native compare and separate post-write observation remain mandatory; no proposal authorizes retry or dispatch.
