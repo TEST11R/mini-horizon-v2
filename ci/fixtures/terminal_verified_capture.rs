@@ -1,7 +1,14 @@
-use arcum_domain::execution_authority::{
-    operation_digest, verify_exact_lease, Actor, Binding, Capability, CurrentAuthority, Lease, Mode,
+use arcum_domain::common_authority::{
+    prepare_authority, AuthorityInput, Caller, Connection, Connector, ExecutionPolicy, Grant,
+    Issuer, OperatingPolicy, Subject, Target, Tool,
 };
+use arcum_domain::execution_authority::{
+    verify_exact_lease, Capability, CurrentAuthority, Lease, Mode,
+};
+use arcum_domain::inventory::{InventoryResource, ResourceType};
+use arcum_domain::organization::Organization;
 use arcum_domain::read_wire::{receive_reply, send_reply, Receipt, ResultState, SignedReply};
+use arcum_domain::ship::{ShipMembership, ShipMemberships, ShipRole};
 use arcum_domain::typed_read::{ReadDispatch, ReadRequest};
 use ed25519_dalek::{Signer, SigningKey};
 use mini_horizon_v2::bindings::{
@@ -13,8 +20,7 @@ use mini_horizon_v2::contracts::{
     ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
 };
 use mini_horizon_v2::local_runtime::{
-    LocalRuntime, NativeCapturedExactSubmission, NativeCapturedPreviewSubmission,
-    NativeCapturedWindowSubmission,
+    LocalRuntime, NativeCapturedExactSubmission, NativeCapturedWindowSubmission,
 };
 use mini_horizon_v2::native_host::{HostCapacity, NativeHost};
 use mini_horizon_v2::tasks::{SnapshotRead, SnapshotReadMode, Start, TaskState};
@@ -120,39 +126,154 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         length: 4,
         expected_identity: file_identity,
     };
-    let binding = Binding {
-        ship: id(1),
-        actor_kind: Actor::Member,
-        actor: id(2),
-        membership_or_delegation: id(3),
-        authority_revision: 2,
-        grant: id(4),
-        grant_revision: 3,
+    let ship = id(1);
+    let resource_type = ResourceType {
+        id: "fixture-device".into(),
+        version: 1,
+    };
+    let resource = InventoryResource {
+        id: id(5),
+        ship_id: ship,
+        resource_type: resource_type.clone(),
+        name: "Fixture only".into(),
+        revision: 5,
+    };
+    let member = |user_id, membership, role, active| ShipMembership {
+        id: membership,
+        user_id,
+        ship_id: ship,
+        role,
+        active,
+        revision: 2,
+    };
+    let membership_snapshot = |active| {
+        ShipMemberships::validate(
+            ship,
+            4,
+            vec![
+                member(id(2), id(3), ShipRole::Pilot, active),
+                member(id(14), id(15), ShipRole::Pilot, true),
+                member(id(16), id(17), ShipRole::Master, true),
+            ],
+        )
+        .unwrap()
+    };
+    let members = membership_snapshot(true);
+    let actor = members.select(id(2)).unwrap();
+    let other = members.select(id(14)).unwrap();
+    let org = Organization::from_snapshot(
+        ship,
+        1,
+        4,
+        std::slice::from_ref(&resource),
+        vec![],
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let grant = Grant {
+        id: id(4),
+        ship,
+        subject: Subject::Member(id(3)),
+        subject_revision: 2,
+        target: Target::Resource(resource.id),
+        capability: Capability::FilesRead,
+        revision: 3,
         policy_revision: 4,
-        resource: id(5),
-        resource_revision: 5,
-        connector: id(6),
-        connector_generation: 6,
-        issuer: id(7),
-        issuer_generation: 7,
-        tool: id(8),
-        tool_version: 8,
+        expires: 160,
+        active: true,
+    };
+    let policy = OperatingPolicy {
+        ship,
+        mode: Mode::Ready,
+        revision: 4,
+        changed_by: id(16),
+        changed_at: 90,
+        reason: id(18),
+    };
+    let execution = ExecutionPolicy {
+        ship,
+        resource: resource.id,
+        capability: Capability::FilesRead,
+        revision: 1,
+        policy_revision: 4,
+        max_lease_seconds: 30,
+        concurrency_limit: 1,
+        maintenance_allowed: false,
+        active: true,
+    };
+    let tool = Tool {
+        id: id(8),
+        resource_type,
+        version: 8,
         adapter: id(9),
         adapter_version: 9,
         capability: Capability::FilesRead,
-        operation_digest: operation_digest(&operation.canonical_bytes().unwrap()),
-        job: id(10),
-    };
-    let current = CurrentAuthority {
-        binding: binding.clone(),
-        issuer_public_key: issuer.verifying_key().to_bytes(),
         active: true,
-        mode: Mode::Ready,
-        read_only: true,
-        maintenance_allowed: false,
-        valid_until: 160,
-        max_lease_seconds: 30,
     };
+    let connector = Connector {
+        id: id(6),
+        ship,
+        resource: resource.id,
+        generation: 6,
+        read_only: true,
+        capabilities: vec![Capability::FilesRead],
+        active: true,
+        valid_until: 160,
+    };
+    let connection = Connection {
+        id: id(19),
+        ship,
+        resource: resource.id,
+        connector: connector.id,
+        generation: 6,
+        host_identity: [71; 32],
+        observed_host_identity: [71; 32],
+        allocation: None,
+        revision: 1,
+        active: true,
+    };
+    let issuer_record = Issuer {
+        id: id(7),
+        ship,
+        generation: 7,
+        public_key: issuer.verifying_key().to_bytes(),
+        expires: 160,
+        active: true,
+    };
+    let parameters = operation.canonical_bytes().unwrap();
+    let resolve = |members, ctx, grants, connector, connection, now| {
+        prepare_authority(AuthorityInput {
+            members,
+            org: &org,
+            caller: Caller::Member(ctx),
+            resource: &resource,
+            rented: false,
+            resource_active: true,
+            grants,
+            grant_id: id(4),
+            operating: &policy,
+            execution: &execution,
+            tool: &tool,
+            connector,
+            connection,
+            issuer: &issuer_record,
+            canonical_parameters: &parameters,
+            job: id(10),
+            now,
+            active_jobs: 0,
+        })
+    };
+    let current = resolve(
+        &members,
+        &actor,
+        std::slice::from_ref(&grant),
+        &connector,
+        &connection,
+        100,
+    )
+    .unwrap();
+    let binding = current.binding.clone();
     let dispatch = ReadDispatch {
         lease: Lease {
             binding,
@@ -198,12 +319,68 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
     let mut changed = dispatch.clone();
     changed.request = id(13);
     assert!(verify(&changed, &decoded, &current, 105).is_none());
-    let mut changed_actor = current.clone();
-    changed_actor.binding.actor = id(14);
-    assert!(verify(&dispatch, &decoded, &changed_actor, 105).is_none());
-    let mut revoked = current.clone();
+    assert!(resolve(
+        &members,
+        &other,
+        std::slice::from_ref(&grant),
+        &connector,
+        &connection,
+        105
+    )
+    .is_err());
+    let withdrawn = membership_snapshot(false);
+    assert!(resolve(
+        &withdrawn,
+        &actor,
+        std::slice::from_ref(&grant),
+        &connector,
+        &connection,
+        105
+    )
+    .is_err());
+    let mut revoked = grant.clone();
     revoked.active = false;
-    assert!(verify(&dispatch, &decoded, &revoked, 105).is_none());
+    assert!(resolve(
+        &members,
+        &actor,
+        std::slice::from_ref(&revoked),
+        &connector,
+        &connection,
+        105
+    )
+    .is_err());
+    let mut rotated = connector.clone();
+    rotated.generation += 1;
+    assert!(resolve(
+        &members,
+        &actor,
+        std::slice::from_ref(&grant),
+        &rotated,
+        &connection,
+        105
+    )
+    .is_err());
+    let mut current_connection = connection.clone();
+    current_connection.generation = rotated.generation;
+    let current_other_device = resolve(
+        &members,
+        &actor,
+        std::slice::from_ref(&grant),
+        &rotated,
+        &current_connection,
+        105,
+    )
+    .unwrap();
+    assert!(verify(&dispatch, &decoded, &current_other_device, 105).is_none());
+    let still_current = resolve(
+        &members,
+        &actor,
+        std::slice::from_ref(&grant),
+        &connector,
+        &connection,
+        105,
+    )
+    .unwrap();
     assert!(verify(&dispatch, &decoded, &current, 130).is_none());
     let mut tampered = decoded.clone();
     if let Some(first) = tampered.output.first_mut() {
@@ -212,7 +389,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         tampered.output.push(b'X');
     }
     assert!(verify(&dispatch, &tampered, &current, 105).is_none());
-    let (read, verified_pin, bytes) = verify(&dispatch, &decoded, &current, 105).unwrap();
+    let (read, verified_pin, bytes) = verify(&dispatch, &decoded, &still_current, 105).unwrap();
 
     let tenant = TenantId::new("fixture.tenant").unwrap();
     let app = ClientId::new("fixture.terminal").unwrap();

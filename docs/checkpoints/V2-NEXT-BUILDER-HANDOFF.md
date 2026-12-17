@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed read verification uses current Terminal membership
+
+[Build 8 current authority](../build-log/BUILD-008-TERMINAL-CURRENT-MEMBERSHIP.md)
+rebuilds the Terminal lease binding with the actual product-domain authority
+function before delivery. The tests supply local records for a Ship, its
+memberships and resource grant, issuer, and connector. Withdrawing a member
+or revoking the grant blocks the result; a newly valid connector generation
+cannot accept an old signed reply. The exact and preview contracts remain
+separate under the native host. No production authority was involved.
+
+Next: have the application boundary obtain these records from verified
+enrollment and current authenticated Ship context, never from request data.
+Real qualification still needs a correctly enrolled publisher/client and
+device, one authorized FileStat and signed read, and separately observed
+closure. Keep live routing disabled until then.
+
 ## Latest: signed short and empty replies stay distinct from exact reads
 
 [Build 8 signed preview](../build-log/BUILD-008-TERMINAL-SIGNED-PREVIEW.md)
