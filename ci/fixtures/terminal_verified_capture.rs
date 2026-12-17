@@ -2,6 +2,9 @@ use arcum_domain::common_authority::{
     prepare_authority, AuthorityInput, Caller, Connection, Connector, ExecutionPolicy, Grant,
     Issuer, OperatingPolicy, Subject, Target, Tool,
 };
+use arcum_domain::enrollment::{
+    claim, signing_bytes, Ceiling, Claim, ClaimOutcome, Generation, Ticket, TicketState,
+};
 use arcum_domain::execution_authority::{
     verify_exact_lease, Capability, CurrentAuthority, Lease, Mode,
 };
@@ -115,11 +118,79 @@ fn terminal_signed_short_and_empty_replies_are_previews_without_eof_claim() {
     signed_result_enters_native_custody(None, b"");
 }
 
+// Model only the enrollment decision. No durable spend transaction is performed.
+fn candidate_enrollment(
+    device: &SigningKey,
+    current: Option<&Generation>,
+    ship: Uuid,
+    resource: Uuid,
+    connector: Uuid,
+    n: u128,
+) -> Generation {
+    let id = |v| Uuid::from_u128(v);
+    let test_secret = [72; 32];
+    let public_key = device.verifying_key().to_bytes();
+    let ceiling = Ceiling {
+        read_only: true,
+        capabilities: vec![Capability::FilesRead],
+    };
+    let ticket = Ticket {
+        id: id(n),
+        ship,
+        resource,
+        token_hash: arcum_domain::token_hash(&test_secret),
+        device_public_key: public_key,
+        resource_revision: 5,
+        expires: 145,
+        policy_revision: 4,
+        revision: 1,
+        expected_generation: current.map(|g| g.generation),
+        ceiling: ceiling.clone(),
+        state: TicketState::Open,
+    };
+    let request = Claim {
+        request: id(n + 1),
+        generation_id: id(n + 2),
+        connector,
+        public_key,
+        ceiling,
+    };
+    let signed = device.sign(&signing_bytes(&ticket, &request)).to_bytes();
+    let incorrectly_signed = SigningKey::from_bytes(&[100; 32])
+        .sign(&signing_bytes(&ticket, &request))
+        .to_bytes();
+    assert!(claim(
+        &ticket,
+        current,
+        4,
+        &test_secret,
+        &request,
+        &incorrectly_signed,
+        98
+    )
+    .is_err());
+    let ClaimOutcome::Commit {
+        active,
+        retired,
+        spent_ticket,
+        ..
+    } = claim(&ticket, current, 4, &test_secret, &request, &signed, 98).unwrap()
+    else {
+        panic!("expected the product enrollment decision to propose a commit");
+    };
+    assert!(matches!(spent_ticket.state, TicketState::Spent(_)));
+    assert_eq!(
+        retired.as_ref().map(|g| (g.public_key, g.active)),
+        current.map(|g| (g.public_key, false))
+    );
+    assert_eq!(active.public_key, public_key);
+    active
+}
+
 fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: &[u8]) {
     let id = |n| Uuid::from_u128(n);
     let issuer = SigningKey::from_bytes(&[61; 32]);
     let device = SigningKey::from_bytes(&[62; 32]);
-    let device_key = device.verifying_key().to_bytes();
     let operation = ReadRequest::FileRead {
         path: "fixture-only.txt".into(),
         offset: 4096,
@@ -211,14 +282,15 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         capability: Capability::FilesRead,
         active: true,
     };
+    let enrolled = candidate_enrollment(&device, None, ship, resource.id, id(6), 30);
     let connector = Connector {
-        id: id(6),
-        ship,
-        resource: resource.id,
-        generation: 6,
-        read_only: true,
-        capabilities: vec![Capability::FilesRead],
-        active: true,
+        id: enrolled.connector,
+        ship: enrolled.ship,
+        resource: enrolled.resource,
+        generation: enrolled.generation,
+        read_only: enrolled.ceiling.read_only,
+        capabilities: enrolled.ceiling.capabilities.clone(),
+        active: enrolled.active,
         valid_until: 160,
     };
     let connection = Connection {
@@ -226,7 +298,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         ship,
         resource: resource.id,
         connector: connector.id,
-        generation: 6,
+        generation: enrolled.generation,
         host_identity: [71; 32],
         observed_host_identity: [71; 32],
         allocation: None,
@@ -312,7 +384,7 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             &dispatch_signature,
             response,
             scope,
-            &device_key,
+            &enrolled.public_key,
             now,
         )
     };
@@ -349,8 +421,18 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         105
     )
     .is_err());
+    let replacement_key = SigningKey::from_bytes(&[70; 32]);
+    let replacement = candidate_enrollment(
+        &replacement_key,
+        Some(&enrolled),
+        ship,
+        resource.id,
+        connector.id,
+        40,
+    );
+    assert_ne!(replacement.public_key, enrolled.public_key);
     let mut rotated = connector.clone();
-    rotated.generation += 1;
+    rotated.generation = replacement.generation;
     assert!(resolve(
         &members,
         &actor,
@@ -371,6 +453,9 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
         105,
     )
     .unwrap();
+    assert!(decoded
+        .verify(&dispatch, &replacement.public_key, 105)
+        .is_err());
     assert!(verify(&dispatch, &decoded, &current_other_device, 105).is_none());
     let still_current = resolve(
         &members,

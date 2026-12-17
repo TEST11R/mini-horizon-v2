@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: signed producer key comes from the Terminal enrollment decision
+
+[Build 8 connector enrollment decision](../build-log/BUILD-008-TERMINAL-CONNECTOR-ENROLLMENT-DECISION.md)
+composes Terminal's real connector claim and replacement rules with its
+current membership and signed-read verifier. The lab uses the key,
+generation, and read-only ceiling returned by the claim decision. A
+different proof key cannot claim the ticket, and a valid replacement
+does not authorize an old signed reply. Ticket spending and retirement are
+returned candidates, not persisted production records.
+
+Next: find the authoritative application publisher and client enrollment
+record used by the deployed Terminal and Arcum Auth. Keep app identity
+distinct from the connector generation. Do not enable the production
+selector until live current Ship-grant, FileStat and signed read closure are
+verified, along with the existing isolation and storage gates.
+
 ## Latest: signed read verification uses current Terminal membership
 
 [Build 8 current authority](../build-log/BUILD-008-TERMINAL-CURRENT-MEMBERSHIP.md)
