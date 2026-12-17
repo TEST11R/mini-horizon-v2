@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: native inline result expiry
+
+Both native inline observation surfaces apply the existing exclusive task deadline after checking current grant. Expired arithmetic output is withheld, while an authorized caller can still see the terminal state and event history until collection. An unrelated app is still denied. Snapshot bytes retain their unchanged expiration rules. No new external operation or live gate was tested.
+
+- srv22075, Rust 1.85.0, `sh ci/check.sh` with locked offline dependencies and Git disabled: exit 0, formatting, strict Clippy, 76 tests across 12 suites, optimized release. Stage `/mnt/arcum-lab/mini-horizon-v2/dot-build-inline-result-expiry`, logs `.build-tools/ci-dot-inline-result-expiry/{output,exit}`. See the [exact build report](../build-log/BUILD-004-NATIVE-INLINE-RESULT-EXPIRY.md).
+
 ## Latest: retain durable provider intent on uncertain handoff
 
 - The Opt-in `with_audited_handoff` returns the acknowledged intent with the backend outcome, even when that outcome is an error. A refusal before handoff still does not return a dispatch result. Treat uncertainty as evidence to reconcile, not permission to retry.

@@ -502,6 +502,63 @@ fn native_progress_replay_is_incremental_and_reauthorized() {
 }
 
 #[test]
+fn inline_result_expires_after_authorization_without_discarding_progress() {
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, one, two) = setup(&authority);
+    let requirement = &one.requirements[0];
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut app = runtime.client(&one, b"app-one").unwrap();
+    let binding = app
+        .bind(BindRequest {
+            capability: &requirement.capability,
+            operation: requirement.operations.first().unwrap(),
+        })
+        .unwrap();
+    let ticket = app
+        .submit(
+            binding,
+            NonZeroU64::MIN,
+            CheckedAdd {
+                left: 20,
+                right: 22,
+            },
+            deadline,
+        )
+        .unwrap();
+    let Start::Started(attempt) = runtime.start_native(&one, b"app-one", &ticket).unwrap() else {
+        panic!("fixture must start before expiry");
+    };
+    assert_eq!(
+        runtime.finish_native(&one, b"app-one", &attempt),
+        Ok(TaskState::Completed)
+    );
+
+    let mut owner = runtime.client(&one, b"app-one").unwrap();
+    assert_eq!(owner.observe(&ticket), Ok((TaskState::Completed, Some(42))));
+    let before = owner.snapshot(&ticket).unwrap();
+    let events = owner.progress(&ticket).unwrap();
+    assert_eq!(before.result, Some(42));
+
+    // The verifier returns successfully, but the result expires while it
+    // is checking the grant. Neither observation surface may publish it.
+    authority.on_check.set(Some((1, deadline)));
+    assert_eq!(owner.observe(&ticket), Ok((TaskState::Completed, None)));
+    assert_eq!(
+        owner.snapshot(&ticket),
+        Ok(TaskSnapshot {
+            result: None,
+            ..before
+        })
+    );
+    assert_eq!(owner.progress(&ticket), Ok(events));
+    let mut other = runtime.client(&two, b"app-two").unwrap();
+    assert_eq!(
+        other.observe(&ticket),
+        Err(TaskError::Binding(BindingError::Denied))
+    );
+}
+
+#[test]
 fn a_saturated_native_start_reclaims_an_expired_slot_without_replaying_it() {
     let authority = FixtureAuthority::enabled();
     let (mut runtime, one, two) = setup(&authority);

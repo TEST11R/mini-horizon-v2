@@ -255,6 +255,12 @@ struct Task {
 }
 
 impl Task {
+    /// A result is live only through the same exclusive deadline used
+    /// by native snapshot reads. Progress metadata is retained separately.
+    fn visible_result(&self, now: Instant) -> Option<u64> {
+        self.result.filter(|_| retained(self.deadline, now))
+    }
+
     fn discard_snapshot(&mut self) {
         if matches!(self.input, TaskWork::Snapshot { .. }) {
             self.input = TaskWork::DiscardedSnapshot;
@@ -576,7 +582,7 @@ impl NativeQueue {
     ) -> Result<(TaskState, Option<u64>), TaskError> {
         self.verify_ticket(access, ticket)?;
         let task = self.tasks.get(&ticket.id).ok_or(TaskError::Missing)?;
-        Ok((task.state, task.result))
+        Ok((task.state, task.visible_result(Instant::now())))
     }
 
     pub fn snapshot(
@@ -589,7 +595,7 @@ impl NativeQueue {
         Ok(TaskSnapshot {
             revision: task.events.len() as u64,
             state: task.state,
-            result: task.result,
+            result: task.visible_result(Instant::now()),
         })
     }
 
