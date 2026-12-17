@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: replacing a disabled provider releases older native reservations
+
+Successful replacement of a disabled provider now releases local native reservations associated with older generations of that same tenant/provider. The replacement receipt reports completed and pending local cleanup. A rejected replacement still leaves native reservations alone. This does not prove any external process or remote operation stopped.
+
+srv22075 locked offline Rust 1.85.0 `sh ci/check.sh`, Git disabled, exited 0: format, strict Clippy, 84 tests across 12 suites, and optimized release. The extended replacement regression holds the only native slot before replacement, proves it is released, denies stale completion, then runs a freshly qualified task. See [the exact build report](../build-log/BUILD-003-REPLACEMENT-NATIVE-RESERVATION-CLEANUP.md).
+
 ## Latest: provider replacement release reproduced byte for byte
 
 Two clean locked offline Rust 1.85.0 builds on srv22075 produced byte-for-byte identical release library and provider lab example at the exact provider-replacement source (`58640d9` and the test-only `d472eef` successor). The script exited 0 with Git disabled; the example was compiled, not run. This is not a signed package or service qualification. See [both artifact hashes](../build-log/BUILD-000-PROVIDER-REPLACEMENT-REPRODUCIBILITY.md).

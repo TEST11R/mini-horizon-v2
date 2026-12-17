@@ -5,7 +5,7 @@ use crate::bindings::{
     AppContext, Binding, BindingError, BindingManager, OperationAuthority, ResourceScope,
 };
 use crate::bootstrap::{ApplicationClients, VerifiedApp};
-use crate::contracts::{ClientId, TenantId};
+use crate::contracts::{ClientId, ProviderId, TenantId};
 use crate::native_host::{HostUsage, NativeHost, Reservation, ReservationError, ResourceRequest};
 use crate::registry::Catalogues;
 use sha2::{Digest, Sha256};
@@ -759,13 +759,34 @@ impl NativeQueue {
         app: &VerifiedApp,
         old_revision: NonZeroU64,
     ) -> NativeCleanup {
+        self.drain_matching(|binding| {
+            let scope = binding.scope();
+            scope.tenant == app.tenant
+                && scope.client == app.client
+                && binding.client_revision() == old_revision
+        })
+    }
+
+    /// Release only local reservations for this tenant/provider's older
+    /// generations; no provider process or external task is stopped here.
+    pub(crate) fn drain_replaced_provider(
+        &mut self,
+        tenant: &TenantId,
+        provider: &ProviderId,
+        replacement_generation: NonZeroU64,
+    ) -> NativeCleanup {
+        self.drain_matching(|binding| {
+            let scope = binding.scope();
+            &scope.tenant == tenant
+                && &scope.provider == provider
+                && scope.provider_generation < replacement_generation
+        })
+    }
+
+    fn drain_matching(&mut self, matches_binding: impl Fn(&Binding) -> bool) -> NativeCleanup {
         let mut cleanup = NativeCleanup::default();
         for task in self.tasks.values_mut() {
-            let scope = task.binding.scope();
-            if scope.tenant == app.tenant
-                && scope.client == app.client
-                && task.binding.client_revision() == old_revision
-            {
+            if matches_binding(&task.binding) {
                 if matches!(task.state, TaskState::Queued | TaskState::Running) {
                     if Self::cancel_active(&mut self.host, task).is_err() {
                         cleanup.pending += 1;

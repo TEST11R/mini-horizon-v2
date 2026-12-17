@@ -78,6 +78,7 @@ pub struct ClientTransition {
 pub struct ProviderReplacement {
     pub catalogue_revision: NonZeroU64,
     pub provider_generation: NonZeroU64,
+    pub native_cleanup: NativeCleanup,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,6 +189,7 @@ impl<'trust> LocalRuntime<'trust> {
     /// Trusted embedding only. Update compatible metadata and replace a
     /// disabled installation together. Both revisions must be current.
     /// The replacement starts unqualified and cannot serve operations.
+    /// Only old local task custody is cleaned up, not provider processes.
     pub fn replace_disabled_provider(
         &mut self,
         tenant: &TenantId,
@@ -208,6 +210,11 @@ impl<'trust> LocalRuntime<'trust> {
         Ok(ProviderReplacement {
             catalogue_revision: metadata.commit(),
             provider_generation,
+            native_cleanup: self.tasks.drain_replaced_provider(
+                tenant,
+                &provider,
+                provider_generation,
+            ),
         })
     }
 

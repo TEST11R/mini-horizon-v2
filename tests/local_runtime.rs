@@ -708,6 +708,12 @@ fn provider_metadata_and_generation_replace_together_only_when_disabled() {
         .clone();
     let mut candidate = current.descriptor.clone();
     candidate.implementation_version.minor += 1;
+    let pending = submit(&mut runtime, &app, b"app-one", 2, 20);
+    let Start::Started(pre_replacement) = runtime.start_native(&app, b"app-one", &pending).unwrap()
+    else {
+        panic!("the original provider must hold the only native slot");
+    };
+    assert_eq!(runtime.native_usage().active_reservations, 1);
     assert_eq!(
         runtime.replace_disabled_provider(
             &tenant,
@@ -777,8 +783,17 @@ fn provider_metadata_and_generation_replace_together_only_when_disabled() {
         ),
         Ok(ProviderReplacement {
             catalogue_revision: two,
-            provider_generation: four
+            provider_generation: four,
+            native_cleanup: NativeCleanup {
+                cancelled: 1,
+                pending: 0
+            },
         })
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert_eq!(
+        runtime.finish_native(&app, b"app-one", &pre_replacement),
+        Err(TaskError::Binding(BindingError::Stale))
     );
     let recorded = runtime
         .configure()
@@ -872,6 +887,7 @@ fn provider_metadata_and_generation_replace_together_only_when_disabled() {
         )
         .unwrap();
     assert_eq!(rolled_back.catalogue_revision, three);
+    assert_eq!(rolled_back.native_cleanup, NativeCleanup::default());
     assert!(rolled_back.provider_generation > enabled);
     assert_eq!(
         runtime
