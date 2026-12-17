@@ -1,5 +1,7 @@
 # Mini Horizon V2: continuation prompt for the next builder
 
+For what counts as a first live pilot versus release of both products, start with [Pilot and release acceptance](V2-PILOT-AND-RELEASE-ACCEPTANCE.md).
+
 Read [the active build directive](V2-CONTINUOUS-BUILD-BUILDER-PROMPT.md)
 first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
