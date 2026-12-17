@@ -200,9 +200,10 @@ impl<'trust> LocalRuntime<'trust> {
     }
 
     /// Record a trusted health/qualification observation for this exact
-    /// generation. Losing qualification while enabled disables and drains
-    /// local work in the same call. A positive observation never enables a
-    /// provider; the trusted embedding still owns verification and activation.
+    /// generation. Losing qualification while enabled or draining disables
+    /// the provider and cleans up local work in the same call. A positive
+    /// observation never enables a provider; the trusted embedding still
+    /// owns verification and activation.
     pub fn observe_provider_health(
         &mut self,
         tenant: &TenantId,

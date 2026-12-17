@@ -247,8 +247,11 @@ impl BindingManager {
         healthy: bool,
         qualified: bool,
     ) -> Result<Option<NonZeroU64>, BindingError> {
-        let enabled = self.get_mut(tenant, provider, expected)?.state == ProviderState::Enabled;
-        if enabled && !qualified {
+        let serving_or_draining = matches!(
+            self.get_mut(tenant, provider, expected)?.state,
+            ProviderState::Enabled | ProviderState::Draining
+        );
+        if serving_or_draining && !qualified {
             return self
                 .transition(tenant, provider, expected, ProviderState::Disabled)
                 .map(Some);

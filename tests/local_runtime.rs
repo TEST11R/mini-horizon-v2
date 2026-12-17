@@ -2793,3 +2793,90 @@ fn deployment_pin_rejects_a_replaced_identical_manifest_and_unrelated_proofs() {
         Ok(current)
     );
 }
+
+#[test]
+fn qualification_loss_while_draining_cleans_up_without_reopening_ids() {
+    use mini_horizon_v2::local_runtime::ProviderHealthUpdate;
+
+    let authority = FixtureAuthority::enabled();
+    let (mut runtime, app, _) = setup(&authority);
+    let tenant = TenantId::new("fixture.tenant").unwrap();
+    let provider = ProviderId::new("arcum.host.native").unwrap();
+    let enabled = NonZeroU64::new(2).unwrap();
+    let draining = NonZeroU64::new(3).unwrap();
+    let disabled = NonZeroU64::new(4).unwrap();
+    let ticket = submit(&mut runtime, &app, b"app-one", 1, 8);
+    let Start::Started(attempt) = runtime.start_native(&app, b"app-one", &ticket).unwrap() else {
+        panic!("fixture must hold one native slot");
+    };
+    assert_eq!(
+        runtime
+            .configure()
+            .1
+            .transition(&tenant, &provider, enabled, ProviderState::Draining),
+        Ok(draining)
+    );
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, draining, true, true),
+        Ok(ProviderHealthUpdate {
+            provider_generation: draining,
+            disabled_by_observation: false,
+            native_cleanup: NativeCleanup::default(),
+        })
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 1);
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, draining, false, false),
+        Ok(ProviderHealthUpdate {
+            provider_generation: disabled,
+            disabled_by_observation: true,
+            native_cleanup: NativeCleanup {
+                cancelled: 1,
+                pending: 0
+            },
+        })
+    );
+    assert_eq!(runtime.native_usage().active_reservations, 0);
+    assert_eq!(
+        runtime.finish_native(&app, b"app-one", &attempt),
+        Err(TaskError::Binding(BindingError::Stale))
+    );
+    assert_eq!(
+        runtime.observe_provider_health(&tenant, &provider, draining, true, true),
+        Err(BindingError::Stale)
+    );
+    assert!(
+        !runtime
+            .observe_provider_health(&tenant, &provider, disabled, true, true)
+            .unwrap()
+            .disabled_by_observation
+    );
+    let req = &app.requirements[0];
+    let ask = || BindRequest {
+        capability: &req.capability,
+        operation: req.operations.first().unwrap(),
+    };
+    assert!(matches!(
+        runtime.client(&app, b"app-one").unwrap().bind(ask()),
+        Err(BindingError::Denied)
+    ));
+    assert_eq!(
+        runtime
+            .configure()
+            .1
+            .transition(&tenant, &provider, disabled, ProviderState::Enabled),
+        Ok(NonZeroU64::new(5).unwrap())
+    );
+    let mut client = runtime.client(&app, b"app-one").unwrap();
+    let binding = client.bind(ask()).unwrap();
+    assert!(matches!(
+        client.submit(
+            binding,
+            NonZeroU64::MIN,
+            CheckedAdd { left: 8, right: 1 },
+            Instant::now() + Duration::from_secs(5)
+        ),
+        Err(TaskError::Binding(BindingError::Stale))
+    ));
+    let _ = submit(&mut runtime, &app, b"app-one", 2, 8);
+}
