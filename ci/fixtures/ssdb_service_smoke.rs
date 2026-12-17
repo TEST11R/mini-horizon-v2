@@ -252,6 +252,8 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         task: NonZeroU64::new(10).unwrap(),
         ..task.clone()
     };
+    // NSOE batches are encoded in ascending row-ID order.
+    assert!(FENCE_WITNESS_ROW < fresh_task.task.get());
     let (write, first_observation) = with_service(&deployment, &apps, || {
         let stale = Session::open(&stale_path).unwrap();
         let refusal = stale.read([8; 16], 7, &[0, 1]);
@@ -333,14 +335,14 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
             .commit(
                 write.request_id,
                 &[
+                    Change::Insert {
+                        row: FENCE_WITNESS_ROW,
+                        values: &[ScalarRef::Text(&witness), ScalarRef::Integer(new_attempt)],
+                    },
                     Change::Update {
                         row: task.task.get(),
                         version: revision.get(),
                         values: &[ScalarRef::Text("queued"), ScalarRef::Integer(new_attempt)],
-                    },
-                    Change::Insert {
-                        row: FENCE_WITNESS_ROW,
-                        values: &[ScalarRef::Text(&witness), ScalarRef::Integer(new_attempt)],
                     },
                 ],
             )
@@ -388,17 +390,17 @@ fn enrolled_client_updates_only_its_own_disposable_scope() {
         let collision = session.commit(
             [23; 16],
             &[
-                Change::Update {
-                    row: task.task.get(),
-                    version: reopened.row_revision.get(),
-                    values: &[ScalarRef::Text("queued"), ScalarRef::Integer(99)],
-                },
                 Change::Insert {
                     row: FENCE_WITNESS_ROW,
                     values: &[
                         ScalarRef::Text("conflicting witness"),
                         ScalarRef::Integer(99),
                     ],
+                },
+                Change::Update {
+                    row: task.task.get(),
+                    version: reopened.row_revision.get(),
+                    values: &[ScalarRef::Text("queued"), ScalarRef::Integer(99)],
                 },
             ],
         );
@@ -944,7 +946,7 @@ fn ssdb_commit_generation_is_not_terminal_custody_confirmation() {
 }
 
 #[test]
-fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
+fn ssdb_activate_precommit_restore_after_completion_cannot_authorize_replay() {
     use mini_horizon_v2::recovery::{
         DispatchIdentity, IndependentClosure, QueuedFenceError, ReceiptDecision, RecoveryAction,
         reconcile_dispatch,
@@ -995,6 +997,10 @@ fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
 
     let backup = root.path().join("before-completion.bak");
     deploy::backup(&deployment, "restorebase", &backup).unwrap();
+    // Canonical deploy::restore verifies the generation against the source.
+    // Prepare the independent image while still at the verified backup point;
+    // activation/re-enrollment follows the later source-side commit.
+    deploy::restore(&deployment, "restorebase", &backup, "restorecopy").unwrap();
     with_service(&deployment, &["restorebase"], || {
         let s = Session::open(&original).unwrap();
         s.commit(
@@ -1027,7 +1033,9 @@ fn ssdb_restore_to_pre_commit_generation_cannot_authorize_replay() {
         ));
     });
 
-    deploy::restore(&deployment, "restorebase", &backup, "restorecopy").unwrap();
+    let stale = deploy::restore(&deployment, "restorebase", &backup, "rejectold");
+    assert!(matches!(stale, Err(ref e) if e.to_string().contains("failed verification")));
+    assert!(deploy::reconnect(&deployment, "rejectold", "rejectmapped").is_err());
     let mapped = deploy::reconnect(&deployment, "restorecopy", "restoremapped").unwrap();
     let new_epoch = NonZeroU64::new(Endpoint::read(&mapped).unwrap().epoch).unwrap();
     assert!(new_epoch > old_epoch);
