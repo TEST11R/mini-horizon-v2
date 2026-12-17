@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a signed Terminal reply still needs an independently observed end
+
+[Build 8 dedicated one-shot observer](../build-log/BUILD-008-TERMINAL-ONE-SHOT-OWNER-OBSERVATION.md)
+uses Terminal's exact dedicated-child helper. A live child returns a
+valid signed read reply, but closure is withheld and V2 remains waiting.
+Another exact operation on a separately dedicated child reaches actual
+successful exit, and the independent observation permits only terminal
+metadata consideration given a matching fixture commitment.
+
+This qualifies the one-shot helper, not the production owner. For the
+persistent worker, independently observe the end of that specific
+operation without exiting the worker, then qualify a second distinct
+operation through the same still-running worker. App provenance,
+current Ship and device authority, and real deployed owner custody are
+still separate live gates.
+
 ## Latest: unavailable witness observation cannot be treated as empty
 
 [Build 6 witness read unavailable](../build-log/BUILD-006-WITNESS-READ-UNAVAILABLE.md)
