@@ -28,9 +28,13 @@ pub struct Record<D> {
 
 type Registry<K, D> = BTreeMap<(TenantId, K), Record<D>>;
 
+const MAX_CLIENTS: usize = 4096;
+const MAX_CLIENTS_PER_TENANT: usize = 256;
+
 #[derive(Default)]
 pub struct Catalogues {
     clients: Registry<ClientId, ClientDescriptor>,
+    client_counts: BTreeMap<TenantId, usize>,
     capabilities: Registry<CapabilityId, CapabilityDescriptor>,
     providers: Registry<ProviderId, ProviderDescriptor>,
 }
@@ -55,16 +59,25 @@ fn register<K: Ord, D>(
 }
 
 impl Catalogues {
+    /// Keep bounded client identity metadata, including retired identities.
+    /// Replacement updates the existing record; it does not consume a slot.
     pub fn register_client(
         &mut self,
         tenant: &TenantId,
         descriptor: ClientDescriptor,
     ) -> Result<(), RegistryError> {
-        register(
-            &mut self.clients,
-            (tenant.clone(), descriptor.id.clone()),
-            descriptor,
-        )
+        let key = (tenant.clone(), descriptor.id.clone());
+        if self.clients.contains_key(&key) {
+            return Err(RegistryError::Duplicate);
+        }
+        if self.clients.len() >= MAX_CLIENTS
+            || self.client_counts.get(tenant).copied().unwrap_or(0) >= MAX_CLIENTS_PER_TENANT
+        {
+            return Err(RegistryError::LimitReached);
+        }
+        register(&mut self.clients, key, descriptor)?;
+        *self.client_counts.entry(tenant.clone()).or_default() += 1;
+        Ok(())
     }
 
     pub fn client(&self, tenant: &TenantId, id: &ClientId) -> Option<&Record<ClientDescriptor>> {

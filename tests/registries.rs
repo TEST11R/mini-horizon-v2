@@ -61,6 +61,69 @@ fn client_registration_is_scoped_and_duplicates_are_rejected() {
 }
 
 #[test]
+fn app_catalogue_caps_new_records_without_blocking_scoped_replacements() {
+    let mut catalogues = Catalogues::default();
+    let tenant = TenantId::new("tenant.a").unwrap();
+    let neighbor = TenantId::new("tenant.b").unwrap();
+    let make = |n| ClientDescriptor {
+        id: ClientId::new(&format!("fixture.app{n}")).unwrap(),
+        ..client()
+    };
+    for n in 0..256 {
+        catalogues.register_client(&tenant, make(n)).unwrap();
+    }
+    assert_eq!(
+        catalogues.register_client(&tenant, make(256)),
+        Err(RegistryError::LimitReached)
+    );
+    assert!(catalogues.client(&tenant, &make(256).id).is_none());
+    assert_eq!(
+        catalogues.register_client(&tenant, make(0)),
+        Err(RegistryError::Duplicate)
+    );
+    let mut replacement = make(0);
+    replacement.manifest_version = ver(1, 2);
+    assert_eq!(
+        catalogues.update_client(&tenant, NonZeroU64::MIN, replacement.clone()),
+        Ok(NonZeroU64::new(2).unwrap())
+    );
+    assert_eq!(
+        catalogues
+            .client(&tenant, &replacement.id)
+            .unwrap()
+            .descriptor,
+        replacement
+    );
+    catalogues.register_client(&neighbor, make(0)).unwrap();
+    assert_eq!(
+        catalogues.client(&neighbor, &make(0).id).unwrap().revision,
+        NonZeroU64::MIN
+    );
+
+    // Fill the remaining global allowance without borrowing the first
+    // tenant's quota. An unseen tenant can use a slot until the total cap.
+    for t in 0..14 {
+        let scope = TenantId::new(&format!("fixture.tenant{t}")).unwrap();
+        for n in 0..256 {
+            catalogues.register_client(&scope, make(n)).unwrap();
+        }
+    }
+    for n in 1..256 {
+        catalogues.register_client(&neighbor, make(n)).unwrap();
+    }
+    let unseen = TenantId::new("fixture.extra").unwrap();
+    assert_eq!(
+        catalogues.register_client(&unseen, make(0)),
+        Err(RegistryError::LimitReached)
+    );
+    assert!(catalogues.client(&unseen, &make(0).id).is_none());
+    assert_eq!(
+        catalogues.register_client(&neighbor, make(0)),
+        Err(RegistryError::Duplicate)
+    );
+}
+
+#[test]
 fn stale_client_revision_cannot_overwrite_current_metadata() {
     let mut catalogues = Catalogues::default();
     let tenant = TenantId::new("a").unwrap();

@@ -5,6 +5,12 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: bound in-memory app catalogue identity growth
+
+The in-memory App Catalogue holds at most 256 identity records per tenant and 4,096 in total, including fenced identities. A new identity at capacity fails explicitly without altering existing records. Duplicate registration stays a duplicate; replacing an existing record advances its revision without consuming another slot. Registration grants no operation access.
+
+On srv22075, Rust 1.85.0 `sh ci/check.sh` passed with locked offline dependencies and Git disabled: formatting, strict Clippy, 80 tests across 12 suites, and optimized release. The new regression filled both limits and checked that the original tenant could still replace an existing record while another tenant retained its own revision. See the [exact build report](../build-log/BUILD-001-BOUNDED-APP-CATALOGUE.md).
+
 ## Latest: cancellation preserves another app's concurrent native reservation
 
 Two independently authorized fixture apps held overlapping reservations on one native provider using the same app-local request key. The first could not cancel the second. Cancelling its own task released only its reservation and fenced its late completion; the other reservation stayed active and the second task completed with `41`.
