@@ -1,6 +1,6 @@
 # Build a client app on Mini Horizon V2
 
-Terminal V4 is one application client, not a dependency for yours. This guide is for app and integration developers. It is not Terminal's end-user enrollment procedure and does not install or activate a live service.
+Terminal V4 is one application client, not a dependency for yours. This guide is for app and integration developers. It is not Terminal's end-user enrollment procedure and does not install or activate a live service. For ownership, source and test references for each part, see the [component integration map](COMPONENT-INTEGRATION.md).
 
 ## 1. Choose placement and packaging
 
