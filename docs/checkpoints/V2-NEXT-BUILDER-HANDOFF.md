@@ -11,6 +11,8 @@ The fixture now holds an actual native reservation when the provider loses quali
 
 srv22075 Rust 1.85.0 `sh ci/check.sh`, locked offline and Git disabled, exited 0: formatting, strict Clippy, 86 tests across 12 suites, and optimized release. This is native in-process custody, not external process shutdown or signed provider qualification. See [the exact build report](../build-log/BUILD-003-INFLIGHT-QUALIFICATION-LOSS.md).
 
+Both pinned Terminal signed-read modes still passed with the new qualification fencing. srv22075 used Rust 1.89.0 locked offline with Git disabled, verified 21 source files, and passed two selected tests in each mode with exit 0. This was lab compatibility, not live enrollment or provider qualification.
+
 ## Latest: lost provider qualification cannot revive an enabled generation
 
 Temporary unhealthiness can recover within a provider generation while qualification remains valid. Once an enabled generation loses qualification, a later positive observation cannot revive it. A trusted disable and fresh qualified enable advance the generation, so handles from before the loss stay fenced.
