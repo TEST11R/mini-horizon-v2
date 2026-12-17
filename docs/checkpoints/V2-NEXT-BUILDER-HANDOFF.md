@@ -5,6 +5,22 @@ first. Then fetch and verify the current `implementation/continuous-build`
 head. Respect concurrent commits; use this handoff to find the next work,
 not to overwrite changes or invent new permissions.
 
+## Latest: a correlated Terminal device receipt is not independent closure
+
+[Build 8 receipt and closure](../build-log/BUILD-008-TERMINAL-DEVICE-RECEIPT-NOT-CLOSURE.md)
+adds exact Terminal scheduling and device receipt evidence to the portable
+lab. A validated device reply alone leaves recovery waiting for durable
+commit and independent closure. Either observation alone is insufficient;
+closure for a different dispatch is denied. Two matching planner inputs
+produce only a conditional terminal metadata proposal.
+
+For the real pilot, verify where Terminal's independently provisioned
+`FileOwnerEvidence` process is deployed and how its protected authority
+binds the exact claim and observed stop. Do not substitute a worker receipt
+or process existence for that proof. Separately find the trusted app
+deployment association between Auth identity, publisher and exact V2
+manifest/release. Until then the pilot selector stays disabled.
+
 ## Latest: a fail-stop after the Terminal claim leaves the outcome unknown
 
 [Build 8 lost reply](../build-log/BUILD-008-TERMINAL-LOST-REPLY-RECOVERY.md)

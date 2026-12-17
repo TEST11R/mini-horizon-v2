@@ -712,6 +712,69 @@ fn signed_result_enters_native_custody(file_identity: Option<[u8; 32]>, output: 
             guard_terminal_update(&exact, &current_row, None, None),
             Err(TerminalGuardError::MissingEvidence)
         );
+
+        use arcum_domain::destination_grant::{GrantBinding, GrantReply};
+        use mini_horizon_v2::recovery::{CommittedReceipt, EvidenceMismatch, IndependentClosure};
+        // The actual Terminal scheduling reply is correct for this dispatch.
+        let binding = GrantBinding::from_dispatch(&dispatch).unwrap();
+        let queued = serde_json::to_vec(&GrantReply::Queued(binding)).unwrap();
+        let GrantReply::Queued(queued) = serde_json::from_slice(&queued).unwrap() else {
+            panic!("expected the exact scheduling acknowledgement");
+        };
+        assert!(queued.matches(&dispatch));
+        assert_eq!(queued.dispatch_digest, exact.dispatch_digest);
+        assert!(!queued.matches(&same_nonce_other_request));
+
+        // Even the receipt of a genuine verified signed device reply is
+        // only device evidence. This does not make an SSDB commit or imply
+        // the independent owner has observed closure.
+        let wire = serde_json::to_vec(&GrantReply::Completed(decoded.receipt.clone())).unwrap();
+        let GrantReply::Completed(device_receipt) = serde_json::from_slice(&wire).unwrap() else {
+            panic!("expected the device receipt");
+        };
+        assert_eq!(device_receipt, decoded.receipt);
+        assert_eq!(device_receipt.dispatch_digest, exact.dispatch_digest);
+        assert_eq!(
+            reconcile_dispatch(&exact, epoch, None, None),
+            Ok(ReceiptDecision::AwaitReceiptAndClosure),
+        );
+        // The revision and separately observed closure below are synthetic
+        // planner inputs, distinct from the Terminal reply above.
+        let journal_commit = CommittedReceipt {
+            dispatch: exact.clone(),
+            row_revision: revision,
+            epoch,
+        };
+        assert_eq!(
+            reconcile_dispatch(&exact, epoch, Some(&journal_commit), None),
+            Ok(ReceiptDecision::AwaitIndependentClosure),
+        );
+        assert_eq!(
+            guard_terminal_update(&exact, &current_row, Some(&journal_commit), None),
+            Err(TerminalGuardError::MissingEvidence),
+        );
+        let wrong_dispatch = DispatchIdentity {
+            dispatch_digest: altered,
+            ..exact.clone()
+        };
+        let wrong_closure = IndependentClosure {
+            dispatch: wrong_dispatch,
+        };
+        assert_eq!(
+            reconcile_dispatch(&exact, epoch, Some(&journal_commit), Some(&wrong_closure)),
+            Err(EvidenceMismatch::Dispatch),
+        );
+        let closure = IndependentClosure {
+            dispatch: exact.clone(),
+        };
+        assert_eq!(
+            reconcile_dispatch(&exact, epoch, None, Some(&closure)),
+            Ok(ReceiptDecision::AwaitCommittedReceipt),
+        );
+        let proposed =
+            guard_terminal_update(&exact, &current_row, Some(&journal_commit), Some(&closure))
+                .unwrap();
+        assert_eq!(proposed.condition(), (&exact, epoch, revision));
     }
 
     let verified_pin = if let Some(pin) = signed_read_pin {
