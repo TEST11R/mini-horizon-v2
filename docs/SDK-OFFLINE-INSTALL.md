@@ -46,7 +46,12 @@ Keep build outputs outside the verified tree. Verification rejects extra entries
 
 ## Check both inactive artifacts
 
-Use Terminal's own signed lab packer and installer to stage its six binaries in a fresh prefix. The checker pins the verification modules from Terminal V4 commit `a7563bd182940c294979f164f079b25e31c9add6`. A different verifier requires a reviewed pin update. Supply the SHA-256 of the exact signed Terminal manifest, distinct from the V2 SDK digest and the V2 application manifest fingerprint.
+Use Terminal's own signed lab packer and installer to stage its binaries in a fresh prefix. Choose the pinned verifier for the package format:
+
+- **Format 2, six binaries:** the default Terminal verifier is `a7563bd182940c294979f164f079b25e31c9add6`.
+- **Format 3, seven binaries including `arcum-enroll`:** use modules matching `457ba228b1eb48098a5f30a03fbebd0cba31ecdb` and add `--terminal-verifier-revision 457ba228b1eb48098a5f30a03fbebd0cba31ecdb` to the verify or restore command. The default verifier does not accept format 3.
+
+The verifier revision selects an already-pinned module pair. It is not the bundle's release source revision. Supply that source revision and the SHA-256 of the exact signed Terminal manifest from independent custody; the manifest digest is distinct from the SDK archive digest and the V2 application manifest fingerprint. A different verifier requires a reviewed pin update.
 
 ```sh
 python3 tools/verify_offline_pair.py --installers "$TERMINAL_SOURCE/installers" \
@@ -62,7 +67,9 @@ Success emits one JSON inventory record. It does not attest binary provenance, c
 ## Development checks
 
 - `sh ci/check-sdk-install.sh` uses disposable signing keys and compiles the installed library. An optional pinned Terminal source path adds both signed-read modes and a final installed-tree verification.
-- `sh ci/check-offline-pair.sh "$TERMINAL_SOURCE/installers"` stages synthetic Terminal bytes and a real SDK under disposable keys. It checks mismatches without executing any staged binary.
+- For the six-file fixture, run `sh ci/check-offline-pair.sh "$TERMINAL_SOURCE/installers"` with the default pinned modules.
+- For the enrollment-inclusive fixture, run `sh ci/check-offline-pair.sh "$TERMINAL_SOURCE/installers" 457ba228b1eb48098a5f30a03fbebd0cba31ecdb 3` with matching pinned modules. It checks the exact seven-member inventory and the recovered `arcum-enroll` bytes, and refuses recovery if that member is missing.
+- Both fixtures use synthetic Terminal bytes and an SDK in a disposable workspace with ephemeral test keys. Neither fixture executes a staged binary, signs a release, enrolls a device, or verifies live data recovery.
 
 ## Rehearse recovery of the release artifacts
 

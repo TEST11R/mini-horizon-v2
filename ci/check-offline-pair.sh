@@ -5,6 +5,17 @@ umask 077
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 installer=$(CDPATH= cd -- "$1" && pwd -P)
 verifier_revision=${2:-a7563bd182940c294979f164f079b25e31c9add6}
+bundle_format=${3:-2}
+case "$bundle_format" in
+    2) set -- ;;
+    3)
+        if [ "$verifier_revision" != 457ba228b1eb48098a5f30a03fbebd0cba31ecdb ]; then
+            printf '%s\n' 'format 3 requires the pinned enrollment-capable Terminal verifier' >&2
+            exit 2
+        fi
+        set -- --include-enrollment ;;
+    *) printf '%s\n' 'fixture format must be 2 or 3' >&2; exit 2 ;;
+esac
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 cd "$lab"
@@ -34,8 +45,29 @@ for name in ssdb arcum-operations arcum-admin arcum-connector arcum-mcp arcum-sc
     printf 'synthetic installer input %s\n' "$name" > "inputs/$name"
     chmod 700 "inputs/$name"
 done
+removed_member=arcum-admin
+if [ "$bundle_format" = 3 ]; then
+    printf 'synthetic installer input %s\n' arcum-enroll > inputs/arcum-enroll
+    chmod 700 inputs/arcum-enroll
+    removed_member=arcum-enroll
+fi
 revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-python3 "$installer/bundle.py" pack inputs bundle terminal.key --version 0.0.1 --source-revision "$revision"
+python3 "$installer/bundle.py" pack inputs bundle terminal.key --version 0.0.1 \
+    --source-revision "$revision" "$@"
+python3 -I -S - "$bundle_format" "$revision" <<'PY_MANIFEST'
+import json
+import sys
+
+with open("bundle/manifest.json") as manifest:
+    record = json.load(manifest)
+expected = {"ssdb", "arcum-operations", "arcum-admin", "arcum-connector",
+            "arcum-mcp", "arcum-schema"}
+if sys.argv[1] == "3":
+    expected.add("arcum-enroll")
+assert record["format"] == int(sys.argv[1])
+assert record["source_revision"] == sys.argv[2]
+assert set(record["files"]) == expected
+PY_MANIFEST
 python3 "$installer/bundle.py" stage bundle stage terminal.pub --expect-version 0.0.1 \
     --expect-source-revision "$revision"
 manifest=$(sha256sum bundle/manifest.json | cut -d' ' -f1)
@@ -93,10 +125,10 @@ refuse_restore() {
 }
 refuse_restore sdk.pub recovery/wrong-key
 test ! -e recovery/wrong-key
-mv custody/bundle/arcum-admin custody/arcum-admin
+mv "custody/bundle/$removed_member" "custody/$removed_member"
 refuse_restore terminal.pub recovery/missing-member
 test ! -e recovery/missing-member
-mv custody/arcum-admin custody/bundle/arcum-admin
+mv "custody/$removed_member" "custody/bundle/$removed_member"
 mkdir recovery/existing
 printf '%s\n' preserve > recovery/existing/sentinel
 refuse_restore terminal.pub recovery/existing
@@ -115,6 +147,10 @@ assert receipt["data_restored"] is False
 PY_TEST
 test -f recovery/recovered/v2/sdk/src/lib.rs
 test -x recovery/recovered/terminal/bin/arcum-operations
+if [ "$bundle_format" = 3 ]; then
+    test -x recovery/recovered/terminal/bin/arcum-enroll
+    cmp custody/bundle/arcum-enroll recovery/recovered/terminal/bin/arcum-enroll
+fi
 test -z "$(find recovery/recovered/terminal/data -mindepth 1 -print)"
 echo "Both inactive stages recovered from custody copies; four failed attempts left no partial stages"
 
