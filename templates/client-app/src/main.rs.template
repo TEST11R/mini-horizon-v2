@@ -1,0 +1,13 @@
+//! Local scaffold entry point only.
+//!
+//! A deployment must be launched by a trusted Mini Horizon V2 embedding which
+//! authenticates this app and injects its scoped client session.
+
+fn main() {
+    let _product = {{CRATE_NAME}}::product::initialize();
+    println!(
+        "{} scaffold is ready for a trusted Mini Horizon V2 embedding.",
+        {{APP_NAME_RUST}}
+    );
+    println!("No service connection, permission grant, or capability invocation was performed.");
+}

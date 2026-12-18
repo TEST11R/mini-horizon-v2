@@ -1,0 +1,54 @@
+//! Thin application-facing helpers for {{APP_NAME}}.
+//!
+//! The trusted Mini Horizon embedding supplies the authenticated, scoped
+//! LocalClient. Application code must not construct the runtime, authorities,
+//! provider registry, grants, or host execution drivers.
+
+pub mod product;
+
+use mini_horizon_v2::{
+    bindings::{BindRequest, Binding, BindingError},
+    bootstrap::{BootstrapError, Plan},
+    contracts::{CapabilityId, OperationId},
+    local_runtime::LocalClient,
+};
+
+/// Product application body. Keep product-specific behavior in this crate;
+/// shared platform abilities remain capabilities supplied by Mini Horizon.
+pub struct ClientApp;
+
+impl ClientApp {
+    /// Inspect compatible candidates and unresolved requirements.
+    ///
+    /// A plan is not proof of provider readiness and does not grant access.
+    pub fn inspect_capabilities(
+        client: &LocalClient<'_, '_, '_>,
+    ) -> Result<Plan, BootstrapError> {
+        client.plan()
+    }
+
+    /// Request an exact capability operation binding through V2 authority.
+    ///
+    /// The caller must use capability/operation IDs declared in the signed
+    /// application manifest. This returns a scoped handle, not an invocation.
+    pub fn bind_operation(
+        client: &LocalClient<'_, '_, '_>,
+        capability: &CapabilityId,
+        operation: &OperationId,
+    ) -> Result<Binding, BindingError> {
+        client.bind(BindRequest {
+            capability,
+            operation,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn client_app_shell_is_present() {
+        // The actual binding path is tested by Mini Horizon V2's own
+        // bootstrap/local_runtime integration suites using trusted fixtures.
+        assert_eq!(std::mem::size_of::<super::ClientApp>(), 0);
+    }
+}

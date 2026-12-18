@@ -1,0 +1,12 @@
+//! Replace this module with {{APP_NAME}}'s product-specific behavior.
+//! Do not put generic registries, provider lifecycle, permissions, or
+//! scheduling here; those reusable abilities belong in Mini Horizon V2.
+
+#[derive(Default)]
+pub struct ProductState {
+    // Add app-owned state types here. Keep tenant and user data app-scoped.
+}
+
+pub fn initialize() -> ProductState {
+    ProductState::default()
+}

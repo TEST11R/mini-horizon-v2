@@ -2,6 +2,20 @@
 
 Terminal V4 is one application client, not a dependency for yours. This guide is for app and integration developers. It is not Terminal's end-user enrollment procedure and does not install or activate a live service. For ownership, source and test references for each part, see the [component integration map](COMPONENT-INTEGRATION.md).
 
+## 0. Start from the reusable V2 client template
+
+For a new product, generate its common client body from the V2-owned Client App Template:
+
+~~~sh
+python3 tools/create_client_app.py \
+  --name "Example App" \
+  --slug example-app \
+  --publisher example.publisher \
+  --output ../example-app
+~~~
+
+This creates app-specific metadata and pins the SDK dependency. It does not enroll the app, grant permissions, install providers or deploy a service. Terminal V4 is the first real client used to validate the template; it does not own or define it.
+
 ## 1. Choose placement and packaging
 
 | Where the work runs | What to install |

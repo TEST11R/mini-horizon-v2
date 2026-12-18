@@ -21,6 +21,8 @@ All entries begin as **design work**. A milestone becomes implemented only after
 | V2-013 | Terminal V4 pilot | Real app attaches and consumes approved capabilities | Open |
 | V2-014 | Multi-host federation | Independent two-host qualification and adversarial tests | Blocked on ANP and host qualification |
 | V2-015 | Release and operations | Signed install/update/rollback, observability and runbooks | Open |
+| V2-016 | Client App Template and generator | Generate distinct app identity/manifests, pin a compatible SDK, compile the client shell, and test safe generation/upgrade behavior | Initial scaffold and generator implemented; arbitrary invocation and transport remain open |
+| V2-017 | Capability-gap acquisition | Authenticated proposal, deduplication, reviewed contract, provider build/qualification, signed registration, controlled enablement, app-scoped grants and consumer notification | Lifecycle specified; end-to-end implementation open |
 
 ## Recommended implementation order
 
@@ -28,13 +30,14 @@ All entries begin as **design work**. A milestone becomes implemented only after
 2. Build a deterministic in-memory registry and fake provider.
 3. Implement lifecycle, resolver and binding model with no external effects.
 4. Implement async execution and per-tenant isolation.
-5. Implement bootstrapper and a sample application manifest.
+5. Implement bootstrapper and a sample application manifest. Build and maintain the V2-owned Client App Template and generator as the common starting point for all apps.
 6. Add AMF/Auth integration for real authority decisions.
 7. Add SSDB durability only after canonical engine qualification.
 8. Integrate the Arcum Horizon workforce adapter only against reviewed Auth/AMF/ANP contracts; keep native host execution independently usable and remote execution fail-closed until Horizon's H07 gate qualifies.
-8. Add isolated provider host before third-party extensions.
-9. Add ANP remote providers and ZERO-protected execution only after their independent gates pass.
-10. Integrate Terminal V4 as first pilot; then R2D2 and Sellxbuy.
+9. Add isolated provider host before third-party extensions.
+10. Add ANP remote providers and ZERO-protected execution only after their independent gates pass.
+11. Implement durable capability-gap proposal/review/acquisition (V2-017) after registry and qualification gates.
+12. Integrate Terminal V4 as first pilot and validate the V2-owned template; then validate R2D2 and Sellxbuy as independent clients.
 
 ## Rules
 

@@ -1,0 +1,44 @@
+# {{APP_NAME}}
+
+Generated from Mini Horizon V2's first-party Client App Template.
+
+## App identity
+
+- Application ID: {{APP_ID}}
+- Publisher: {{PUBLISHER_ID}}
+- Version: {{APP_VERSION}}
+
+The app owns its product behavior, UI, domain model and app data. Mini Horizon V2 owns shared capability discovery, compatibility, provider lifecycle, authorization and execution.
+
+## Start here
+
+- app.manifest.toml is this app's local declaration of identity and required/optional capabilities. It is template metadata, not a currently accepted V2 wire format or an authorization grant.
+- src/lib.rs contains thin V2 client-facing helpers supported by the pinned SDK.
+- src/product.rs is where product-specific behavior belongs.
+- src/main.rs is only a local scaffold entry point. It does not connect to a running Mini Horizon service.
+
+## Capability rules
+
+1. Declare capability IDs, acceptable contract versions and exact operations in the app manifest.
+2. Ask Mini Horizon to inspect compatibility and resolve a provider.
+3. Obtain an operation binding only through the trusted V2 embedding and canonical authority.
+4. If a reusable capability is missing or incompatible, file a capability proposal against Mini Horizon V2. Do not build a private provider fork in this app, self-register executable code, or silently substitute an unapproved implementation.
+5. A proposal is not approval, installation, qualification or a grant. V2 must review the contract, implement/qualify a compatible provider, register it, and authority must separately grant the app's exact operations.
+
+## Important current boundary
+
+The pinned V2 crate exposes in-process Rust APIs. It is not a standalone daemon, network protocol, UI framework or production application transport. The trusted V2 embedding must construct LocalRuntime, provide authenticated AppVerifier and OperationAuthority implementations, configure trusted providers, and hand the app a scoped LocalClient. This app must never construct or receive those authority implementations.
+
+The current public client surface supports compatibility planning and scoped binding. General typed invocation for arbitrary capability operations, a remote client transport, durable app registration and the complete capability-proposal workflow are still platform implementation gates. Do not claim those gates are available merely because this scaffold compiles.
+
+## Build
+
+The generated Cargo.toml pins the exact Mini Horizon V2 revision used to generate this app. Build with the Rust toolchain supported by that V2 revision:
+
+~~~sh
+cargo generate-lockfile
+cargo check --locked
+cargo test --locked
+~~~
+
+Update the pinned V2 revision only after reviewing the corresponding SDK/API compatibility changes.

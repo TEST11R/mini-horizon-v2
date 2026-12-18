@@ -1,0 +1,8 @@
+[package]
+name = "{{CRATE_NAME}}"
+version = "{{APP_VERSION}}"
+edition = "2024"
+publish = false
+
+[dependencies]
+{{V2_DEPENDENCY}}
