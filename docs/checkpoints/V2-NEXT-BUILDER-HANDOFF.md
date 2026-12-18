@@ -1596,3 +1596,12 @@ copy is being staged for VPS development; do not rely on a Git fetch.
 Live Terminal still needs canonical enrollment and Ship authority tied
 to this exact resource and operation. Production provider isolation
 and protected SSDB witness custody are independently open.
+
+
+## Build 009: V2-owned Client App Template — first scaffold slice
+
+See the exact [Build 009 report](../build-log/BUILD-009-CLIENT-APP-TEMPLATE.md). The reusable client-app starter lives in this V2 repository under templates/client-app/; tools/create_client_app.py creates a separate app project with its own identity and an exact V2 SDK revision pin. The generated Rust shell compiles against the actual current LocalClient API and exposes compatibility planning plus exact operation binding, without creating trusted authority or claiming generic provider invocation.
+
+The implementation is committed as [7ab9a62](https://github.com/TEST11R/mini-horizon-v2/commit/7ab9a62c14f0c8fa6f0d3a03b2e2b7961e91bb7f) on implementation/continuous-build. ERA verification passed all standard checks: pinned Rust 1.85.0, formatting, strict Clippy, 106 Rust tests, five generator tests (including generated-app check/test and in-repository path rejection), and optimized release build. The Terminal V4 integration directive now states that the template is owned by V2 and Terminal is the first validation client, not its owner.
+
+The first slice is not the finished universal client runtime. General typed capability invocation, a qualified application-facing transport, durable app registration and the persistent capability-proposal/review/build/qualification workflow remain open. No live service or product deployment was changed.
