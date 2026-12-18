@@ -1605,3 +1605,12 @@ See the exact [Build 009 report](../build-log/BUILD-009-CLIENT-APP-TEMPLATE.md).
 The implementation is committed as [7ab9a62](https://github.com/TEST11R/mini-horizon-v2/commit/7ab9a62c14f0c8fa6f0d3a03b2e2b7961e91bb7f) on implementation/continuous-build. ERA verification passed all standard checks: pinned Rust 1.85.0, formatting, strict Clippy, 106 Rust tests, five generator tests (including generated-app check/test and in-repository path rejection), and optimized release build. The Terminal V4 integration directive now states that the template is owned by V2 and Terminal is the first validation client, not its owner.
 
 The first slice is not the finished universal client runtime. General typed capability invocation, a qualified application-facing transport, durable app registration and the persistent capability-proposal/review/build/qualification workflow remain open. No live service or product deployment was changed.
+
+
+## Build 010: multi-runtime template and pre-auth configuration
+
+See the exact [Build 010 report](../build-log/BUILD-010-MULTI-RUNTIME-PREAUTH.md). The V2-owned template now generates Rust or Python clients from the same app manifest and non-secret pre-auth config. It supports stable app-ID preservation for existing clients. The Python 3.12 starter validates pre-login API/surface settings, tenant OIDC and separate platform/local-account realms, ARCUM-compatible environment aliases, subject binding, audience separation, cookie/session policy, OIDC state/nonce/S256 PKCE and secret references.
+
+The implementation is committed as [5ad2877](https://github.com/TEST11R/mini-horizon-v2/commit/5ad2877cd2862525a3ba1c773483175bf29987dd) on implementation/continuous-build. ERA local validation passed py_compile, eight generator tests, generated Rust Cargo lock/check/test, generated Python compilation and seven focused pre-auth tests. The complete pinned Rust 1.85.0 ci/check.sh passed: formatting, strict Clippy, 106 Rust tests, eight generator tests and optimized release build. git diff --check passed.
+
+The Python client still needs a qualified V2 adapter/transport and typed capability invocation. The config loader does not implement authentication; each app auth adapter must perform real OIDC discovery/JWKS, signature, issuer/audience, state/nonce/PKCE, subject binding, session/logout/revocation checks. No external IdP, provider activation, live Terminal config, service or two-VPS pilot was changed.
