@@ -1,0 +1,160 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from {{PACKAGE_NAME}}.config import ConfigurationError, load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def enable_section(text, section):
+    lines = text.splitlines()
+    active = False
+    for index, line in enumerate(lines):
+        if line.startswith("["):
+            active = line.strip() == section
+        elif active and line.startswith("enabled = "):
+            lines[index] = "enabled = true"
+            break
+    return chr(10).join(lines) + chr(10)
+
+
+class PreAuthConfigurationTests(unittest.TestCase):
+    def test_bootstrap_config_loads_before_any_login(self):
+        config = load_config(ROOT / "client.config.toml", environ={})
+        self.assertEqual(config.app_id, "{{APP_ID}}")
+        self.assertFalse(config.ready_realms)
+        self.assertEqual(config.tenant_resolution, "server_side_subject_binding")
+
+    def test_oidc_realm_requires_resource_audience_distinct_from_client_id(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        changed = enable_section(original, "[pre_auth.realms.tenant]")
+        env = {
+            "APP_ENV": "development",
+            "APP_TENANT_OIDC_ISSUER": "https://identity.example.test",
+            "APP_TENANT_OIDC_CLIENT_ID": "browser-client",
+            "APP_TENANT_OIDC_AUDIENCE": "browser-client",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(changed, encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                load_config(path, environ=env)
+
+    def test_arcum_existing_env_maps_to_separate_tenant_and_platform_realms(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        changed = original
+        for section in (
+            "[surfaces.administration]",
+            "[pre_auth.realms.tenant]",
+            "[pre_auth.realms.platform]",
+        ):
+            changed = enable_section(changed, section)
+        env = {
+            "ARCUM_ENV": "production",
+            "ARCUM_API_URL": "https://api.example.test",
+            "ARCUM_MCP_URL": "https://api.example.test/mcp",
+            "ARCUM_OPERATIONS_ORIGIN": "https://ops.example.test",
+            "ARCUM_ADMIN_ORIGIN": "https://admin.example.test",
+            "ARCUM_OIDC_ISSUER": "https://identity.example.test/tenant",
+            "ARCUM_OIDC_CLIENT_ID": "arcum-operations",
+            "ARCUM_OAUTH_AUDIENCE": "https://api.example.test/mcp",
+            "ARCUM_LOCAL_AUTH_ENABLED": "true",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(changed, encoding="utf-8")
+            config = load_config(path, environ=env)
+        self.assertEqual(config.operations_auth_realm, "tenant")
+        self.assertEqual(config.administration_auth_realm, "platform")
+        self.assertEqual(config.realms["tenant"].redirect_uri, "https://ops.example.test/auth/oidc/callback")
+        self.assertTrue(config.realms["tenant"].local_account_enabled)
+        self.assertEqual(config.realms["platform"].mode, "local_account")
+        self.assertEqual(config.realms["platform"].principal_namespace, "platform")
+        self.assertNotEqual(config.realms["tenant"].session_cookie, config.realms["platform"].session_cookie)
+        self.assertTrue(config.realms["platform"].session_cookie_secure)
+        self.assertEqual(config.realms["tenant"].pkce_method, "S256")
+        self.assertTrue(config.realms["tenant"].require_nonce)
+        self.assertEqual(config.realms["tenant"].oidc_state_ttl_seconds, 600)
+        self.assertNotEqual(config.realms["tenant"].oidc_state_cookie, config.realms["tenant"].session_cookie)
+
+    def test_public_config_rejects_secret_values(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(original + chr(10) + 'client_secret = "do-not-store"' + chr(10), encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                load_config(path, environ={})
+
+
+    def test_string_boolean_is_rejected_in_pre_auth_config(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        changed = original.replace("enabled = false", 'enabled = "false"', 1)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(changed, encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                load_config(path, environ={})
+
+    def test_local_development_auth_is_not_allowed_in_production(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        changed = original.replace(
+            'mode = "local_account" # production-capable only with a reviewed local account authority',
+            'mode = "local_development" # dev-only',
+            1,
+        )
+        changed = enable_section(changed, "[pre_auth.realms.platform]")
+        env = {
+            "APP_ENV": "production",
+            "APP_API_ORIGIN": "https://api.example.test",
+            "APP_MCP_RESOURCE_URL": "https://api.example.test/mcp",
+            "APP_OPERATIONS_ORIGIN": "https://ops.example.test",
+            "APP_ADMINISTRATION_ORIGIN": "https://admin.example.test",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(changed, encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                load_config(path, environ=env)
+
+
+    def test_oidc_state_cookie_must_be_secure_in_production(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        changed = enable_section(original, "[pre_auth.realms.tenant]")
+        changed = changed.replace("oidc_state_cookie_secure = true", "oidc_state_cookie_secure = false", 1)
+        env = {
+            "APP_ENV": "production",
+            "APP_API_ORIGIN": "https://api.example.test",
+            "APP_MCP_RESOURCE_URL": "https://api.example.test/mcp",
+            "APP_OPERATIONS_ORIGIN": "https://ops.example.test",
+            "APP_TENANT_OIDC_ISSUER": "https://identity.example.test",
+            "APP_TENANT_OIDC_CLIENT_ID": "browser-client",
+            "APP_TENANT_OIDC_AUDIENCE": "https://api.example.test/mcp",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(changed, encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                load_config(path, environ=env)
+
+    def test_production_auth_requires_secure_httponly_unique_cookies(self):
+        original = (ROOT / "client.config.toml").read_text(encoding="utf-8")
+        changed = original.replace("session_cookie_secure = true", "session_cookie_secure = false", 1)
+        changed = enable_section(changed, "[pre_auth.realms.tenant]")
+        env = {
+            "APP_ENV": "production",
+            "APP_API_ORIGIN": "https://api.example.test",
+            "APP_MCP_RESOURCE_URL": "https://api.example.test/mcp",
+            "APP_OPERATIONS_ORIGIN": "https://ops.example.test",
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "client.toml"
+            path.write_text(changed, encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                load_config(path, environ=env)
+
+
+if __name__ == "__main__":
+    unittest.main()

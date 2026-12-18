@@ -1,0 +1,9 @@
+[project]
+name = "{{CRATE_NAME}}"
+version = "{{APP_VERSION}}"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

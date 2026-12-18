@@ -1,21 +1,20 @@
-# Local project descriptor for the generated application.
-# This is not the accepted V2 signed wire manifest and conveys no permission.
-format = "mini-horizon-client-template/v1"
+# Local project descriptor; not an accepted signed V2 wire manifest.
+# It declares requirements only and grants no permission.
+format = "mini-horizon-client-template/v2"
 
 [app]
 id = {{APP_ID_JSON}}
 name = {{APP_NAME_JSON}}
 publisher = {{PUBLISHER_ID_JSON}}
 version = {{APP_VERSION_JSON}}
+runtime = "{{RUNTIME}}"
 
 [capabilities]
 required = []
 optional = []
 
-# Add entries using the contract reviewed by Mini Horizon V2, for example:
+# Example only; copy a reviewed capability ID and exact operation contract:
 # [[capabilities.required]]
 # id = "arcum.persistence.records"
 # contract = ">=1.0.0,<2.0.0"
 # operations = ["record.read"]
-#
-# A declaration requests a capability; it never grants access.

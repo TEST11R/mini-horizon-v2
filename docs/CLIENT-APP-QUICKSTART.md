@@ -4,17 +4,20 @@ Terminal V4 is one application client, not a dependency for yours. This guide is
 
 ## 0. Start from the reusable V2 client template
 
-For a new product, generate its common client body from the V2-owned Client App Template:
+Choose the runtime that matches the application rather than rewriting its product language:
 
 ~~~sh
 python3 tools/create_client_app.py \
   --name "Example App" \
   --slug example-app \
   --publisher example.publisher \
+  --runtime python \
   --output ../example-app
 ~~~
 
-This creates app-specific metadata and pins the SDK dependency. It does not enroll the app, grant permissions, install providers or deploy a service. Terminal V4 is the first real client used to validate the template; it does not own or define it.
+Use --runtime rust for a Rust application. For an existing enrolled app, inspect and preserve its current app ID with --app-id; do not create a new identity during a code migration.
+
+Both runtimes receive the same app.manifest.toml and pre-auth client.config.toml. The Python starter validates settings before login and recognises the Terminal ARCUM environment aliases. It does not provide a qualified Python V2 network transport yet. No generator command enrolls the app, grants permissions, installs providers or deploys a service.
 
 ## 1. Choose placement and packaging
 

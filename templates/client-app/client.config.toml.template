@@ -1,0 +1,79 @@
+# Public pre-auth configuration. Never place passwords, access tokens,
+# client-secret values, private keys or permission grants in this file.
+format = "mini-horizon-client-config/v1"
+
+[app]
+id = {{APP_ID_JSON}}
+publisher = {{PUBLISHER_ID_JSON}}
+version = {{APP_VERSION_JSON}}
+runtime = "{{RUNTIME}}"
+
+[environment]
+name = "development" # development | test | staging | production
+allow_loopback_http = true # honoured only in development/test
+
+[service]
+api_origin = "http://127.0.0.1:8000"
+mcp_resource_url = "http://127.0.0.1:8000/mcp"
+
+[surfaces.operations]
+enabled = true
+origin = "http://127.0.0.1:8080"
+auth_realm = "tenant"
+
+[surfaces.administration]
+enabled = false
+origin = "http://127.0.0.1:8081"
+auth_realm = "platform"
+
+[pre_auth]
+required = true
+default_realm = "tenant"
+tenant_resolution = "server_side_subject_binding"
+client_tenant_hint_is_authoritative = false
+
+[pre_auth.realms.tenant]
+enabled = false
+mode = "oidc_pkce" # oidc_pkce | local_account | local_development
+local_account_enabled = false
+principal_namespace = "tenant"
+callback_surface = "operations"
+session_cookie_secure = true
+session_cookie_http_only = true
+session_cookie_same_site = "strict"
+oidc_state_cookie = "app_tenant_oidc_state"
+oidc_state_cookie_secure = true
+oidc_state_cookie_http_only = true
+oidc_state_cookie_same_site = "lax"
+oidc_state_ttl_seconds = 600
+pkce_method = "S256"
+require_nonce = true
+issuer_url = ""
+client_id = ""
+audience = ""
+callback_path = "/auth/oidc/callback"
+scopes = ["openid", "profile", "email"]
+subject_claim = "sub"
+client_secret_env = "APP_TENANT_OIDC_CLIENT_SECRET"
+session_cookie = "app_tenant_session"
+
+[pre_auth.realms.platform]
+enabled = false
+mode = "local_account" # production-capable only with a reviewed local account authority
+principal_namespace = "platform"
+callback_surface = "administration"
+session_cookie_secure = true
+session_cookie_http_only = true
+session_cookie_same_site = "strict"
+issuer_url = ""
+client_id = ""
+audience = ""
+callback_path = "/platform/auth/callback"
+scopes = []
+subject_claim = "sub"
+client_secret_env = ""
+session_cookie = "app_platform_session"
+
+[security]
+secrets_source = "process_environment_or_secret_manager"
+separate_auth_realms = true

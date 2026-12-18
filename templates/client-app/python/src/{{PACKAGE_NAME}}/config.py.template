@@ -1,0 +1,392 @@
+"""Pre-auth client bootstrap configuration loader (Python 3.12+, stdlib only)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import tomllib
+from typing import Mapping
+from urllib.parse import urlsplit
+
+
+class ConfigurationError(ValueError):
+    """Configuration is incomplete, ambiguous, unsafe or incompatible."""
+
+
+@dataclass(frozen=True)
+class AuthRealm:
+    name: str
+    enabled: bool
+    mode: str
+    issuer_url: str
+    client_id: str
+    audience: str
+    redirect_uri: str
+    scopes: tuple[str, ...]
+    session_cookie: str
+    client_secret_env: str
+    subject_claim: str
+    principal_namespace: str
+    local_account_enabled: bool
+    session_cookie_secure: bool
+    session_cookie_http_only: bool
+    session_cookie_same_site: str
+    oidc_state_cookie: str
+    oidc_state_cookie_secure: bool
+    oidc_state_cookie_http_only: bool
+    oidc_state_cookie_same_site: str
+    oidc_state_ttl_seconds: int
+    pkce_method: str
+    require_nonce: bool
+
+
+@dataclass(frozen=True)
+class ClientConfig:
+    app_id: str
+    publisher: str
+    version: str
+    runtime: str
+    environment: str
+    api_origin: str
+    mcp_resource_url: str
+    operations_origin: str
+    administration_origin: str
+    operations_enabled: bool
+    administration_enabled: bool
+    operations_auth_realm: str
+    administration_auth_realm: str
+    default_realm: str
+    tenant_resolution: str
+    client_tenant_hint_is_authoritative: bool
+    realms: Mapping[str, AuthRealm]
+
+    @property
+    def ready_realms(self) -> tuple[str, ...]:
+        return tuple(
+            name for name, realm in self.realms.items()
+            if realm.enabled or realm.local_account_enabled
+        )
+
+    def require_login_ready(self) -> None:
+        if not self.ready_realms:
+            raise ConfigurationError(
+                "No pre-auth realm is enabled. Configure an OIDC issuer/client/audience "
+                "or an explicitly permitted loopback development realm before login."
+            )
+        if self.default_realm not in self.ready_realms:
+            raise ConfigurationError("The configured default pre-auth realm is unavailable.")
+
+
+def _is_loopback(host: str | None) -> bool:
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _validate_url(
+    value: str,
+    *,
+    environment: str,
+    allow_loopback_http: bool,
+    origin_only: bool = False,
+    allow_path: bool = False,
+) -> str:
+    parsed = urlsplit(value)
+    if (
+        not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ConfigurationError("URL must have a host and no credentials, query or fragment.")
+    local_http = (
+        parsed.scheme == "http"
+        and environment in {"development", "test"}
+        and allow_loopback_http
+        and _is_loopback(parsed.hostname)
+    )
+    if parsed.scheme != "https" and not local_http:
+        raise ConfigurationError("HTTPS is required except for explicitly allowed loopback development.")
+    if origin_only and parsed.path not in {"", "/"}:
+        raise ConfigurationError("This setting must be an origin without an application path.")
+    if not allow_path and not origin_only and parsed.path not in {"", "/"}:
+        raise ConfigurationError("This setting must not contain a path.")
+    return value.rstrip("/")
+
+
+def _bool_field(table: Mapping[str, object], key: str, default: bool = False) -> bool:
+    value = table.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigurationError(f"{key} must be a TOML boolean.")
+    return value
+
+
+def _reject_secret_values(value: object, path: str = "root") -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if any(token in lowered for token in ("password", "bearer_token", "access_token", "private_key")):
+                raise ConfigurationError(f"Secret value field is forbidden in public config: {path}.{key}")
+            if lowered in {"client_secret", "secret_value", "signing_key"}:
+                raise ConfigurationError(f"Secret value field is forbidden in public config: {path}.{key}")
+            _reject_secret_values(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _reject_secret_values(item, f"{path}[{index}]")
+
+
+def load_config(
+    path: str | Path = "client.config.toml",
+    environ: Mapping[str, str] | None = None,
+) -> ClientConfig:
+    """Load non-secret settings before a login screen is shown."""
+    env = os.environ if environ is None else environ
+    config_path = Path(path)
+    try:
+        raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigurationError(f"Cannot read client config: {config_path}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigurationError("Client config is not valid TOML.") from exc
+
+    _reject_secret_values(raw)
+    if raw.get("format") != "mini-horizon-client-config/v1":
+        raise ConfigurationError("Unsupported client config format.")
+
+    app = raw.get("app", {})
+    environment_cfg = raw.get("environment", {})
+    service = raw.get("service", {})
+    surfaces = raw.get("surfaces", {})
+    pre_auth = raw.get("pre_auth", {})
+
+    app_id = str(app.get("id", "")).strip()
+    publisher = str(app.get("publisher", "")).strip()
+    version = str(app.get("version", "")).strip()
+    runtime = str(app.get("runtime", "")).strip()
+    if not app_id or not publisher or not version or runtime not in {"rust", "python"}:
+        raise ConfigurationError("App identity, version and supported runtime are required.")
+
+    environment_name = env.get("APP_ENV", env.get("ARCUM_ENV", str(environment_cfg.get("name", "production"))))
+    if environment_name not in {"development", "test", "staging", "production"}:
+        raise ConfigurationError("Unknown environment name.")
+    allow_loopback_http = _bool_field(environment_cfg, "allow_loopback_http", False)
+    if environment_name not in {"development", "test"}:
+        allow_loopback_http = False
+
+    def env_or(key: str, default: str) -> str:
+        return env.get(key, default).strip()
+
+    api_origin = _validate_url(
+        env.get("APP_API_ORIGIN", env.get("ARCUM_API_URL", str(service.get("api_origin", "")))).strip(),
+        environment=environment_name,
+        allow_loopback_http=allow_loopback_http,
+        origin_only=True,
+    )
+    mcp_resource_url = _validate_url(
+        env.get("APP_MCP_RESOURCE_URL", env.get("ARCUM_MCP_URL", str(service.get("mcp_resource_url", "")))).strip(),
+        environment=environment_name,
+        allow_loopback_http=allow_loopback_http,
+        allow_path=True,
+    )
+
+    def surface(name: str, env_key: str) -> tuple[str, bool]:
+        item = surfaces.get(name, {})
+        enabled = _bool_field(item, "enabled", False)
+        aliases = {
+            "APP_OPERATIONS_ORIGIN": ("ARCUM_OPERATIONS_ORIGIN", "ARCUM_PUBLIC_URL"),
+            "APP_ADMINISTRATION_ORIGIN": ("ARCUM_ADMIN_ORIGIN",),
+        }.get(env_key, ())
+        value = env.get(env_key, str(item.get("origin", "")))
+        for alias in aliases:
+            value = env.get(alias, value)
+        value = value.strip()
+        if not value:
+            if enabled:
+                raise ConfigurationError(f"Enabled {name} surface requires an origin.")
+            return "", enabled
+        return (
+            _validate_url(
+                value,
+                environment=environment_name,
+                allow_loopback_http=allow_loopback_http,
+                origin_only=True,
+            ),
+            enabled,
+        )
+
+    operations_origin, operations_enabled = surface("operations", "APP_OPERATIONS_ORIGIN")
+    administration_origin, administration_enabled = surface("administration", "APP_ADMINISTRATION_ORIGIN")
+    if operations_enabled and administration_enabled and operations_origin == administration_origin:
+        raise ConfigurationError("Independent Operations and Administration surfaces need distinct origins.")
+
+    tenant_resolution = str(pre_auth.get("tenant_resolution", "server_side_subject_binding"))
+    if tenant_resolution != "server_side_subject_binding":
+        raise ConfigurationError("Tenant scope must come from a server-side authenticated subject binding.")
+    if _bool_field(pre_auth, "client_tenant_hint_is_authoritative", False):
+        raise ConfigurationError("A pre-auth tenant hint can never establish tenant authority.")
+
+    realms_raw = pre_auth.get("realms", {})
+    if not isinstance(realms_raw, dict) or not realms_raw:
+        raise ConfigurationError("At least one pre-auth realm definition is required.")
+    realms: dict[str, AuthRealm] = {}
+    cookies: set[str] = set()
+
+    for name, item in realms_raw.items():
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
+            raise ConfigurationError(f"Invalid auth realm name: {name}")
+        enabled = _bool_field(item, "enabled", False)
+        mode = str(item.get("mode", "oidc_pkce"))
+        if mode not in {"oidc_pkce", "local_account", "local_development"}:
+            raise ConfigurationError(f"Unsupported auth mode for realm {name}.")
+        cookie = str(item.get("session_cookie", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", cookie) or cookie in cookies:
+            raise ConfigurationError("Every auth realm needs a unique, safe session-cookie name.")
+        cookies.add(cookie)
+        secret_env = str(item.get("client_secret_env", "")).strip()
+        principal_namespace = str(item.get("principal_namespace", "tenant"))
+        if principal_namespace not in {"tenant", "platform", "application"}:
+            raise ConfigurationError(f"Unsupported principal namespace for realm {name}.")
+        session_cookie_secure = _bool_field(item, "session_cookie_secure", False)
+        session_cookie_http_only = _bool_field(item, "session_cookie_http_only", True)
+        session_cookie_same_site = str(item.get("session_cookie_same_site", "strict")).lower()
+        if not session_cookie_http_only or session_cookie_same_site not in {"strict", "lax"}:
+            raise ConfigurationError("Auth session cookies must be HttpOnly and SameSite strict/lax.")
+        oidc_state_cookie = str(item.get("oidc_state_cookie", "")).strip()
+        if oidc_state_cookie and (
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", oidc_state_cookie)
+            or oidc_state_cookie in cookies
+        ):
+            raise ConfigurationError("OIDC state cookie must have a unique, safe name.")
+        if oidc_state_cookie:
+            cookies.add(oidc_state_cookie)
+        oidc_state_cookie_secure = _bool_field(item, "oidc_state_cookie_secure", False)
+        oidc_state_cookie_http_only = _bool_field(item, "oidc_state_cookie_http_only", True)
+        oidc_state_cookie_same_site = str(item.get("oidc_state_cookie_same_site", "lax")).lower()
+        oidc_state_ttl_seconds = item.get("oidc_state_ttl_seconds", 600)
+        pkce_method = str(item.get("pkce_method", "S256"))
+        require_nonce = _bool_field(item, "require_nonce", True)
+        if enabled and mode == "oidc_pkce" and not oidc_state_cookie:
+            raise ConfigurationError("Enabled OIDC realms require a separate transaction-state cookie.")
+        if enabled and mode == "oidc_pkce" and (
+            not oidc_state_cookie_http_only
+            or oidc_state_cookie_same_site != "lax"
+            or isinstance(oidc_state_ttl_seconds, bool)
+            or not isinstance(oidc_state_ttl_seconds, int)
+            or not 60 <= oidc_state_ttl_seconds <= 900
+            or pkce_method != "S256"
+            or not require_nonce
+        ):
+            raise ConfigurationError("OIDC state must use HttpOnly/Lax cookie, bounded TTL, S256 PKCE and nonce.")
+        if environment_name in {"staging", "production"} and oidc_state_cookie and not oidc_state_cookie_secure:
+            raise ConfigurationError("Production OIDC state cookies require Secure.")
+        local_account_enabled = _bool_field(item, "local_account_enabled", False)
+        if name == "tenant" and "ARCUM_LOCAL_AUTH_ENABLED" in env:
+            local_auth_value = env["ARCUM_LOCAL_AUTH_ENABLED"].strip().lower()
+            if local_auth_value not in {"true", "false"}:
+                raise ConfigurationError("ARCUM_LOCAL_AUTH_ENABLED must be true or false.")
+            local_account_enabled = local_auth_value == "true"
+        if environment_name in {"staging", "production"} and (enabled or local_account_enabled) and not session_cookie_secure:
+            raise ConfigurationError("Enabled production auth realms require Secure session cookies.")
+        if secret_env and not re.fullmatch(r"[A-Z][A-Z0-9_]{1,127}", secret_env):
+            raise ConfigurationError("client_secret_env must be an environment variable name, not a secret.")
+        legacy_oidc = {
+            "tenant": {
+                "issuer": "ARCUM_OIDC_ISSUER",
+                "client_id": "ARCUM_OIDC_CLIENT_ID",
+                "audience": "ARCUM_OAUTH_AUDIENCE",
+            }
+        }.get(name, {})
+        issuer = env.get(
+            f"APP_{name.upper()}_OIDC_ISSUER",
+            env.get(legacy_oidc.get("issuer", ""), str(item.get("issuer_url", ""))),
+        ).strip()
+        client_id = env.get(
+            f"APP_{name.upper()}_OIDC_CLIENT_ID",
+            env.get(legacy_oidc.get("client_id", ""), str(item.get("client_id", ""))),
+        ).strip()
+        audience = env.get(
+            f"APP_{name.upper()}_OIDC_AUDIENCE",
+            env.get(legacy_oidc.get("audience", ""), str(item.get("audience", ""))),
+        ).strip()
+        callback_path = str(item.get("callback_path", "")).strip()
+        if not callback_path.startswith("/") or "?" in callback_path or "#" in callback_path:
+            raise ConfigurationError(f"Realm {name} callback_path must be an absolute local path.")
+        scopes = tuple(str(scope) for scope in item.get("scopes", []))
+        subject_claim = str(item.get("subject_claim", "sub"))
+        if subject_claim != "sub":
+            raise ConfigurationError("OIDC identity must bind the immutable sub claim, not email.")
+        callback_surface = str(item.get("callback_surface", "operations"))
+        callback_origin = (
+            operations_origin if callback_surface == "operations"
+            else administration_origin if callback_surface == "administration"
+            else ""
+        )
+        redirect_uri = callback_origin + callback_path if callback_origin else ""
+        if enabled and mode == "oidc_pkce":
+            if not issuer or not client_id or not audience or not redirect_uri:
+                raise ConfigurationError(f"Enabled OIDC realm {name} needs issuer, client ID, audience and Operations origin.")
+            _validate_url(issuer, environment=environment_name, allow_loopback_http=allow_loopback_http, allow_path=True)
+            if audience == client_id:
+                raise ConfigurationError("OIDC resource audience must differ from the browser client ID.")
+            _validate_url(redirect_uri, environment=environment_name, allow_loopback_http=allow_loopback_http, allow_path=True)
+        if (enabled or local_account_enabled) and mode == "local_account":
+            if not session_cookie_secure and environment_name in {"staging", "production"}:
+                raise ConfigurationError("Production local-account realms require Secure cookies.")
+        if (enabled or local_account_enabled) and mode == "local_development":
+            if environment_name not in {"development", "test"}:
+                raise ConfigurationError("Local development authentication is development/test only.")
+            for origin in (api_origin, operations_origin, administration_origin):
+                if origin and not _is_loopback(urlsplit(origin).hostname):
+                    raise ConfigurationError("Local development authentication requires loopback-only surfaces.")
+        realms[name] = AuthRealm(
+            name=name, enabled=enabled, mode=mode, issuer_url=issuer,
+            client_id=client_id, audience=audience, redirect_uri=redirect_uri,
+            scopes=scopes, session_cookie=cookie, client_secret_env=secret_env,
+            subject_claim=subject_claim, principal_namespace=principal_namespace,
+            local_account_enabled=local_account_enabled,
+            session_cookie_secure=session_cookie_secure,
+            session_cookie_http_only=session_cookie_http_only,
+            session_cookie_same_site=session_cookie_same_site,
+            oidc_state_cookie=oidc_state_cookie,
+            oidc_state_cookie_secure=oidc_state_cookie_secure,
+            oidc_state_cookie_http_only=oidc_state_cookie_http_only,
+            oidc_state_cookie_same_site=oidc_state_cookie_same_site,
+            oidc_state_ttl_seconds=oidc_state_ttl_seconds,
+            pkce_method=pkce_method,
+            require_nonce=require_nonce,
+        )
+
+    default_realm = str(pre_auth.get("default_realm", ""))
+    if default_realm not in realms:
+        raise ConfigurationError("default_realm must name a declared pre-auth realm.")
+    operations_auth_realm = str(surfaces.get("operations", {}).get("auth_realm", ""))
+    administration_auth_realm = str(surfaces.get("administration", {}).get("auth_realm", ""))
+    if operations_enabled and operations_auth_realm not in realms:
+        raise ConfigurationError("Operations surface must name a declared auth realm.")
+    if administration_enabled and administration_auth_realm not in realms:
+        raise ConfigurationError("Administration surface must name a declared auth realm.")
+    if operations_auth_realm and operations_auth_realm in realms and realms[operations_auth_realm].principal_namespace != "tenant":
+        raise ConfigurationError("Operations must use a tenant-scoped identity realm.")
+    if administration_auth_realm and administration_auth_realm in realms and realms[administration_auth_realm].principal_namespace != "platform":
+        raise ConfigurationError("Administration must use a separately scoped platform identity realm.")
+
+    return ClientConfig(
+        app_id=app_id, publisher=publisher, version=version, runtime=runtime,
+        environment=environment_name, api_origin=api_origin,
+        mcp_resource_url=mcp_resource_url, operations_origin=operations_origin,
+        administration_origin=administration_origin,
+        operations_enabled=operations_enabled, administration_enabled=administration_enabled,
+        operations_auth_realm=operations_auth_realm,
+        administration_auth_realm=administration_auth_realm,
+        default_realm=default_realm, tenant_resolution=tenant_resolution,
+        client_tenant_hint_is_authoritative=False, realms=realms,
+    )
+
+
+def require_injected_v2_client(client: object) -> object:
+    """Accept a trusted embedding's injected client; never open a socket here."""
+    required = ("inspect_capabilities", "bind_operation")
+    if any(not callable(getattr(client, name, None)) for name in required):
+        raise ConfigurationError("A trusted Mini Horizon V2 client adapter must be injected by the host.")
+    return client

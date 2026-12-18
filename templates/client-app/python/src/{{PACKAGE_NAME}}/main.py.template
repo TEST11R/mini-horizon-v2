@@ -1,0 +1,25 @@
+"""Application entry point; a host injects auth and Mini Horizon adapters."""
+
+from pathlib import Path
+
+from .config import ConfigurationError, load_config
+
+
+def main() -> int:
+    config_path = Path(__file__).resolve().parents[2] / "client.config.toml"
+    try:
+        config = load_config(config_path)
+    except ConfigurationError as exc:
+        raise SystemExit(f"Client bootstrap configuration error: {exc}") from exc
+
+    print(f"{config.app_id} pre-auth configuration loaded ({config.environment}).")
+    if not config.ready_realms:
+        print("No login realm is enabled. Complete pre-auth configuration before sign-in.")
+        return 0
+    print("Configured login realms:", ", ".join(config.ready_realms))
+    print("No user login, capability grant or provider operation was performed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

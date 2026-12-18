@@ -2,43 +2,46 @@
 
 Generated from Mini Horizon V2's first-party Client App Template.
 
-## App identity
+## Identity and ownership
 
 - Application ID: {{APP_ID}}
 - Publisher: {{PUBLISHER_ID}}
 - Version: {{APP_VERSION}}
+- Runtime: {{RUNTIME}}
 
-The app owns its product behavior, UI, domain model and app data. Mini Horizon V2 owns shared capability discovery, compatibility, provider lifecycle, authorization and execution.
+Each generated app has its own identity, deployment lifecycle, data, configuration and product UX. Mini Horizon V2 owns reusable capability contracts, provider compatibility, provider lifecycle and app-scoped capability bindings.
 
-## Start here
+## Before first login: configure the app
 
-- app.manifest.toml is this app's local declaration of identity and required/optional capabilities. It is template metadata, not a currently accepted V2 wire format or an authorization grant.
-- src/lib.rs contains thin V2 client-facing helpers supported by the pinned SDK.
-- src/product.rs is where product-specific behavior belongs.
-- src/main.rs is only a local scaffold entry point. It does not connect to a running Mini Horizon service.
+client.config.toml is the non-secret bootstrap configuration read before any user authentication. It declares API/panel origins, authentication realms, OIDC issuer/client/audience/callback settings, session-cookie namespaces and tenant-binding rules. A pre-auth screen can display or validate these settings before presenting a login choice.
 
-## Capability rules
+The file contains no password, client secret, bearer token, signing key or permission grant. Secret values are supplied through the host's secret/environment facility. The template stores only the name of the environment variable that should supply a confidential OIDC client secret. Public OIDC clients should use authorization-code flow with S256 PKCE and no client secret.
 
-1. Declare capability IDs, acceptable contract versions and exact operations in the app manifest.
-2. Ask Mini Horizon to inspect compatibility and resolve a provider.
-3. Obtain an operation binding only through the trusted V2 embedding and canonical authority.
-4. If a reusable capability is missing or incompatible, file a capability proposal against Mini Horizon V2. Do not build a private provider fork in this app, self-register executable code, or silently substitute an unapproved implementation.
-5. A proposal is not approval, installation, qualification or a grant. V2 must review the contract, implement/qualify a compatible provider, register it, and authority must separately grant the app's exact operations.
+No auth realm is silently enabled. Configure its provider and exact callback before enabling it. Production endpoints require HTTPS. Local HTTP is limited to explicitly enabled loopback development.
 
-## Important current boundary
+## Capability use
 
-The pinned V2 crate exposes in-process Rust APIs. It is not a standalone daemon, network protocol, UI framework or production application transport. The trusted V2 embedding must construct LocalRuntime, provide authenticated AppVerifier and OperationAuthority implementations, configure trusted providers, and hand the app a scoped LocalClient. This app must never construct or receive those authority implementations.
+app.manifest.toml declares required and optional versioned capability requirements. It is a local project descriptor, not a signed V2 wire manifest or an authorization grant.
 
-The current public client surface supports compatibility planning and scoped binding. General typed invocation for arbitrary capability operations, a remote client transport, durable app registration and the complete capability-proposal workflow are still platform implementation gates. Do not claim those gates are available merely because this scaffold compiles.
+The app asks the trusted V2 embedding to inspect compatibility and bind exact operations. A missing reusable ability is submitted as a capability proposal to V2; it is not implemented as a private copy inside this app. Registration, provider health and capability discovery never grant authority.
 
-## Build
+## Runtime boundary
 
-The generated Cargo.toml pins the exact Mini Horizon V2 revision used to generate this app. Build with the Rust toolchain supported by that V2 revision:
+- Rust starter: uses the actual current in-process LocalClient API for capability planning and exact operation binding.
+- Python starter: uses the same language-neutral config and app manifest and provides an injected-client protocol boundary. The current V2 repository does not yet provide a qualified Python SDK or network transport. The Python template therefore does not fake a connection or claim provider invocation.
+
+The trusted embedding owns authenticated app identity, AppVerifier, OperationAuthority, provider configuration and scoped client injection. Application code must not construct or receive those authority implementations.
+
+## Generate
+
+From the Mini Horizon V2 checkout:
 
 ~~~sh
-cargo generate-lockfile
-cargo check --locked
-cargo test --locked
+python3 tools/create_client_app.py --name "Example App" --slug example-app --publisher example.publisher --runtime python --output ../example-app
 ~~~
 
-Update the pinned V2 revision only after reviewing the corresponding SDK/API compatibility changes.
+Use --runtime rust for the Rust starter. The generator pins Rust apps to an exact V2 Git revision by default. --sdk-path is a local Rust-development option.
+
+## Preserve product boundaries
+
+Product-specific routes, UI, database schema, modules and domain workflows belong in the generated app. Shared V2 capability resolution, reusable provider lifecycle, grants and execution do not. Do not rebuild an existing app by deleting these product features; migrate it in tested slices while preserving identities, data and external contracts.
