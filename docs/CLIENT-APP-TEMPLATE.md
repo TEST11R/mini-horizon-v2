@@ -16,10 +16,14 @@ The template is not a privileged universal app. It does not own the provider reg
 
 The same language-neutral app manifest and pre-auth configuration are generated for each runtime.
 
-- **Rust:** uses the current in-process V2 LocalClient API for capability planning and exact operation binding. It is not a network SDK or daemon.
-- **Python 3.12+:** provides a standard-library config loader and injected-client protocol boundary, suitable for existing Python applications such as Terminal V4. The current V2 repository does not yet provide a qualified Python SDK or network transport. The Python template does not fake one or claim it can invoke providers.
+- **Rust:** uses the current in-process V2 LocalClient API for capability planning and exact operation binding. It is not a general network SDK or daemon.
+- **Python 3.12+:** remains an optional template runtime for other clients and provides a standard-library config loader/injected-client boundary. It is not Terminal V4's target runtime.
 
-Keep this distinction explicit. Terminal can migrate its app shell and configuration onto the Python template now while V2 separately implements and qualifies the Python-to-V2 client transport. Do not rewrite a Python app into Rust merely to satisfy the template.
+**Terminal V4's required target is Rust.** Its current Python 3.12 implementation is the migration source, not the destination. Terminal must be ported to the V2 Rust Client App Template in bounded slices while preserving product contracts and behaviour. Do not retain Python as the permanent backend merely because it is the current implementation.
+
+The shared `client.config.toml` is generated for Rust, but the current Rust starter does not yet load and validate the complete pre-auth schema. Strengthen the V2-owned Rust template with a typed config loader/validator and focused tests before Terminal relies on it. The loader must validate the non-secret pre-auth contract before login UI and must not pretend to implement authentication.
+
+Keep the integration boundary explicit: Rust LocalClient is currently an in-process API, not a qualified network transport. Do not invent one or claim arbitrary provider invocation.
 
 ## 3. Generate an app
 
