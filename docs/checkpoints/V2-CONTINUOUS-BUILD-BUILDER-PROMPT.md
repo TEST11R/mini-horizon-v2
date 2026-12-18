@@ -183,3 +183,12 @@ Before each feature, classify it as reusable platform capability, app-specific b
 **Execution mandate:** continue from the current implementation/continuous-build head after reading this directive and the handoff. Implement actual source code in small increments; do not stop at documentation or plans. Close the open ROADMAP gates in dependency order, including frozen contracts, signed registry/revisions/tenancy, provider lifecycle and real isolated activation, app-scoped bindings/grants, dependency resolution, signed app manifest/bootstrap and public SDK, async execution, SSDB-backed durable recovery, canonical Auth/AMF integration, installer/release/operations and the real Terminal V4 pilot. Remote workforce remains gated until its actual dependencies qualify. Preserve concurrent work; no force pushes, resets, security bypasses or production deployment without approval.
 
 For every increment: state acceptance criteria, implement, add regression tests, run format/lint/tests/release build, inspect diffs, commit, fetch and verify, then record exact evidence and limitations. Continue automatically when safe. A green unit suite does not close a live integration, isolation, durability, deployment or production gate.
+
+
+## Mandatory Client App Template ownership and continuation
+
+The common Client App Template belongs inside this Mini Horizon V2 repository at templates/client-app/, with its generator in tools/create_client_app.py. Read the Client App Template and Capability Acquisition documents. The template is the reusable starter body for new client applications; every generated app has independent identity, manifest, data, configuration, UX and lifecycle.
+
+Terminal V4 is the first real client used to validate template sufficiency. It does not own, fork or define the template. Do not copy Terminal product logic into the template or make V2 core depend on Terminal. Future clients such as R2D2 and Sellxbuy must be able to generate independently from the same V2 template.
+
+The current generator and scaffold are an initial implementation slice only. Continue with the missing V2 code: stable typed capability invocation, a qualified app-facing transport/embedding boundary, authenticated and durable capability-gap proposals, review/deduplication, contract publication, provider qualification/activation, app-scoped authorization and gap-resolution notifications. Preserve fail-closed behavior; do not turn a missing capability into automatic provider installation or a grant. Add cross-app tests and generated-app compile checks to CI.
