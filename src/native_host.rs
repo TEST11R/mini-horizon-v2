@@ -226,3 +226,6 @@ fn checked_budget(used: u64, requested: u64, limit: Option<u64>) -> Result<u64, 
         _ => Err(ReservationError::Saturated),
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) mod connected_peer;

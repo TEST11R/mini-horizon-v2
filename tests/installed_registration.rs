@@ -8,6 +8,7 @@ use mini_horizon_v2::{
         ProviderDescriptor, ProviderId, PublisherId, SupportedVersions, TenantId, Version,
     },
     local_runtime::LocalRuntime,
+    native_host::{HostCapacity, NativeHost, ReservationError},
     tasks::{CheckedAdd, NativeCleanup, Start, TaskError, TaskState, Ticket},
 };
 use std::{
@@ -302,12 +303,17 @@ fn submit(
 fn authoritative_cutover_fences_only_old_native_work_and_never_grants_access() {
     let (authority, manifest, current) = fixture();
     let grants = ConfiguredGrants(Cell::new(true));
-    let mut runtime = LocalRuntime::new(
-        &authority,
-        &grants,
-        NonZeroUsize::new(2).unwrap(),
-        NonZeroUsize::new(12).unwrap(),
+    let two = NonZeroUsize::new(2).unwrap();
+    let host = NativeHost::new(
+        HostCapacity {
+            parallelism: Some(two),
+            memory_bytes: None,
+            storage_bytes: None,
+        },
+        two,
     );
+    let mut runtime =
+        LocalRuntime::with_native_host(&authority, &grants, host, NonZeroUsize::new(12).unwrap());
     configure_native(&mut runtime, &manifest, &current.identity.tenant);
     runtime
         .attach_installed_client(EVIDENCE, manifest.clone(), &current)
@@ -397,6 +403,31 @@ fn authoritative_cutover_fences_only_old_native_work_and_never_grants_access() {
         runtime.finish_native(&next_manifest, EVIDENCE, &fresh_attempt),
         Ok(TaskState::Completed)
     );
+}
+#[test]
+fn native_host_never_reserves_above_detected_or_configured_cpu_limit() {
+    let one = NonZeroUsize::MIN;
+    let two = NonZeroUsize::new(2).unwrap();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(30);
+    for (detected, configured) in [(one, two), (two, one)] {
+        let mut host = NativeHost::new(
+            HostCapacity {
+                parallelism: Some(detected),
+                memory_bytes: None,
+                storage_bytes: None,
+            },
+            configured,
+        );
+        assert_eq!(host.usage().cpu_limit, Some(one));
+        let first = host.reserve(one, deadline, now).unwrap();
+        assert!(matches!(
+            host.reserve(one, deadline, now),
+            Err(ReservationError::Saturated)
+        ));
+        assert_eq!(host.usage().active_reservations, 1);
+        assert_eq!(host.complete(&first, now), Ok(()));
+    }
 }
 
 #[test]
