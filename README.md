@@ -59,3 +59,8 @@ With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and t
 The mapping uses the original repository's CP-012 architecture and the December 15, 2026 follow-on commit `8c6eac00625513edde083085932838b2d23b0104`. The original reported 117 passing local tests at CP-012; four follow-on regression tests were not yet run. Those results are not V2 test evidence and do not qualify the original runtime for production.
 
 Original: https://github.com/TEST11R/mini-horizon
+
+
+## Multi-runtime client template
+
+The V2-owned Client App Template now supports a Rust or Python 3.12 starter from one shared app manifest and non-secret pre-auth configuration. Existing products preserve their verified app ID with the generator option; Terminal V4 adopts the Python runtime. The Python V2 transport remains an explicit qualification gate.
