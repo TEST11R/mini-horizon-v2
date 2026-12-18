@@ -192,3 +192,14 @@ The common Client App Template belongs inside this Mini Horizon V2 repository at
 Terminal V4 is the first real client used to validate template sufficiency. It does not own, fork or define the template. Do not copy Terminal product logic into the template or make V2 core depend on Terminal. Future clients such as R2D2 and Sellxbuy must be able to generate independently from the same V2 template.
 
 The current generator and scaffold are an initial implementation slice only. Continue with the missing V2 code: stable typed capability invocation, a qualified app-facing transport/embedding boundary, authenticated and durable capability-gap proposals, review/deduplication, contract publication, provider qualification/activation, app-scoped authorization and gap-resolution notifications. Preserve fail-closed behavior; do not turn a missing capability into automatic provider installation or a grant. Add cross-app tests and generated-app compile checks to CI.
+
+
+## Mandatory multi-runtime Client App Template and pre-auth bootstrap
+
+The V2-owned Client App Template now generates Rust or Python clients from the same language-neutral app manifest and non-secret client.config.toml. The generator accepts --runtime rust|python and --app-id. Existing enrolled apps must preserve their verified stable app ID; never rotate identity merely to regenerate a scaffold.
+
+For a new or existing Python 3.12 app, generate a Python reference project in a temporary sibling directory. Do not rewrite a Python app such as Terminal V4 into Rust. The template's pre-auth loader supports API/service origins, distinct Operations and Administration origins, separate tenant/platform realms and principal namespaces, OIDC issuer/client/resource audience/callback/scopes, local-account fallback, secret references, separate session and state cookies, bounded state TTL, nonce, S256 PKCE and ARCUM-compatible environment aliases.
+
+Configuration is read server-side before login and is not an anonymous browser authority document. It contains no password, client-secret value, bearer token or signing key. Production requires HTTPS and Secure/HttpOnly/SameSite cookies; local-development login is loopback-only. Tenant authority comes from authenticated server-side subject binding to immutable issuer+sub; pre-auth tenant hints never establish authority. Platform Administration uses its own identity authority and session cookie.
+
+The Python starter still does not include a qualified V2 client transport. Continue that as a separate V2 platform gate and do not fake provider invocations or invent an undocumented transport. Existing apps should migrate only their common bootstrap/config shell and retain their product routes, data, auth semantics, modules and lifecycle.
