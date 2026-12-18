@@ -3,7 +3,7 @@
 //! not verify confinement, executable identity, or custody after FD transfer.
 
 use super::{Health, HealthChannel, ProbeError};
-use rustix::net::sockopt::socket_peercred;
+use crate::native_host::connected_peer::{ConnectedPeerError, check_connected_peer};
 use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::net::UnixStream;
@@ -33,13 +33,15 @@ impl PeerHealthChannel {
         stream: UnixStream,
         expected: ExpectedPeer,
     ) -> Result<Self, PeerError> {
-        let peer = socket_peercred(&stream).map_err(|_| PeerError::CredentialUnavailable)?;
-        if u32::try_from(peer.pid.as_raw_nonzero().get()).ok() != Some(expected.pid.get())
-            || peer.uid.as_raw() != expected.uid.get()
-            || peer.gid.as_raw() != expected.gid.get()
-        {
-            return Err(PeerError::Mismatch);
-        }
+        check_connected_peer(&stream, expected.uid, expected.gid, Some(expected.pid)).map_err(
+            |error| match error {
+                ConnectedPeerError::SocketUnavailable
+                | ConnectedPeerError::CredentialUnavailable => PeerError::CredentialUnavailable,
+                ConnectedPeerError::WrongSocket => PeerError::Io(io::ErrorKind::InvalidInput),
+                ConnectedPeerError::NotConnected => PeerError::Io(io::ErrorKind::NotConnected),
+                ConnectedPeerError::Mismatch => PeerError::Mismatch,
+            },
+        )?;
         HealthChannel::from_connected_socket(stream)
             .map(Self)
             .map_err(|e| PeerError::Io(e.kind()))
