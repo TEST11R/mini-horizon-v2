@@ -170,3 +170,16 @@ V2 is complete only after applicable acceptance gates, Terminal V4 pilot and ind
 
 ## Start now
 Start with Build 0's repository audit and reproducible foundation while closing the minimum contracts above. Do not ask the user to repeat the architecture. Do not stop after reporting a plan: perform the next safe implementation step, test it, commit it and continue.
+
+
+## Mandatory universal capability-first platform direction
+
+Before further implementation, read [Universal Capability-First Platform Directive](../UNIVERSAL-CAPABILITY-FIRST-PLATFORM-DIRECTIVE.md). This is a product-level instruction, not optional guidance.
+
+Build reusable abilities once in Mini Horizon V2 as versioned capabilities/providers. Terminal V4 is the first application client and pilot, not the centre of V2. R2D2, Sellxbuy and future authorized apps must be able to consume the same platform abilities. Keep applications thin: they declare requirements and use authorized typed bindings; V2 owns shared registry/resolution, compatibility, provider lifecycle, grants, scheduling/execution, persistence/recovery and audit. Keep app-specific domain logic and UX in each app.
+
+Before each feature, classify it as reusable platform capability, app-specific behavior or a split feature. Do not implement a reusable ability as a Terminal-only feature. Prove provider reuse across at least two independently scoped fixture applications while preserving data, credentials, tasks, events, results and grants isolation. Prove independent provider installation/replacement/upgrade/removal without rebuilding V2 core or clients; package parsing alone is insufficient.
+
+**Execution mandate:** continue from the current implementation/continuous-build head after reading this directive and the handoff. Implement actual source code in small increments; do not stop at documentation or plans. Close the open ROADMAP gates in dependency order, including frozen contracts, signed registry/revisions/tenancy, provider lifecycle and real isolated activation, app-scoped bindings/grants, dependency resolution, signed app manifest/bootstrap and public SDK, async execution, SSDB-backed durable recovery, canonical Auth/AMF integration, installer/release/operations and the real Terminal V4 pilot. Remote workforce remains gated until its actual dependencies qualify. Preserve concurrent work; no force pushes, resets, security bypasses or production deployment without approval.
+
+For every increment: state acceptance criteria, implement, add regression tests, run format/lint/tests/release build, inspect diffs, commit, fetch and verify, then record exact evidence and limitations. Continue automatically when safe. A green unit suite does not close a live integration, isolation, durability, deployment or production gate.
