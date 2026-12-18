@@ -77,7 +77,7 @@ Production and staging require HTTPS and Secure, HttpOnly, SameSite session cook
 
 ### Arcum Terminal compatibility aliases
 
-The Python template accepts the existing Terminal environment names so the migration does not require a deployment-wide variable rename:
+The Python template currently implements these aliases in its config loader. Terminal's Rust target requires equivalent alias handling in the forthcoming Rust config loader; that Rust support is not implemented yet. The table defines the compatibility mapping so the Rust port does not require a deployment-wide variable rename:
 
 | Existing Terminal setting | Template setting |
 |---|---|
