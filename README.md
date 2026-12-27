@@ -65,3 +65,8 @@ Original: https://github.com/TEST11R/mini-horizon
 ## Multi-runtime client template
 
 The V2-owned Client App Template now supports a Rust or Python 3.12 starter from one shared app manifest and non-secret pre-auth configuration. Existing products preserve their verified app ID with the generator option; Terminal V4 adopts the Python runtime. The Python V2 transport remains an explicit qualification gate.
+
+
+## Canonical AMF runtime
+
+The V2-owned WRAP adapter lives in src/amf_adapter.rs. Its concrete Rust 1.88 canonical SSDB port is isolated in canonical-runtime/ so the Rust 1.85 V2 core does not need to change toolchains. The runtime delegates to the pinned mh-amf wrapper and canonical AMF crates; it does not create a second Guard or workflow planner. It still requires the live tenant SSDB table, Arcum Auth identity, and the destination Shield/Zero effect boundary before production invocation. See docs/AMF-ADAPTER-CONTRACT.md and docs/build-log/BUILD-012-CANONICAL-AMF-PORT.md.

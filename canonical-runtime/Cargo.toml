@@ -1,0 +1,22 @@
+[package]
+name = "mini-horizon-canonical-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+rust-version = "1.88"
+
+[dependencies]
+mini-horizon-v2 = { path = ".." }
+mh-amf = { path = "vendor/mh-amf" }
+amf-contracts = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
+amf-core = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
+amf-guard = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
+amf-storage = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "deny"

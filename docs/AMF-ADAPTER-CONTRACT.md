@@ -1,6 +1,6 @@
 # Mini Horizon V2 AMF Adapter Contract
 
-**Status:** WRAP boundary implemented; canonical backend binding and production qualification open.
+**Status:** WRAP boundary and concrete canonical SSDB port implemented; live SSDB/Auth/effect/Gateway qualification remains open.
 **Owner:** Mini Horizon V2.
 **Upstream authority:** canonical AMF through the original Mini Horizon mh-amf wrapper.
 **Implementation:** src/amf_adapter.rs; integration tests: tests/amf_adapter.rs.
@@ -70,9 +70,13 @@ CanonicalAmfPort is an injected trusted interface with:
 - revoke(scope): maps to LaboratoryGuard::revoke.
 - plan_workflow(definition): maps to mh-amf::workflow::plan_workflow using the canonical ServiceRegistry.
 
-No production port is installed by default. AmfAdapter::without_backend therefore fails closed for Guarded invocation, revocation and workflow planning with BackendUnavailable or the matching denial. There is no local Guard fallback.
+The concrete SsdbCanonicalAmfPort is implemented in canonical-runtime/src/lib.rs. It delegates invocation and revocation to the pinned mh-amf LaboratoryGuard and delegates workflow planning to mh_amf::workflow::plan_workflow using a fresh DurableServiceRegistry snapshot. It opens LaboratoryGuard, DurableServiceRegistry and DurableCatalogue against one pre-enrolled tenant SSDB table. No local Guard or planner is created.
 
-The port implementation must map canonical Denial variants without converting any error into success. It must obtain service descriptors and workflow registry input from the same canonical AMF authority and must not create a parallel local grant table or independent policy engine.
+The runtime reads the canonical durable service registry and matching durable metadata catalogue to build the V2 snapshot. The current upstream stores per-service revisions rather than one global policy revision, so the projector requires every active service record and its metadata record in a tenant/router snapshot to share the same non-zero revision. Any missing row, malformed record or revision mismatch fails closed. The V2 generation is separately supplied by the trusted publisher and remains a monotonic projection fence.
+
+The runtime exposes build_adapter and refresh_catalogue to construct the V2 adapter with the concrete port and publish a fresh canonical snapshot. The ordinary AmfAdapter::without_backend remains deliberately fail-closed; production must explicitly construct and inject SsdbCanonicalAmfPort. The runtime's test fixture uses canonical MemoryKvStore only and does not qualify a live SSDB Rack.
+
+The concrete port maps canonical Denial variants without converting any denial into success. Guard storage failures in the upstream authorize API are reported as a scope denial; revoke and catalogue/workflow storage failures are unavailable. All paths fail closed.
 
 ### 5.2 Catalogue generation and digest
 
@@ -116,15 +120,14 @@ No remote ANP route, live Gateway dispatch, production canonical port, live Auth
 
 ## 7. Tests and remaining release gates
 
-The local V2 integration test file tests digest determinism, generation/policy monotonicity, stale metadata conflicts, absent backend and absent effect boundary, Guard denial, proof invalidation after catalogue change, metadata-only V2 registration, unqualified provider lifecycle, workflow proposal-only behavior, and rejection of a changed workflow definition.
+The V2 core suite passes 115 tests and strict Clippy. The canonical AMF workspace passes 356 tests, formatting and strict Clippy. The isolated pinned mh-amf wrapper passes 5 tests. The concrete canonical runtime passes 6 tests and strict Clippy, including exact Guard authorization/replay/revocation, durable catalogue projection, revision mismatch rejection, canonical workflow planning, V2 adapter wiring and missing-SSDB fail-closed behavior. The Terminal V4 arcum-control suite passes 77 tests; its strict Clippy run remains blocked by unrelated existing lints in libssdb, arcum-domain and arcum-store.
 
 Required before production integration:
-1. Add a concrete CanonicalAmfPort on the supported production toolchain, pinned to the exact canonical source commit and implementing the actual mh-amf methods.
-2. Prove it uses the canonical SSDB-backed Guard; test service restart, store unavailability, grant revocation and replay.
-3. Project catalogue and policy revisions atomically from the canonical AMF authority; prove any changed operation/provider/policy advances both adapter generation and canonical policy revision.
-4. Integrate Arcum Auth identity verification and the destination effect/Shield authority without substituting local test implementations.
-5. Wire the Zero Horizon Mini Horizon runtime and Terminal Gateway upstream slot with exact Ship/member scope and dispatch-time revalidation.
-6. Qualify ANP/remote transport, Arcum Zero execution and provider lifecycle independently. Keep all unavailable paths fail-closed until those gates pass.
+1. Open and qualify the real tenant SSDB Rack/table with the production connection file; test restart, storage outage, grant revocation, replay and catalogue/service update ordering.
+2. Make canonical service/catalogue revisions advance consistently as one policy revision whenever any service, provider, operation or effect changes. The concrete reader currently fails closed if per-service revisions differ.
+3. Inject the actual Arcum Shield/Zero destination effect boundary and Arcum Auth verified principal; no test allow-boundary is suitable for production.
+4. Wire the concrete runtime into Zero Horizon's process lifecycle and Terminal V4 Gateway upstream slot with exact Ship/member scope and dispatch-time revalidation.
+5. Qualify ANP/remote transport, Arcum Zero execution and provider lifecycle independently. Keep all unavailable paths fail-closed until those gates pass.
 
 ## 8. Source references
 
