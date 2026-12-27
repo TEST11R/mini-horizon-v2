@@ -345,9 +345,14 @@ fn projection_collision_is_preflighted_without_partial_catalogue_mutation() {
         )
         .unwrap();
     use sha2::{Digest, Sha256};
-    let service_hash = format!("{:x}", Sha256::digest(b"svc.echo"));
+    let mut scope = b"arcum.amf.projection.v2".to_vec();
+    for field in ["tenant-a", "router-a", "svc.echo"] {
+        scope.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        scope.extend_from_slice(field.as_bytes());
+    }
+    let service_hash = format!("{:x}", Sha256::digest(scope));
     let colliding_provider =
-        ProviderId::new(&format!("arcum.amf.provider.s{service_hash}.r1")).unwrap();
+        ProviderId::new(&format!("arcum.amf.provider.v2.s{service_hash}.r1")).unwrap();
     catalogues
         .register_provider(
             &tenant,
@@ -369,7 +374,7 @@ fn projection_collision_is_preflighted_without_partial_catalogue_mutation() {
         catalogues
             .providers_for(
                 &tenant,
-                &CapabilityId::new(&format!("arcum.amf.service.s{service_hash}.r1")).unwrap()
+                &CapabilityId::new(&format!("arcum.amf.service.v2.s{service_hash}.r1")).unwrap()
             )
             .count(),
         0
@@ -429,4 +434,87 @@ fn changed_workflow_definition_cannot_reuse_old_plan_proposal() {
         AmfAdapterError::StaleCatalogue
     );
     assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn equal_service_names_in_distinct_app_routers_project_independently() {
+    let first = snapshot(1, 1);
+    let mut second = first.clone();
+    second.app_router = "router-b".into();
+    second.services[0].provider_id = "provider.second".into();
+    second.services[0].metadata_digest = "b".repeat(64);
+    let tenant = TenantId::new("tenant-a").unwrap();
+    let mut adapter = AmfAdapter::without_backend();
+    adapter.publish_catalogue(first.clone(), 20).unwrap();
+    adapter.publish_catalogue(second.clone(), 20).unwrap();
+    let mut catalogues = Catalogues::default();
+    let mut bindings = BindingManager::default();
+    let a = adapter
+        .project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-a", 30)
+        .unwrap();
+    let b = adapter
+        .project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-b", 30)
+        .unwrap();
+    assert_ne!(a[0].capability, b[0].capability);
+    assert_ne!(a[0].provider, b[0].provider);
+    assert_eq!(a[0].app_router, "router-a");
+    assert_eq!(b[0].app_router, "router-b");
+    assert_eq!(
+        catalogues
+            .providers_for(&tenant, &a[0].capability)
+            .next()
+            .unwrap()
+            .descriptor
+            .id,
+        a[0].provider
+    );
+    assert_eq!(
+        catalogues
+            .providers_for(&tenant, &b[0].capability)
+            .next()
+            .unwrap()
+            .descriptor
+            .id,
+        b[0].provider
+    );
+    for projection in [&a[0], &b[0]] {
+        assert_eq!(
+            bindings.transition(
+                &tenant,
+                &projection.provider,
+                NonZeroU64::MIN,
+                ProviderState::Enabled
+            ),
+            Err(mini_horizon_v2::bindings::BindingError::Unqualified)
+        );
+    }
+    let mut restarted = AmfAdapter::without_backend();
+    restarted.publish_catalogue(first, 20).unwrap();
+    restarted.publish_catalogue(second, 20).unwrap();
+    let mut fresh_catalogues = Catalogues::default();
+    let mut fresh_bindings = BindingManager::default();
+    assert_eq!(
+        a,
+        restarted
+            .project_into_v2(
+                &mut fresh_catalogues,
+                &mut fresh_bindings,
+                &tenant,
+                "router-a",
+                30
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        b,
+        restarted
+            .project_into_v2(
+                &mut fresh_catalogues,
+                &mut fresh_bindings,
+                &tenant,
+                "router-b",
+                30
+            )
+            .unwrap()
+    );
 }

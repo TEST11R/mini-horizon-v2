@@ -967,14 +967,22 @@ impl AmfAdapter {
 
         let mut pending = Vec::new();
         for service in &snapshot.services {
-            let service_hash = digest_hex(service.service_id.as_bytes());
+            // The canonical catalogue is tenant/router scoped. A service name
+            // alone can collide with another app's projection. Version the
+            // derived IDs so old unscoped records are never adopted as new
+            // authority; existing bindings require explicit requalification.
+            let mut scope = b"arcum.amf.projection.v2".to_vec();
+            put_string(&mut scope, &snapshot.tenant);
+            put_string(&mut scope, &snapshot.app_router);
+            put_string(&mut scope, &service.service_id);
+            let service_hash = digest_hex(&scope);
             let capability = CapabilityId::new(&format!(
-                "arcum.amf.service.s{service_hash}.r{}",
+                "arcum.amf.service.v2.s{service_hash}.r{}",
                 snapshot.generation
             ))
             .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
             let provider = ProviderId::new(&format!(
-                "arcum.amf.provider.s{service_hash}.r{}",
+                "arcum.amf.provider.v2.s{service_hash}.r{}",
                 snapshot.generation
             ))
             .map_err(|_| AmfAdapterError::InvalidIdentifier)?;

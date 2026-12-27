@@ -96,6 +96,8 @@ The corresponding BindingManager provider record is registered but is not observ
 
 A newer catalogue generation gets new V2 capability/provider IDs. Old metadata records are not silently rewritten; old proofs fail their current-pin check.
 
+Projection namespace V2 derives capability and provider IDs from the length-delimited tenant, app-router and service ID, with a distinct projection namespace and the existing generation suffix. Same-named services in independent app-routers can coexist without adopting another router's binding. Earlier unscoped projection records are not migrated or implicitly enabled; a trusted lifecycle owner must explicitly re-project/requalify intended bindings. Recreating a lab adapter from the same exact snapshots produces identical scoped IDs but does not retain grants, health or qualification.
+
 ### 5.4 Invocation and effect authority
 
 For an invocation, the adapter checks tenant, app-router, caller, service, operation, payload bound, expiry, nonce and exact canonical policy revision against the current catalogue. It computes the payload digest over the exact input bytes and builds the canonical InvocationScope projection.
