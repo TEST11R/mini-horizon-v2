@@ -367,6 +367,223 @@ fn map_catalogue_storage_error(_: CatalogueError) -> CanonicalRuntimeError {
     CanonicalRuntimeError::StorageUnavailable
 }
 
+/// Synchronous node-local service. Install one instance per tenant/router.
+/// Only trusted host startup supplies the identity and destination authorities.
+pub mod gateway {
+    use super::*;
+    use mini_horizon_v2::amf_adapter::{
+        AmfAdapterError, AmfEffectBoundary, AmfInvocationRequest, AmfServiceSummary,
+    };
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Principal {
+        pub tenant: String,
+        pub router: String,
+        pub ship: String,
+        pub pilot: String,
+        pub expires: u64,
+    }
+
+    impl Principal {
+        /// The grant issuer and consumer must use the same unambiguous scope.
+        pub fn caller(&self) -> Result<String, Denial> {
+            let mut bytes = b"terminal-v4/mcp/v1".to_vec();
+            for field in [&self.tenant, &self.router, &self.ship, &self.pilot] {
+                Identifier::parse(field.as_str()).map_err(|_| Denial::Identity)?;
+                bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(field.as_bytes());
+            }
+            Ok(format!(
+                "terminal-v4.{}",
+                amf_contracts::sha256_digest(&bytes)
+            ))
+        }
+    }
+
+    /// Resolve an existing authenticated session and check current Ship membership,
+    /// active Ship, pilot and tenant against the authoritative identity service.
+    pub trait Identity: Send + Sync {
+        fn resolve(&self, session_pin: &[u8; 32], now: u64) -> Option<Principal>;
+    }
+
+    pub struct Session<'a> {
+        pub pin: &'a [u8; 32],
+        pub ship: &'a str,
+        pub pilot: &'a str,
+    }
+
+    pub struct Call<'a> {
+        pub pin: &'a AmfCataloguePin,
+        pub service: &'a str,
+        pub operation: &'a str,
+        pub payload: &'a [u8],
+        pub expires: u64,
+        pub nonce: [u8; 16],
+    }
+
+    pub trait Destination: AmfEffectBoundary {
+        /// Perform the exact authorized operation, enforcing local destination
+        /// policy at the point of effect. Never return transferable authority.
+        fn execute(&self, principal: &Principal, call: &Call<'_>) -> Result<Vec<u8>, Denial>;
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Denial {
+        Identity,
+        Offline,
+        Stale,
+        Destination,
+        Catalogue(CanonicalRuntimeError),
+        Adapter(AmfAdapterError),
+    }
+
+    pub struct Observation {
+        pub pin: AmfCataloguePin,
+        pub services: Vec<AmfServiceSummary>,
+    }
+
+    pub struct Node {
+        port: Arc<SsdbCanonicalAmfPort>,
+        adapter: AmfAdapter,
+        tenant: String,
+        router: String,
+        identity: Option<Arc<dyn Identity>>,
+        destination: Option<Arc<dyn Destination>>,
+        clock: fn() -> Option<u64>,
+    }
+
+    impl Node {
+        pub fn new(
+            port: Arc<SsdbCanonicalAmfPort>,
+            tenant: String,
+            router: String,
+            identity: Option<Arc<dyn Identity>>,
+            destination: Option<Arc<dyn Destination>>,
+        ) -> Self {
+            Self {
+                adapter: port.build_adapter(60),
+                port,
+                tenant,
+                router,
+                identity,
+                destination,
+                clock: || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs())
+                },
+            }
+        }
+
+        pub fn stop(&mut self) {
+            self.identity = None;
+            self.destination = None;
+        }
+
+        fn verify(&self, session: &Session<'_>) -> Result<(Principal, u64), Denial> {
+            let now = (self.clock)().filter(|t| *t > 0).ok_or(Denial::Offline)?;
+            let authority = self.identity.as_ref().ok_or(Denial::Offline)?;
+            if *session.pin == [0; 32] {
+                return Err(Denial::Identity);
+            }
+            let p = authority
+                .resolve(session.pin, now)
+                .ok_or(Denial::Identity)?;
+            if p.tenant != self.tenant
+                || p.router != self.router
+                || p.ship != session.ship
+                || p.pilot != session.pilot
+                || p.expires <= now
+            {
+                return Err(Denial::Identity);
+            }
+            p.caller()?;
+            Ok((p, now))
+        }
+
+        fn refresh(&mut self, now: u64) -> Result<AmfCataloguePin, Denial> {
+            let end = now.checked_add(60).ok_or(Denial::Stale)?;
+            let mut snapshot = self
+                .port
+                .load_catalogue_snapshot(&self.tenant, &self.router, 1, now, end)
+                .map_err(Denial::Catalogue)?;
+            // Repeated reads may renew freshness but cannot advance policy.
+            snapshot.generation = snapshot.policy_revision;
+            self.adapter
+                .publish_catalogue(snapshot, now)
+                .map_err(Denial::Adapter)
+        }
+
+        /// Authenticated discovery only. No transport or execution readiness claim.
+        pub fn observe(&mut self, session: &Session<'_>) -> Result<Observation, Denial> {
+            let (principal, now) = self.verify(session)?;
+            let pin = self.refresh(now)?;
+            let (current, at) = self.verify(session)?;
+            if principal != current || at < now {
+                return Err(Denial::Identity);
+            }
+            let services = self
+                .adapter
+                .discover(&self.tenant, &self.router, at)
+                .map_err(Denial::Adapter)?;
+            Ok(Observation { pin, services })
+        }
+
+        pub fn dispatch(
+            &mut self,
+            session: &Session<'_>,
+            call: &Call<'_>,
+        ) -> Result<Vec<u8>, Denial> {
+            let (principal, now) = self.verify(session)?;
+            let pin = self.refresh(now)?;
+            if call.pin.tenant != pin.tenant
+                || call.pin.app_router != pin.app_router
+                || call.pin.digest != pin.digest
+                || call.pin.policy_revision != pin.policy_revision
+                || call.pin.generation != pin.generation
+                || call.expires > call.pin.expires_at_unix
+                || call.expires > principal.expires
+            {
+                return Err(Denial::Stale);
+            }
+            let destination = self.destination.clone().ok_or(Denial::Destination)?;
+            let proof = self
+                .adapter
+                .authorize(
+                    AmfInvocationRequest {
+                        tenant: &principal.tenant,
+                        app_router: &principal.router,
+                        caller: &principal.caller()?,
+                        service: call.service,
+                        operation: call.operation,
+                        payload: call.payload,
+                        expires_at_unix: call.expires,
+                        nonce: call.nonce,
+                        policy_revision: pin.policy_revision,
+                    },
+                    Some(destination.as_ref()),
+                    now,
+                )
+                .map_err(Denial::Adapter)?;
+            // A consumed nonce is never retried after a failed final check.
+            self.refresh(now)?;
+            let (current, at) = self.verify(session)?;
+            if principal != current || at < now {
+                return Err(Denial::Identity);
+            }
+            self.adapter
+                .revalidate_proof(&proof, Some(destination.as_ref()), at)
+                .map_err(Denial::Adapter)?;
+            let final_time = (self.clock)().ok_or(Denial::Offline)?;
+            if final_time < at || final_time >= call.expires {
+                return Err(Denial::Stale);
+            }
+            destination.execute(&current, call)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,5 +813,179 @@ mod tests {
             SsdbCanonicalAmfPort::open("/tmp/mh-amf-runtime-no-such-connection", "tenant_amf"),
             Err(CanonicalRuntimeError::StorageUnavailable)
         ));
+    }
+
+    use gateway::{Call, Denial, Destination, Identity, Node, Principal, Session};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    struct Accounts(AtomicUsize);
+    fn principal() -> Principal {
+        Principal {
+            tenant: "tenant-a".into(),
+            router: "router-a".into(),
+            ship: "ship-a".into(),
+            pilot: "pilot-a".into(),
+            expires: 4_000_000_000,
+        }
+    }
+    impl Identity for Accounts {
+        fn resolve(&self, pin: &[u8; 32], _: u64) -> Option<Principal> {
+            (*pin == [1; 32]
+                && self
+                    .0
+                    .fetch_update(SeqCst, SeqCst, |v| v.checked_sub(1))
+                    .is_ok())
+            .then(principal)
+        }
+    }
+    #[derive(Default)]
+    struct Target {
+        checks: AtomicUsize,
+        executions: AtomicUsize,
+        deny_second: bool,
+    }
+    impl AmfEffectBoundary for Target {
+        fn authorize_effect(
+            &self,
+            _: &AmfCataloguePin,
+            scope: &CanonicalInvocationScope,
+            _: AmfEffect,
+            _: u64,
+        ) -> Result<(), AmfEffectDenial> {
+            assert_eq!(scope.caller, principal().caller().unwrap());
+            if self.checks.fetch_add(1, SeqCst) == 1 && self.deny_second {
+                Err(AmfEffectDenial::Denied)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl Destination for Target {
+        fn execute(&self, p: &Principal, c: &Call<'_>) -> Result<Vec<u8>, Denial> {
+            assert_eq!(p, &principal());
+            self.executions.fetch_add(1, SeqCst);
+            Ok(c.payload.to_vec())
+        }
+    }
+    fn session() -> Session<'static> {
+        Session {
+            pin: &[1; 32],
+            ship: "ship-a",
+            pilot: "pilot-a",
+        }
+    }
+    fn node(port: Arc<SsdbCanonicalAmfPort>, accounts: Arc<Accounts>, target: Arc<Target>) -> Node {
+        Node::new(
+            port,
+            "tenant-a".into(),
+            "router-a".into(),
+            Some(accounts),
+            Some(target),
+        )
+    }
+    #[test]
+    fn discovery_requires_current_exact_session_and_stops_closed() {
+        let port = Arc::new(fixture(7));
+        let mut offline = Node::new(
+            port.clone(),
+            "tenant-a".into(),
+            "router-a".into(),
+            None,
+            None,
+        );
+        assert!(matches!(offline.observe(&session()), Err(Denial::Offline)));
+        let mut n = node(
+            port,
+            Arc::new(Accounts(AtomicUsize::new(20))),
+            Arc::default(),
+        );
+        for bad in [
+            Session {
+                ship: "ship-b",
+                ..session()
+            },
+            Session {
+                pilot: "pilot-b",
+                ..session()
+            },
+            Session {
+                pin: &[2; 32],
+                ..session()
+            },
+        ] {
+            assert!(matches!(n.observe(&bad), Err(Denial::Identity)));
+        }
+        let status = n.observe(&session()).unwrap();
+        assert_eq!(status.pin.policy_revision, 7);
+        assert_eq!(status.services[0].service_id, "inventory");
+        n.stop();
+        assert!(matches!(n.observe(&session()), Err(Denial::Offline)));
+    }
+
+    #[test]
+    fn terminal_dispatch_consumes_exact_grant_and_rechecks_both_authorities() {
+        for scenario in [
+            "success",
+            "revoked",
+            "effect",
+            "missing",
+            "wrong-ship",
+            "stale",
+        ] {
+            let port = Arc::new(fixture(7));
+            let target = Arc::new(Target {
+                deny_second: scenario == "effect",
+                ..Default::default()
+            });
+            let accounts = Arc::new(Accounts(AtomicUsize::new(if scenario == "revoked" {
+                3
+            } else {
+                30
+            })));
+            let mut n = node(port.clone(), accounts, target.clone());
+            let mut pin = n.observe(&session()).unwrap().pin;
+            if scenario == "stale" {
+                pin.digest = "0".repeat(64);
+            }
+            let call = Call {
+                pin: &pin,
+                service: "inventory",
+                operation: "tools/call:lookup",
+                payload: b"{}",
+                expires: pin.expires_at_unix - 1,
+                nonce: [9; 16],
+            };
+            let mut grant = canonical_scope(9);
+            grant.expires_at_unix = call.expires;
+            let mut owner = principal();
+            if scenario == "wrong-ship" {
+                owner.ship = "other".into();
+            }
+            grant.caller = owner.caller().unwrap();
+            if scenario != "missing" {
+                port.guard
+                    .insert(&mh_amf::grant_for(to_invocation_scope(&grant).unwrap()))
+                    .unwrap();
+            }
+            let result = n.dispatch(&session(), &call);
+            match scenario {
+                "success" => {
+                    assert_eq!(result, Ok(b"{}".to_vec()));
+                    assert_eq!(target.checks.load(SeqCst), 2);
+                    assert_eq!(
+                        n.dispatch(&session(), &call),
+                        Err(Denial::Adapter(AmfAdapterError::GuardDenied))
+                    );
+                }
+                "revoked" => assert_eq!(result, Err(Denial::Identity)),
+                "effect" => assert_eq!(result, Err(Denial::Adapter(AmfAdapterError::EffectDenied))),
+                "stale" => assert_eq!(result, Err(Denial::Stale)),
+                _ => assert_eq!(result, Err(Denial::Adapter(AmfAdapterError::GuardDenied))),
+            }
+            assert_eq!(
+                target.executions.load(SeqCst),
+                usize::from(scenario == "success")
+            );
+        }
     }
 }
