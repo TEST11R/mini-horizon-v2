@@ -8,6 +8,41 @@ use crate::contracts::{
     TenantId,
 };
 use std::cmp::Ordering;
+
+/// Inference-only slots. Neither exposes tool, shell or storage operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntelligenceProvider {
+    LocalLlm,
+    R2d2,
+}
+
+impl IntelligenceProvider {
+    fn descriptors(self) -> (CapabilityDescriptor, ProviderDescriptor) {
+        use crate::contracts::{SupportedVersions, Version};
+        let (capability, provider) = match self {
+            Self::LocalLlm => ("ai.local-inference", "ai.local-llm"),
+            Self::R2d2 => ("ai.distributed-intelligence", "ai.r2d2"),
+        };
+        let version = Version {
+            major: std::num::NonZeroU32::MIN,
+            minor: 0,
+            patch: 0,
+        };
+        let capability = CapabilityDescriptor {
+            id: CapabilityId::new(capability).expect("static capability ID"),
+            contract_version: version,
+            dependencies: BTreeMap::new(),
+        };
+        let provider = ProviderDescriptor {
+            id: ProviderId::new(provider).expect("static provider ID"),
+            implementation_version: version,
+            capability: capability.id.clone(),
+            supports: SupportedVersions::new(version.major, 0, 0).expect("exact adapter version"),
+        };
+        (capability, provider)
+    }
+}
+
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::num::NonZeroU64;
 
@@ -298,25 +333,49 @@ impl Catalogues {
     /// Version 1 describes the V2 adapter contract, not the 0.1.0 core build.
     /// This registers no process, Guard grant, destination rights or storage access.
     pub fn register_r2d2_slot(&mut self, tenant: &TenantId) -> Result<(), RegistryError> {
-        use crate::contracts::{SupportedVersions, Version};
-        use std::num::NonZeroU32;
+        let (capability, provider) = IntelligenceProvider::R2d2.descriptors();
+        self.register_intelligence_slot(tenant, capability, provider)
+    }
 
-        let version = Version {
-            major: NonZeroU32::MIN,
-            minor: 0,
-            patch: 0,
-        };
-        let capability = CapabilityDescriptor {
-            id: CapabilityId::new("ai.distributed-intelligence").expect("static capability ID"),
-            contract_version: version,
-            dependencies: BTreeMap::new(),
-        };
-        let provider = ProviderDescriptor {
-            id: ProviderId::new("ai.r2d2").expect("static provider ID"),
-            implementation_version: version,
-            capability: capability.id.clone(),
-            supports: SupportedVersions::new(version.major, 0, 0).expect("exact adapter version"),
-        };
+    /// Trusted setup only. Start at generation one, unhealthy and unqualified.
+    /// Reuse exact catalogue metadata but never adopt an existing binding.
+    pub fn stage_intelligence_provider(
+        &mut self,
+        bindings: &mut crate::bindings::BindingManager,
+        tenant: &TenantId,
+        slot: IntelligenceProvider,
+    ) -> Result<ProviderId, RegistryError> {
+        let (capability, provider) = slot.descriptors();
+        let id = provider.id.clone();
+        if bindings.contains_provider(tenant, &id) {
+            return Err(RegistryError::Duplicate);
+        }
+        if let Some(current) = self.providers.get(&(tenant.clone(), id.clone())) {
+            if current.descriptor != provider
+                || self
+                    .capability(tenant, &capability.id)
+                    .map(|c| &c.descriptor)
+                    != Some(&capability)
+            {
+                return Err(RegistryError::IncompatibleContract);
+            }
+        } else {
+            self.register_intelligence_slot(tenant, capability, provider)?;
+        }
+        // Exclusive access and a single fixed operation satisfy register's preconditions.
+        let operation = crate::contracts::OperationId::new("ai.infer").expect("static operation");
+        bindings
+            .register(tenant, &id, BTreeSet::from([operation]))
+            .map_err(|_| RegistryError::Duplicate)?;
+        Ok(id)
+    }
+
+    fn register_intelligence_slot(
+        &mut self,
+        tenant: &TenantId,
+        capability: CapabilityDescriptor,
+        provider: ProviderDescriptor,
+    ) -> Result<(), RegistryError> {
         if let Some(existing) = self.capability(tenant, &capability.id) {
             if existing.descriptor != capability {
                 return Err(RegistryError::IncompatibleContract);
@@ -479,5 +538,51 @@ mod intelligence_tests {
             Err(RegistryError::Duplicate)
         );
         assert!(registry.capability(&tenant, &id).is_none());
+    }
+
+    #[test]
+    fn inference_providers_require_fresh_qualification_and_generation() {
+        use crate::bindings::{BindingError, BindingManager, ProviderState};
+        let mut registry = Catalogues::default();
+        let mut bindings = BindingManager::default();
+        let tenant = TenantId::new("first").unwrap();
+        let other = TenantId::new("other").unwrap();
+        registry.register_r2d2_slot(&tenant).unwrap();
+        for slot in [IntelligenceProvider::LocalLlm, IntelligenceProvider::R2d2] {
+            let id = registry
+                .stage_intelligence_provider(&mut bindings, &tenant, slot)
+                .unwrap();
+            let first = NonZeroU64::MIN;
+            assert!(!bindings.contains_provider(&other, &id));
+            assert_eq!(
+                registry.stage_intelligence_provider(&mut bindings, &tenant, slot),
+                Err(RegistryError::Duplicate)
+            );
+            assert_eq!(
+                bindings.transition(&tenant, &id, first, ProviderState::Enabled),
+                Err(BindingError::Unqualified)
+            );
+            bindings.observe(&tenant, &id, first, true, false).unwrap();
+            assert_eq!(
+                bindings.transition(&tenant, &id, first, ProviderState::Enabled),
+                Err(BindingError::Unqualified)
+            );
+            bindings.observe(&tenant, &id, first, true, true).unwrap();
+            let enabled = bindings
+                .transition(&tenant, &id, first, ProviderState::Enabled)
+                .unwrap();
+            let fenced = bindings
+                .observe_or_fence(&tenant, &id, enabled, false, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                bindings.observe(&tenant, &id, enabled, true, true),
+                Err(BindingError::Stale)
+            );
+            assert_eq!(
+                bindings.transition(&tenant, &id, fenced, ProviderState::Enabled),
+                Err(BindingError::Unqualified)
+            );
+        }
     }
 }
