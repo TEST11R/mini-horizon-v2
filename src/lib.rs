@@ -19,6 +19,7 @@ mod tests {
     }
 }
 
+pub mod amf_adapter;
 pub mod bindings;
 pub mod bootstrap;
 pub mod contracts;

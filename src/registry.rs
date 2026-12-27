@@ -30,6 +30,11 @@ type Registry<K, D> = BTreeMap<(TenantId, K), Record<D>>;
 
 const MAX_CLIENTS: usize = 4096;
 const MAX_CLIENTS_PER_TENANT: usize = 256;
+const MAX_CAPABILITIES: usize = 4096;
+const MAX_CAPABILITIES_PER_TENANT: usize = 256;
+const MAX_PROVIDERS: usize = 8192;
+const MAX_PROVIDERS_PER_TENANT: usize = 512;
+const MAX_PROVIDERS_PER_CAPABILITY: usize = 64;
 
 #[derive(Default)]
 pub struct Catalogues {
@@ -176,11 +181,109 @@ impl Catalogues {
         if descriptor.dependencies.len() > 32 {
             return Err(RegistryError::LimitReached);
         }
+        let tenant_count = self
+            .capabilities
+            .keys()
+            .filter(|(owner, _)| owner == tenant)
+            .count();
+        if self.capabilities.len() >= MAX_CAPABILITIES
+            || tenant_count >= MAX_CAPABILITIES_PER_TENANT
+        {
+            return Err(RegistryError::LimitReached);
+        }
         register(
             &mut self.capabilities,
             (tenant.clone(), descriptor.id.clone()),
             descriptor,
         )
+    }
+
+    pub fn contains_provider(&self, tenant: &TenantId, provider: &ProviderId) -> bool {
+        self.providers
+            .contains_key(&(tenant.clone(), provider.clone()))
+    }
+
+    /// Preflight a complete AMF metadata projection before the adapter mutates
+    /// either V2 catalogue. This checks IDs, references, contract versions,
+    /// per-tenant/global capacity and per-capability provider ceilings.
+    pub fn preflight_amf_projection(
+        &self,
+        tenant: &TenantId,
+        capabilities: &[CapabilityDescriptor],
+        providers: &[ProviderDescriptor],
+    ) -> Result<(), RegistryError> {
+        if capabilities.is_empty()
+            || capabilities.len() != providers.len()
+            || capabilities.len() > MAX_CAPABILITIES_PER_TENANT
+        {
+            return Err(RegistryError::LimitReached);
+        }
+
+        let mut capability_ids = BTreeSet::new();
+        for descriptor in capabilities {
+            if descriptor.dependencies.len() > 32
+                || self.capability(tenant, &descriptor.id).is_some()
+                || !capability_ids.insert(descriptor.id.clone())
+            {
+                return Err(RegistryError::Duplicate);
+            }
+        }
+
+        let existing_capability_count = self
+            .capabilities
+            .keys()
+            .filter(|(owner, _)| owner == tenant)
+            .count();
+        if self.capabilities.len().saturating_add(capabilities.len()) > MAX_CAPABILITIES
+            || existing_capability_count.saturating_add(capabilities.len())
+                > MAX_CAPABILITIES_PER_TENANT
+        {
+            return Err(RegistryError::LimitReached);
+        }
+
+        let existing_provider_count = self
+            .providers
+            .keys()
+            .filter(|(owner, _)| owner == tenant)
+            .count();
+        if self.providers.len().saturating_add(providers.len()) > MAX_PROVIDERS
+            || existing_provider_count.saturating_add(providers.len()) > MAX_PROVIDERS_PER_TENANT
+        {
+            return Err(RegistryError::LimitReached);
+        }
+
+        let mut provider_ids = BTreeSet::new();
+        let mut per_capability = BTreeMap::<CapabilityId, usize>::new();
+        for descriptor in providers {
+            let capability = capabilities
+                .iter()
+                .find(|candidate| candidate.id == descriptor.capability)
+                .or_else(|| {
+                    self.capability(tenant, &descriptor.capability)
+                        .map(|r| &r.descriptor)
+                })
+                .ok_or(RegistryError::Missing)?;
+            if !descriptor.supports.supports(capability.contract_version) {
+                return Err(RegistryError::IncompatibleContract);
+            }
+            if self.contains_provider(tenant, &descriptor.id)
+                || !provider_ids.insert(descriptor.id.clone())
+            {
+                return Err(RegistryError::Duplicate);
+            }
+            let count = per_capability
+                .entry(descriptor.capability.clone())
+                .or_default();
+            *count = count.saturating_add(1);
+            let existing = self
+                .providers_by_capability
+                .get(&(tenant.clone(), descriptor.capability.clone()))
+                .map_or(0, BTreeSet::len);
+            if existing.saturating_add(*count) > MAX_PROVIDERS_PER_CAPABILITY {
+                return Err(RegistryError::LimitReached);
+            }
+        }
+        Ok(())
     }
 
     pub fn capability(
@@ -196,6 +299,20 @@ impl Catalogues {
         tenant: &TenantId,
         descriptor: ProviderDescriptor,
     ) -> Result<(), RegistryError> {
+        let tenant_count = self
+            .providers
+            .keys()
+            .filter(|(owner, _)| owner == tenant)
+            .count();
+        if self.providers.len() >= MAX_PROVIDERS
+            || tenant_count >= MAX_PROVIDERS_PER_TENANT
+            || self
+                .providers_by_capability
+                .get(&(tenant.clone(), descriptor.capability.clone()))
+                .is_some_and(|ids| ids.len() >= MAX_PROVIDERS_PER_CAPABILITY)
+        {
+            return Err(RegistryError::LimitReached);
+        }
         let capability = self
             .capabilities
             .get(&(tenant.clone(), descriptor.capability.clone()))

@@ -18,6 +18,7 @@ All entries begin as **design work**. A milestone becomes implemented only after
 | V2-010 | Persistence and recovery | SSDB-backed restart, crash, torn-write and replay evidence | Blocked on SSDB qualification |
 | V2-011 | Isolated provider host | IPC, OS limits, process crash and tenant isolation tests | Open |
 | V2-012 | Core adapter integration | Auth, AMF, SSDB, ANP and ZERO contract/integration evidence | Individually gated |
+| V2-012A | AMF WRAP adapter boundary | Canonical mh-amf port, catalogue generation/digest pinning, proposal-only workflow planning, Guard + effect denial tests | V2 boundary/tests implemented; canonical backend binding and production qualification open |
 | V2-013 | Terminal V4 pilot | Real app attaches and consumes approved capabilities | Open |
 | V2-014 | Multi-host federation | Independent two-host qualification and adversarial tests | Blocked on ANP and host qualification |
 | V2-015 | Release and operations | Signed install/update/rollback, observability and runbooks | Open |

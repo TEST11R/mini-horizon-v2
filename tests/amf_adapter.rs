@@ -1,0 +1,432 @@
+use mini_horizon_v2::amf_adapter::{
+    AmfAdapter, AmfAdapterError, AmfCatalogueSnapshot, AmfEffect, AmfEffectBoundary,
+    AmfEffectDenial, AmfInvocationRequest, AmfOperationDescriptor, AmfProviderProjection,
+    AmfServiceDescriptor, AmfWorkflowDefinition, AmfWorkflowStep, CanonicalAmfPort,
+    CanonicalGuardDenial, CanonicalInvocationScope, CanonicalWorkflowError, CanonicalWorkflowPlan,
+};
+use mini_horizon_v2::bindings::{BindingManager, ProviderState};
+use mini_horizon_v2::contracts::{
+    CapabilityDescriptor, CapabilityId, ProviderDescriptor, ProviderId, SupportedVersions,
+    TenantId, Version,
+};
+use mini_horizon_v2::registry::Catalogues;
+use std::collections::BTreeMap;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+struct FakePort {
+    authorize_result: Mutex<Result<(), CanonicalGuardDenial>>,
+    authorize_calls: AtomicUsize,
+}
+
+impl FakePort {
+    fn allow() -> Self {
+        Self {
+            authorize_result: Mutex::new(Ok(())),
+            authorize_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn deny(denial: CanonicalGuardDenial) -> Self {
+        Self {
+            authorize_result: Mutex::new(Err(denial)),
+            authorize_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl CanonicalAmfPort for FakePort {
+    fn authorize(
+        &self,
+        _scope: &CanonicalInvocationScope,
+        _now_unix: u64,
+    ) -> Result<(), CanonicalGuardDenial> {
+        self.authorize_calls.fetch_add(1, Ordering::SeqCst);
+        *self.authorize_result.lock().unwrap()
+    }
+
+    fn revoke(&self, _scope: &CanonicalInvocationScope) -> Result<bool, CanonicalGuardDenial> {
+        Ok(true)
+    }
+
+    fn plan_workflow(
+        &self,
+        definition: &AmfWorkflowDefinition,
+    ) -> Result<CanonicalWorkflowPlan, CanonicalWorkflowError> {
+        let mut steps = definition.steps.iter().collect::<Vec<_>>();
+        steps.sort_by(|a, b| a.step_id.cmp(&b.step_id));
+        Ok(CanonicalWorkflowPlan {
+            tenant: definition.tenant.clone(),
+            app_router: definition.app_router.clone(),
+            workflow_id: definition.workflow_id.clone(),
+            revision: definition.revision,
+            trigger_event: definition.trigger_event.clone(),
+            topological_order: steps.iter().map(|step| step.step_id.clone()).collect(),
+            approval_required_steps: steps
+                .iter()
+                .filter(|step| step.effect == AmfEffect::Write)
+                .map(|step| step.step_id.clone())
+                .collect(),
+        })
+    }
+}
+
+struct EffectBoundary {
+    allow: bool,
+    calls: AtomicUsize,
+}
+
+impl EffectBoundary {
+    fn allow() -> Self {
+        Self {
+            allow: true,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn deny() -> Self {
+        Self {
+            allow: false,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl AmfEffectBoundary for EffectBoundary {
+    fn authorize_effect(
+        &self,
+        _pin: &mini_horizon_v2::amf_adapter::AmfCataloguePin,
+        _scope: &CanonicalInvocationScope,
+        _effect: AmfEffect,
+        _now_unix: u64,
+    ) -> Result<(), AmfEffectDenial> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.allow {
+            Ok(())
+        } else {
+            Err(AmfEffectDenial::Denied)
+        }
+    }
+}
+
+fn snapshot(generation: u64, policy_revision: u64) -> AmfCatalogueSnapshot {
+    AmfCatalogueSnapshot {
+        tenant: "tenant-a".into(),
+        app_router: "router-a".into(),
+        generation,
+        policy_revision,
+        observed_at_unix: 10,
+        expires_at_unix: 1000,
+        services: vec![AmfServiceDescriptor {
+            service_id: "svc.echo".into(),
+            provider_id: "provider.echo".into(),
+            metadata_digest: "a".repeat(64),
+            max_payload_bytes: 4096,
+            max_result_bytes: 4096,
+            operations: vec![
+                AmfOperationDescriptor {
+                    name: "echo".into(),
+                    effect: AmfEffect::Read,
+                },
+                AmfOperationDescriptor {
+                    name: "store".into(),
+                    effect: AmfEffect::Write,
+                },
+            ],
+        }],
+    }
+}
+
+fn request(operation: &str) -> AmfInvocationRequest<'_> {
+    AmfInvocationRequest {
+        tenant: "tenant-a",
+        app_router: "router-a",
+        caller: "app.terminal",
+        service: "svc.echo",
+        operation,
+        payload: b"hello",
+        expires_at_unix: 900,
+        nonce: [7; 16],
+        policy_revision: 1,
+    }
+}
+
+fn adapter_with(port: Arc<dyn CanonicalAmfPort>) -> AmfAdapter {
+    let mut adapter = AmfAdapter::with_canonical_port(port, 300);
+    adapter.publish_catalogue(snapshot(1, 1), 20).unwrap();
+    adapter
+}
+
+fn workflow() -> AmfWorkflowDefinition {
+    AmfWorkflowDefinition {
+        tenant: "tenant-a".into(),
+        app_router: "router-a".into(),
+        workflow_id: "workflow.daily".into(),
+        revision: 1,
+        trigger_event: "event.tick".into(),
+        steps: vec![AmfWorkflowStep {
+            step_id: "step.echo".into(),
+            service_id: "svc.echo".into(),
+            operation: "echo".into(),
+            depends_on: vec![],
+            effect: AmfEffect::Read,
+            exact_action_approval: false,
+            max_attempts: 1,
+            timeout_seconds: 30,
+            max_input_bytes: 1024,
+            max_output_bytes: 1024,
+        }],
+    }
+}
+
+#[test]
+fn catalogue_digest_is_stable_under_input_order() {
+    let first = snapshot(1, 1);
+    let mut second = snapshot(1, 1);
+    second.services[0].operations.reverse();
+    assert_eq!(first.digest(), second.digest());
+}
+
+#[test]
+fn catalogue_fences_content_and_requires_policy_revision_to_advance() {
+    let mut adapter = AmfAdapter::without_backend();
+    let first = snapshot(1, 1);
+    let pin = adapter.publish_catalogue(first.clone(), 20).unwrap();
+
+    let mut refreshed = first.clone();
+    refreshed.observed_at_unix = 15;
+    refreshed.expires_at_unix = 2000;
+    let refreshed_pin = adapter.publish_catalogue(refreshed, 21).unwrap();
+    assert_eq!(pin.digest, refreshed_pin.digest);
+
+    let mut conflicting = first.clone();
+    conflicting.services[0].metadata_digest = "b".repeat(64);
+    assert_eq!(
+        adapter.publish_catalogue(conflicting, 22),
+        Err(AmfAdapterError::CatalogueRevisionConflict)
+    );
+
+    assert_eq!(
+        adapter.publish_catalogue(snapshot(0, 2), 22),
+        Err(AmfAdapterError::InvalidSnapshot)
+    );
+    assert_eq!(
+        adapter.publish_catalogue(snapshot(2, 1), 22),
+        Err(AmfAdapterError::PolicyRevisionMismatch)
+    );
+
+    let next = adapter.publish_catalogue(snapshot(2, 2), 22).unwrap();
+    assert_eq!(next.generation, 2);
+    assert_ne!(next.digest, pin.digest);
+}
+
+#[test]
+fn absent_effect_boundary_and_absent_guard_backend_fail_closed() {
+    let port = Arc::new(FakePort::allow());
+    let mut adapter = AmfAdapter::without_backend();
+    adapter.publish_catalogue(snapshot(1, 1), 20).unwrap();
+    assert_eq!(
+        adapter
+            .authorize(request("echo"), Some(&EffectBoundary::allow()), 30)
+            .unwrap_err(),
+        AmfAdapterError::BackendUnavailable
+    );
+
+    let adapter = adapter_with(port.clone());
+    assert_eq!(
+        adapter.authorize(request("echo"), None, 30).unwrap_err(),
+        AmfAdapterError::EffectBoundaryUnavailable
+    );
+    assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn canonical_guard_denials_are_never_replaced_by_a_local_allow() {
+    let port = Arc::new(FakePort::deny(CanonicalGuardDenial::Revoked));
+    let adapter = adapter_with(port.clone());
+    let effect = EffectBoundary::allow();
+    assert_eq!(
+        adapter
+            .authorize(request("echo"), Some(&effect), 30)
+            .unwrap_err(),
+        AmfAdapterError::GuardDenied
+    );
+    assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 1);
+
+    let deny_effect = EffectBoundary::deny();
+    assert_eq!(
+        adapter
+            .authorize(request("echo"), Some(&deny_effect), 30)
+            .unwrap_err(),
+        AmfAdapterError::EffectDenied
+    );
+    assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn catalogue_change_invalidates_previously_authorized_proof() {
+    let port = Arc::new(FakePort::allow());
+    let mut adapter = adapter_with(port);
+    let effect = EffectBoundary::allow();
+    let proof = adapter
+        .authorize(request("echo"), Some(&effect), 30)
+        .unwrap();
+    assert_eq!(proof.catalogue_pin().generation, 1);
+    adapter.publish_catalogue(snapshot(2, 2), 31).unwrap();
+    assert_eq!(
+        adapter.revalidate_proof(&proof, Some(&effect), 32),
+        Err(AmfAdapterError::StaleCatalogue)
+    );
+}
+
+#[test]
+fn v2_projection_registers_metadata_without_qualifying_the_provider() {
+    let mut adapter = AmfAdapter::without_backend();
+    adapter.publish_catalogue(snapshot(1, 1), 20).unwrap();
+    let tenant = TenantId::new("tenant-a").unwrap();
+    let mut catalogues = Catalogues::default();
+    let mut bindings = BindingManager::default();
+
+    let projected: Vec<AmfProviderProjection> = adapter
+        .project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-a", 30)
+        .unwrap();
+    assert_eq!(projected.len(), 1);
+    assert!(
+        catalogues
+            .capability(&tenant, &projected[0].capability)
+            .is_some()
+    );
+    assert!(
+        catalogues
+            .providers_for(&tenant, &projected[0].capability)
+            .next()
+            .is_some()
+    );
+    assert!(bindings.contains_provider(&tenant, &projected[0].provider));
+    assert!(projected[0].operation_ids.contains_key("echo"));
+    assert_eq!(
+        bindings.transition(
+            &tenant,
+            &projected[0].provider,
+            NonZeroU64::MIN,
+            ProviderState::Enabled
+        ),
+        Err(mini_horizon_v2::bindings::BindingError::Unqualified)
+    );
+    assert_eq!(
+        adapter.project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-a", 30),
+        Err(AmfAdapterError::AlreadyProjected)
+    );
+}
+
+#[test]
+fn projection_collision_is_preflighted_without_partial_catalogue_mutation() {
+    let mut adapter = AmfAdapter::without_backend();
+    adapter.publish_catalogue(snapshot(1, 1), 20).unwrap();
+    let tenant = TenantId::new("tenant-a").unwrap();
+    let version = Version {
+        major: std::num::NonZeroU32::new(1).unwrap(),
+        minor: 0,
+        patch: 0,
+    };
+    let supported = SupportedVersions::new(version.major, 0, 0).unwrap();
+    let mut catalogues = Catalogues::default();
+
+    let unrelated = CapabilityId::new("unrelated.capability").unwrap();
+    catalogues
+        .register_capability(
+            &tenant,
+            CapabilityDescriptor {
+                id: unrelated.clone(),
+                contract_version: version,
+                dependencies: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    use sha2::{Digest, Sha256};
+    let service_hash = format!("{:x}", Sha256::digest(b"svc.echo"));
+    let colliding_provider =
+        ProviderId::new(&format!("arcum.amf.provider.s{service_hash}.r1")).unwrap();
+    catalogues
+        .register_provider(
+            &tenant,
+            ProviderDescriptor {
+                id: colliding_provider,
+                implementation_version: version,
+                capability: unrelated,
+                supports: supported,
+            },
+        )
+        .unwrap();
+
+    let mut bindings = BindingManager::default();
+    assert_eq!(
+        adapter.project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-a", 30,),
+        Err(AmfAdapterError::AlreadyProjected)
+    );
+    assert_eq!(
+        catalogues
+            .providers_for(
+                &tenant,
+                &CapabilityId::new(&format!("arcum.amf.service.s{service_hash}.r1")).unwrap()
+            )
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn workflow_plan_is_only_a_proposal_until_each_step_passes_guard_and_effect() {
+    let port = Arc::new(FakePort::deny(CanonicalGuardDenial::ScopeMismatch));
+    let adapter = adapter_with(port.clone());
+    let definition = workflow();
+    let proposal = adapter
+        .plan_workflow("tenant-a", "router-a", &definition, 30)
+        .unwrap();
+    assert_eq!(proposal.plan().topological_order, vec!["step.echo"]);
+    assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 0);
+
+    let effect = EffectBoundary::allow();
+    assert_eq!(
+        adapter
+            .authorize_workflow_step(
+                &proposal,
+                &definition,
+                "step.echo",
+                request("echo"),
+                Some(&effect),
+                31,
+            )
+            .unwrap_err(),
+        AmfAdapterError::GuardDenied
+    );
+    assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn changed_workflow_definition_cannot_reuse_old_plan_proposal() {
+    let port = Arc::new(FakePort::allow());
+    let adapter = adapter_with(port.clone());
+    let definition = workflow();
+    let proposal = adapter
+        .plan_workflow("tenant-a", "router-a", &definition, 30)
+        .unwrap();
+
+    let mut changed = definition.clone();
+    changed.steps[0].operation = "store".into();
+    assert_eq!(
+        adapter
+            .authorize_workflow_step(
+                &proposal,
+                &changed,
+                "step.echo",
+                request("store"),
+                Some(&EffectBoundary::allow()),
+                31,
+            )
+            .unwrap_err(),
+        AmfAdapterError::StaleCatalogue
+    );
+    assert_eq!(port.authorize_calls.load(Ordering::SeqCst), 0);
+}

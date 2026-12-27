@@ -1,8 +1,8 @@
 # Mini Horizon V2 — System Architecture Map
 
-**Document status:** proposed target architecture.  
-**Implementation status:** not implemented.  
-**Compatibility status:** contracts to be specified and reviewed before code.
+**Document status:** proposed target architecture with implemented local slices.
+**Implementation status:** core runtime slices and the fail-closed AMF adapter boundary are implemented; external AMF/Auth/ANP/SSDB/ZERO integrations remain individually gated.
+**Compatibility status:** the AMF adapter contract is documented; the canonical backend binding is not yet qualified.
 
 ## 1. Mission
 
@@ -34,10 +34,12 @@ The runtime must support local embedded use, a local sidecar/service, and a dist
        Built-in providers | MCP adapters | Device providers
                               |
                     INFRASTRUCTURE ADAPTERS
-       Arcum Auth | AMF | ANP | SSDB GRID | ZERO | transports
+       Arcum Auth | ANP | SSDB GRID | ZERO | transports
 ```
 
 Cross-cutting services: identity, tenant isolation, audit, observability, configuration, release provenance and policy evaluation. These are runtime services, not capabilities that applications can grant to themselves.
+
+The system hierarchy is Zero Horizon -> Mini Horizon V2 -> amf_adapter -> canonical AMF. AMF remains an independent infrastructure product and SDK; its integration surface is a child component of the Mini Horizon V2 ecosystem, not a sibling application adapter. Zero Horizon consumes V2 capabilities through this runtime boundary.
 
 ## 3. Architectural planes
 
@@ -62,7 +64,18 @@ Implements actual abilities behind stable contracts. Three provider classes:
 An adapter is not proof that the underlying service is qualified. Provider metadata must carry evidence and qualification state.
 
 ### F. Infrastructure plane
-Adapters to independent Arcum systems: Auth, AMF, ANP, SSDB GRID, ZERO and transport. Mini Horizon should consume their canonical interfaces rather than fork their authority, protocol or database implementations.
+Adapters to independent Arcum systems include Arcum Auth, ANP, SSDB GRID, ZERO and transport. AMF is deliberately placed inside the Mini Horizon V2 ecosystem as amf_adapter, a WRAP over canonical mh-amf; it is not represented as an unrelated sibling adapter. Mini Horizon consumes canonical interfaces rather than forking authority, protocol or database implementations.
+
+#### AMF ownership and trust boundary
+- amf_adapter owns V2-facing capability projection, catalogue generation/digest fencing, invocation-shape validation and workflow proposal wrapping.
+- The canonical authority remains mh-amf: its Guard authorization and revocation are delegated through CanonicalAmfPort; workflow planning is delegated through the same canonical boundary.
+- The adapter does not implement a second Guard, issue grants, or interpret catalogue discovery as approval.
+- Canonical invocation scope carries tenant, caller, service, operation, payload digest, expiry, nonce and policy revision. The V2 adapter also pins the complete catalogue digest and adapter generation.
+- A catalogue generation change must advance the canonical policy revision as well. This is required because the upstream InvocationScope carries policy revision but does not itself carry the adapter catalogue generation.
+- Workflow plans are proposals. Each step requires a fresh exact Guard decision and destination/effect-boundary approval; a plan or ticket is never execution authority.
+- Projection into V2 Catalogues and BindingManager creates metadata-only provider registrations. Providers stay Registered, unhealthy and unqualified; no Binding is created and no operation is executable.
+- The default adapter has no canonical backend and fails closed. A local test double proves the interface and denial semantics only; it is not a live AMF engine, SSDB, Auth or transport qualification.
+- The production CanonicalAmfPort implementation must map to the pinned TEST11R/mini-horizon mh-amf::LaboratoryGuard::{authorize,revoke} and mh_amf::workflow::plan_workflow interfaces, backed by the canonical AMF Guard and service registry. See [AMF Adapter Contract](AMF-ADAPTER-CONTRACT.md).
 
 ## 4. Core subsystems
 
@@ -85,6 +98,7 @@ Adapters to independent Arcum systems: Auth, AMF, ANP, SSDB GRID, ZERO and trans
 | Network/session | Authenticated sessions and remote provider links | Treat lab transport as production ANP |
 | Audit/observability | Append-only security-relevant events and metrics | Log bearer secrets or private payloads |
 | Bootstrapper | Provision app dependencies and bindings | Mark app ready before required gates pass |
+| AMF adapter | WRAP canonical Guard, descriptive service catalogue and proposal-only workflow planner | Create a duplicate grant authority, enable imported providers, or treat plans as permits |
 
 ## 5. Capability lifecycle state machine
 
@@ -207,3 +221,10 @@ The supported extension path is:
 Installation, registration, enablement, qualification and authorization remain separate states. Third-party code runs in an isolated provider class by default. Arbitrary native dynamic-library loading inside the trusted core is not an extension mechanism. Remote providers remain gated on authenticated ANP and multi-host qualification.
 
 The complete normative requirements and acceptance tests are in [Extensibility Contract](EXTENSIBILITY-CONTRACT.md). This is a design requirement only; no extension installer or runtime loader is claimed to exist.
+
+
+## 14. AMF adapter implementation status
+
+The V2 wrapper source is src/amf_adapter.rs, exported from src/lib.rs. The local contract tests are in tests/amf_adapter.rs. They cover deterministic digest calculation, monotonically fenced catalogue and policy revisions, fail-closed behavior when Guard or effect authority is absent/denies, proof invalidation after a catalogue change, metadata-only registration into V2 catalogues, unqualified provider lifecycle, and proposal-only workflow planning with exact step authorization.
+
+This implementation is an adapter boundary, not a completed production connection. No concrete CanonicalAmfPort is included in this V2 branch because the canonical mh-amf dependency graph currently has a separate Rust 1.88 toolchain and private pinned crates, while V2 remains pinned to its Rust 1.85 compatibility line. The deployment bridge must compile against the exact pinned upstream source in its supported host and delegate to it; until that bridge is present and verified, authorization and workflow planning return BackendUnavailable. No local fallback is permitted.

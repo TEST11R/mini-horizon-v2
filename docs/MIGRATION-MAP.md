@@ -70,7 +70,15 @@ These are candidate source patterns, not automatically qualified V2 providers.
 - Terminal V4 source is not imported by original `mh-product`.
 - No two-host acceptance.
 
-## 4. Preserve the authority distinctions
+## 4. AMF WRAP implementation boundary
+
+mh-amf remains WRAP, not REIMPLEMENT. V2 now exposes src/amf_adapter.rs and the documented [AMF adapter contract](AMF-ADAPTER-CONTRACT.md). Its canonical port maps to the upstream LaboratoryGuard::authorize, LaboratoryGuard::revoke, and mh_amf::workflow::plan_workflow contracts. The adapter deliberately has no local Guard store or local workflow executor.
+
+The adapter can digest and project a trusted AMF service snapshot into versioned V2 capability/provider records. These records are descriptive only. Imported providers stay unqualified and cannot be enabled by projection. The adapter requires a monotonically advancing catalogue generation and canonical policy revision together, so a catalogue change invalidates older approvals. Each invocation also needs canonical Guard approval and the pre-existing destination effect boundary. Workflow plans remain proposals and each step must be authorized separately.
+
+The current V2 branch contains the fail-closed port interface and adapter tests, not a concrete production CanonicalAmfPort implementation. The upstream mh-amf source and private canonical dependency graph are pinned separately; no test double is presented as a live Guard or SSDB qualification.
+
+## 5. Preserve the authority distinctions
 
 | Record or mechanism | What it means | What it does not mean |
 |---|---|---|
@@ -84,7 +92,7 @@ These are candidate source patterns, not automatically qualified V2 providers.
 | Laboratory socket | Local transport works | ANP or production network qualification |
 | Signed artifact | Artifact authenticity evidence | Runtime or installer qualification |
 
-## 5. Recommended migration strategy
+## 6. Recommended migration strategy
 
 1. Freeze the original source as the reference baseline; continue its own qualification separately.
 2. Write V2 contracts first; use adapters for canonical upstream systems.
@@ -95,7 +103,7 @@ These are candidate source patterns, not automatically qualified V2 providers.
 7. Introduce isolated providers and remote execution only after security gates pass.
 8. Migrate Terminal V4 as the first application; do not make Terminal-specific behavior part of the runtime core.
 
-## 6. Source evidence and caveats
+## 7. Source evidence and caveats
 
 Original source architecture: https://github.com/TEST11R/mini-horizon/blob/main/ARCHITECTURE.md  
 Original workspace: https://github.com/TEST11R/mini-horizon/blob/main/Cargo.toml  

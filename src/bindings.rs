@@ -116,6 +116,13 @@ pub struct BindingManager {
 }
 
 impl BindingManager {
+    /// Read-only registration check for trusted adapters performing a
+    /// preflight before inserting a versioned provider projection.
+    pub fn contains_provider(&self, tenant: &TenantId, provider: &ProviderId) -> bool {
+        self.providers
+            .contains_key(&(tenant.clone(), provider.clone()))
+    }
+
     /// Trusted configuration, not app metadata. This is monotonic for
     /// this manager: previously issued app-wide handles stop working.
     pub fn require_resource(

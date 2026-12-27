@@ -18,3 +18,18 @@ optional = []
 # id = "arcum.persistence.records"
 # contract = ">=1.0.0,<2.0.0"
 # operations = ["record.read"]
+
+
+# AMF is consumed through Mini Horizon V2 amf_adapter. Do not import
+# canonical mh-amf internals into an application. IDs below are illustrative;
+# copy the exact version-pinned IDs and operation IDs returned by V2 discovery.
+# This declaration requests an interface only; it grants no AMF Guard authority.
+#
+# [[capabilities.optional]]
+# id = "arcum.amf.service.s<catalogue-service-digest>.r<catalogue-generation>"
+# contract = ">=1.0.0,<2.0.0"
+# operations = ["amf.op.s<sha256-of-canonical-operation-name>"]
+#
+# Provider discovery, local connector approval, workflow planning and app
+# registration do not authorize invocation. The canonical AMF Guard and
+# destination effect boundary remain mandatory at use time.

@@ -1,0 +1,135 @@
+# Mini Horizon V2 AMF Adapter Contract
+
+**Status:** WRAP boundary implemented; canonical backend binding and production qualification open.
+**Owner:** Mini Horizon V2.
+**Upstream authority:** canonical AMF through the original Mini Horizon mh-amf wrapper.
+**Implementation:** src/amf_adapter.rs; integration tests: tests/amf_adapter.rs.
+
+## 1. Correct ownership hierarchy
+
+Zero Horizon -> Mini Horizon V2 -> amf_adapter -> canonical AMF (mh-amf).
+
+AMF remains a standalone infrastructure layer and SDK. Its adapter is a child component in the Mini Horizon V2 ecosystem, not a sibling subsystem of Mini Horizon. Zero Horizon and application clients consume it through V2 contracts. The application must not import AMF internals or create a competing AMF Guard.
+
+Other Arcum systems retain their separate authority: Arcum Shield provides security enforcement, SSDB GRID owns persistent storage, Arcum Auth owns canonical identity/authorization under Arcum Horizon, and Arcum Zero owns protected execution. None of these authorities is duplicated by this adapter.
+
+## 2. Canonical source baseline
+
+The source recovered from TEST11R/mini-horizon is pinned at commit 8c6eac00625513edde083085932838b2d23b0104.
+
+Relevant files:
+- crates/mh-amf/src/lib.rs
+- crates/mh-amf/src/workflow.rs
+- crates/mh-amf/Cargo.toml
+- docs/M14-MULTI-MCP.md
+- checkpoints/LATEST.md
+
+The mh-amf package delegates to four canonical AMF crates: amf-contracts, amf-core, amf-guard and amf-storage. The original Mini Horizon workspace pins TEST11R/arcum-amf at a71d5aa57d01c752aba6074050e9cb1c13415643. It also pins its other protocol dependencies separately. Do not replace these pins with a floating branch or fork their authority.
+
+### Actual Guard API (correcting the builder prompt)
+
+The checked-in mh-amf wrapper exposes:
+- LaboratoryGuard::memory()
+- LaboratoryGuard::open_ssdb(connection_file, table_name)
+- LaboratoryGuard::insert(grant)
+- LaboratoryGuard::authorize(scope, now_unix)
+- LaboratoryGuard::revoke(scope)
+
+There is no authorize_invocation method in this checked-in wrapper. The canonical call is LaboratoryGuard::authorize using amf_contracts::InvocationScope, and revocation is LaboratoryGuard::revoke. The V2 CanonicalAmfPort must map to those actual APIs.
+
+The canonical invocation helper takes tenant, caller, service, operation, payload bytes, expiry, 16-byte nonce and policy revision. It stores the SHA-256 digest of the exact payload bytes in InvocationScope.argument_digest. The canonical scope fields are tenant, caller, service, operation, argument_digest, expires_at_unix, nonce and policy_revision.
+
+The canonical Guard validates the exact scope, expiry, revocation and nonce replay. Its persistent implementation performs grant-version and nonce-consumption checks atomically through the canonical SSDB storage adapter. Storage and decoding failures deny; they must not become an allow. Canonical denials include InvalidScope, Expired, Revoked, ScopeMismatch and Replay.
+
+LaboratoryGuard::memory uses MemoryKvStore, which is a test double. It is not an SSDB engine. open_ssdb is the production constructor and fails when the connection file or canonical store is unavailable. Neither constructor proves live service qualification by itself.
+
+## 3. Canonical catalogue semantics
+
+mh-amf::publish_metadata writes a ServiceRecord to the canonical ServiceCatalogue. A ServiceRecord carries tenant, service, provider, revision and metadata_digest. Publication is descriptive; it does not create a Guard grant.
+
+The current mh-amf helper sets ServiceRecord.revision to 1 and computes metadata_digest from supplied metadata bytes. Therefore that field is not a sufficient monotonic catalogue generation for the complete V2 provider projection.
+
+The canonical service registry separately describes service kind, tenant, app-router, operations, write operations, payload/result limits and public metadata. Service descriptors are scoped by tenant and app-router. Registry visibility is not authorization. A service manifest is LocalOnly and explicitly reports remote ANP and AGP as disabled in the inspected upstream implementation.
+
+## 4. Canonical workflow semantics
+
+mh-amf::workflow::plan_workflow delegates to amf_core::workflow::WorkflowPlanner::plan with a tenant/router-scoped ServiceRegistry.
+
+The planner validates workflow identity and revision, step and dependency bounds, duplicate/self/unknown dependencies, cycles, exact registered service and operation, effect classification, required exact-action approval for writes, rejection of unexpected approval for reads, retry/timeout bounds and service payload/result quotas. It returns a deterministic topological plan and the exact steps that require approval.
+
+A plan is only a proposal. The upstream mh-amf::workflow::execute_plan function always returns ExecutionRefusal::Closed in the inspected source. It does not invoke workflow runtime, dispatch or a worker. The V2 adapter preserves this closed boundary and adds no workflow executor.
+
+## 5. V2 adapter contract
+
+The V2 adapter owns the stable application-facing boundary while keeping the authority in canonical AMF.
+
+### 5.1 Canonical port
+
+CanonicalAmfPort is an injected trusted interface with:
+- authorize(scope, now): maps to LaboratoryGuard::authorize.
+- revoke(scope): maps to LaboratoryGuard::revoke.
+- plan_workflow(definition): maps to mh-amf::workflow::plan_workflow using the canonical ServiceRegistry.
+
+No production port is installed by default. AmfAdapter::without_backend therefore fails closed for Guarded invocation, revocation and workflow planning with BackendUnavailable or the matching denial. There is no local Guard fallback.
+
+The port implementation must map canonical Denial variants without converting any error into success. It must obtain service descriptors and workflow registry input from the same canonical AMF authority and must not create a parallel local grant table or independent policy engine.
+
+### 5.2 Catalogue generation and digest
+
+AmfCatalogueSnapshot is supplied by a trusted canonical catalogue projector. It is bounded to 128 services and 64 operations per service. It validates canonical identifier and operation shapes, 64-character metadata digests, and service quotas.
+
+The adapter computes a deterministic SHA-256 digest over tenant, app-router, adapter generation, canonical policy revision and sorted complete service/operation metadata. Observation time and expiry control freshness but are not part of the metadata digest, so refreshing an unchanged generation does not mutate the digest.
+
+The adapter generation is a monotonic fence owned by the trusted projection boundary. It is distinct from the upstream ServiceRecord revision, which the current helper fixes at 1. When catalogue contents change, the generation must increase and the canonical policy_revision must also increase. This is mandatory because the upstream InvocationScope contains policy_revision but does not contain the adapter generation or digest. A generation change without a policy revision increase is rejected. Reusing a generation with changed metadata is rejected.
+
+Snapshots are rejected if they are expired, future-dated, older than the configured freshness limit, malformed or over quota. The default freshness limit is 300 seconds.
+
+### 5.3 V2 registry projection
+
+project_into_v2 converts a tenant/router-scoped snapshot into versioned V2 CapabilityDescriptor and ProviderDescriptor entries. Service and operation identifiers are mapped to stable hash-derived V2 IDs while the canonical names, metadata digest and catalogue pin remain in the projection returned to the trusted host.
+
+The corresponding BindingManager provider record is registered but is not observed healthy or qualified and is never transitioned to Enabled by the adapter. Projection does not create an application Binding, grant, invocation proof or executable provider. A normal V2 bind therefore cannot select the projected provider until an independent trusted lifecycle owner supplies qualification evidence and explicit enablement.
+
+A newer catalogue generation gets new V2 capability/provider IDs. Old metadata records are not silently rewritten; old proofs fail their current-pin check.
+
+### 5.4 Invocation and effect authority
+
+For an invocation, the adapter checks tenant, app-router, caller, service, operation, payload bound, expiry, nonce and exact canonical policy revision against the current catalogue. It computes the payload digest over the exact input bytes and builds the canonical InvocationScope projection.
+
+The destination effect boundary is independent of AMF Guard. The adapter requires it and checks it first, then delegates to canonical Guard. Missing effect authority or an effect denial does not consume the one-use AMF Guard nonce. Missing canonical Guard or a Guard denial fails closed.
+
+The returned AmfAuthorizationProof is opaque and carries the exact catalogue pin, scope, effect and authorization time. It is not an executor and is not a reusable grant. revalidate_proof checks that the current catalogue generation, digest and policy revision still match and rechecks the effect boundary. Since the AMF nonce is one-use, revalidate_proof does not call Guard a second time; the downstream dispatcher must perform its own immediate destination authorization before any effect.
+
+### 5.5 Workflow proposals
+
+plan_workflow delegates to the canonical planner and validates the returned tenant, router, workflow identity/revision, complete topological step set and required write-approval set. The V2 proposal stores a private fingerprint of the exact source definition and the catalogue pin.
+
+authorize_workflow_step requires the same unchanged proposal and definition, the current catalogue pin, the exact planned step, operation/effect match and exact-action approval for writes. It then follows the same Guard plus destination-effect authorization path. There is no V2 execute_plan method.
+
+## 6. Zero Horizon and Terminal V4 integration contract
+
+Zero Horizon hosts/consumes Mini Horizon V2; it does not own a second AMF Guard. Terminal V4's Ship-scoped Gateway at /v4/mcp remains its local connector and Ship-grant surface. The future upstream AMF provider slot must be namespaced, opt-in, tenant/Ship/pilot scoped and fail closed when the canonical V2 adapter is unavailable.
+
+A local Terminal connector approval is not an AMF Guard grant. A Terminal workflow preview is not an AMF plan or execution permit. A Mini Horizon workflow plan is not permission to call a Terminal connector. The final dispatch must bind the verified account and exact current Ship membership, preserve existing Ship connector grant/approval checks, obtain canonical AMF Guard authorization, obtain destination effect authorization, and revalidate expiry/revocation immediately before the operation. Discovery must not leak credentials, vault secrets or cross-Ship descriptors.
+
+No remote ANP route, live Gateway dispatch, production canonical port, live Auth, SSDB service or Zero-native execution is qualified by the adapter boundary tests.
+
+## 7. Tests and remaining release gates
+
+The local V2 integration test file tests digest determinism, generation/policy monotonicity, stale metadata conflicts, absent backend and absent effect boundary, Guard denial, proof invalidation after catalogue change, metadata-only V2 registration, unqualified provider lifecycle, workflow proposal-only behavior, and rejection of a changed workflow definition.
+
+Required before production integration:
+1. Add a concrete CanonicalAmfPort on the supported production toolchain, pinned to the exact canonical source commit and implementing the actual mh-amf methods.
+2. Prove it uses the canonical SSDB-backed Guard; test service restart, store unavailability, grant revocation and replay.
+3. Project catalogue and policy revisions atomically from the canonical AMF authority; prove any changed operation/provider/policy advances both adapter generation and canonical policy revision.
+4. Integrate Arcum Auth identity verification and the destination effect/Shield authority without substituting local test implementations.
+5. Wire the Zero Horizon Mini Horizon runtime and Terminal Gateway upstream slot with exact Ship/member scope and dispatch-time revalidation.
+6. Qualify ANP/remote transport, Arcum Zero execution and provider lifecycle independently. Keep all unavailable paths fail-closed until those gates pass.
+
+## 8. Source references
+
+- Original Mini Horizon source: TEST11R/mini-horizon commit 8c6eac00625513edde083085932838b2d23b0104.
+- Canonical AMF crates: TEST11R/arcum-amf commit a71d5aa57d01c752aba6074050e9cb1c13415643.
+- V2 target: TEST11R/mini-horizon-v2, branch implementation/continuous-build.
+- V2 implementation files: src/amf_adapter.rs, src/bindings.rs, src/lib.rs, tests/amf_adapter.rs.
+- Original design note: docs/M14-MULTI-MCP.md in TEST11R/mini-horizon.

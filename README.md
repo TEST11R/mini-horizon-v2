@@ -1,6 +1,6 @@
 # Mini Horizon V2
 
-**Status: Native tasks run in memory. Isolated provider activation and the enrolled SSDB service are not qualified. Terminal V4 is not yet connected.**
+**Status: Native tasks run in memory. The fail-closed AMF adapter boundary and local contract tests are implemented; the canonical mh-amf backend binding, isolated provider activation, enrolled SSDB service and Terminal V4 connection are not qualified.**
 
 Mini Horizon V2 is the capability-oriented successor to [Mini Horizon](https://github.com/TEST11R/mini-horizon). V2 is designed as a shared runtime in which applications declare the abilities they need, the runtime resolves and binds qualified capability providers, and applications consume those abilities through versioned asynchronous contracts.
 
@@ -17,10 +17,11 @@ Creating a new app? Start with the [Mini Horizon V2 Client App Template](docs/CL
 5. [Execution model](docs/EXECUTION-MODEL.md) — asynchronous tasks, events, workers, quotas and recovery.
 6. [Security model](docs/SECURITY-MODEL.md) — authority, tenancy, isolation and fail-closed behavior.
 7. [Workforce integration](docs/WORKFORCE-INTEGRATION.md) — external remote workers assigned by Arcum Horizon and their workforce/task lease boundary.
-8. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
-9. [Roadmap](ROADMAP.md) — staged design and qualification gates.
-10. [Continuous build directive](docs/checkpoints/V2-CONTINUOUS-BUILD-BUILDER-PROMPT.md) — builder instructions for incremental implementation, tests, CI and verified commits.
-11. [Next-builder handoff](docs/checkpoints/V2-NEXT-BUILDER-HANDOFF.md) — latest evidence and concrete next steps.
+8. [AMF adapter contract](docs/AMF-ADAPTER-CONTRACT.md) — the V2-owned WRAP boundary over canonical mh-amf Guard, catalogue and workflow planning.
+9. [Extensibility contract](docs/EXTENSIBILITY-CONTRACT.md) — mandatory core-independent component packaging, verification, isolation, lifecycle and acceptance requirements.
+10. [Roadmap](ROADMAP.md) — staged design and qualification gates.
+11. [Continuous build directive](docs/checkpoints/V2-CONTINUOUS-BUILD-BUILDER-PROMPT.md) — builder instructions for incremental implementation, tests, CI and verified commits.
+12. [Next-builder handoff](docs/checkpoints/V2-NEXT-BUILDER-HANDOFF.md) — latest evidence and concrete next steps.
 
 ## Design principles
 
@@ -38,7 +39,7 @@ Creating a new app? Start with the [Mini Horizon V2 Client App Template](docs/CL
 - **Core-independent extensibility:** a compatible future component must be addable without editing or recompiling core source, through stable versioned contracts.
 - **Secure extension boundary:** native providers are trusted runtime code; external or third-party providers require process isolation and explicit contracts.
 - **Reuse before rewrite:** original components are mapped individually; no blind crate copying or premature framework rewrite.
-- **No false readiness:** unqualified ANP, ZERO, SSDB, AMF, Auth and remote execution remain unavailable.
+- **No false readiness:** the AMF adapter can project descriptive metadata, but it cannot authorize or execute without an injected canonical mh-amf backend and the existing destination effect boundary. Unqualified ANP, ZERO, SSDB, Auth and remote execution remain unavailable.
 
 ## Client, capability and workforce boundaries
 
@@ -50,7 +51,7 @@ Mini Horizon maintains a V2-owned Client App Template and an application-client 
 - [Provider package and health checks](docs/build-log/BUILD-005H.md) do not activate a process. The real isolation and process-launch gates remain open.
 - [SSDB recovery checks](docs/build-log/BUILD-006K.md) use pinned, disposable native storage. Passing them does not qualify an enrolled SSDB service or authorize recovered work to run.
 
-Authorization remains a trusted embedding interface. No canonical Auth/AMF adapter, remote workforce route, or production provider launcher is included. See [the foundation ADR](docs/adr/0001-foundation.md).
+The V2-owned AMF adapter now wraps a trusted CanonicalAmfPort interface, projects versioned AMF service metadata into V2 catalogues without enabling providers, and requires both canonical Guard and destination effect approval for an invocation proof. The port has no default implementation: the actual pinned mh-amf binding, Arcum Auth, live SSDB persistence, ANP transport, remote workforce route, isolated provider launcher, and Terminal V4 Gateway dispatch are not qualified. See [the AMF adapter contract](docs/AMF-ADAPTER-CONTRACT.md) and [the foundation ADR](docs/adr/0001-foundation.md).
 
 With the repository-pinned Rust toolchain, run `cargo fetch --locked` once and then `sh ci/check.sh` for the offline checks. On Linux, `sh ci/check-reproducible.sh` also compares fresh release outputs across build paths.
 

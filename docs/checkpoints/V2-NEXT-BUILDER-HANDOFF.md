@@ -1,3 +1,15 @@
+## Latest: AMF WRAP adapter boundary and local contract tests
+
+src/amf_adapter.rs now defines the V2-owned WRAP boundary over canonical mh-amf. It does not implement a second Guard or planner: a trusted CanonicalAmfPort delegates to the pinned upstream LaboratoryGuard::{authorize,revoke} and mh_amf::workflow::plan_workflow contracts. With no port, guarded invocation and planning return BackendUnavailable. Catalogue projection remains descriptive and leaves imported providers unqualified and disabled.
+
+The adapter validates bounded tenant/router/service/operation metadata, computes a stable SHA-256 catalogue digest, pins a monotonic catalogue generation, and requires the canonical policy revision to advance on every catalogue generation change. It converts service operations into versioned V2 capability/provider metadata without creating an app binding. An invocation requires both canonical Guard acceptance and the existing destination effect boundary. Workflow plans are private proposal objects; the exact workflow definition is fingerprinted, and each step must pass separate Guard and effect checks against the current catalogue pin.
+
+Local focused evidence: cargo test --offline --test amf_adapter passed 9/9 tests; cargo test --offline --all-targets passed 115/115 across 17 test groups; cargo fmt --all -- --check and cargo clippy --offline --all-targets -- -D warnings passed. These tests use a fake port and do not qualify the canonical Guard, live SSDB, Arcum Auth, Terminal Gateway, ANP transport, remote execution or Zero OS.
+
+The exact contract and limitations are in [AMF Adapter Contract](../AMF-ADAPTER-CONTRACT.md) and [Build 011 evidence](../build-log/BUILD-011-AMF-ADAPTER-BOUNDARY.md). The next external gate is a concrete, pinned canonical port implementation on a supported host toolchain; do not enable the projected providers or claim AMF production-ready before that gate passes.
+
+---
+
 # Mini Horizon V2: continuation prompt for the next builder
 
 For what counts as a first live pilot versus release of both products, start with [Pilot and release acceptance](V2-PILOT-AND-RELEASE-ACCEPTANCE.md).
