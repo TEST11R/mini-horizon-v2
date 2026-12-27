@@ -199,3 +199,21 @@ ordinary tests, one ignored native test, and strict Clippy passing. This
 does not claim that the two native phases ran. Actual acceptance requires
 an authorized compatible SSDB executable and the pinned canonical AMF
 source/dependency graph on the test host.
+
+### Snapshot replacement race
+
+A deterministic store test reproduced a service replacement between the
+registry scan and exact record lookup: the old operation list was returned
+under a new policy revision and metadata digest. The adapter now compares
+the complete exact service spec from both observations, failing closed on a
+mismatch. A fresh observation can read the complete replacement normally.
+Ten canonical ordinary tests now pass (one native test ignored), strict
+Clippy and the optimized build passed.
+
+The native runner was also compiled on ERA, ARM64 Rust 1.89, with the exact
+pinned canonical source and locked public crates. Two isolated engine
+candidates opened the enrolled table but failed the first synthetic
+service registration with a canonical storage error; no restart pass is
+claimed. The runner now checks exact select, projection scan, compare-insert
+and compare-delete separately to localize this failure without printing
+backend diagnostic contents or descriptor secrets.

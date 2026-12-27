@@ -153,6 +153,15 @@ impl SsdbCanonicalAmfPort {
             if !versioned.active {
                 return Err(CanonicalRuntimeError::CatalogueIncomplete);
             }
+            let spec = registry
+                .resolve(&tenant_id, &router_id, &service_id)
+                .ok_or(CanonicalRuntimeError::CatalogueIncomplete)?;
+            // The scan and exact revision read are independent observations.
+            // Never stamp a superseded operation list with a newer revision
+            // or accept an unexpected scope from a substituted durable row.
+            if &versioned.spec != spec {
+                return Err(CanonicalRuntimeError::CatalogueRevisionMismatch);
+            }
 
             let metadata = self
                 .catalogue
@@ -172,9 +181,6 @@ impl SsdbCanonicalAmfPort {
                 Some(_) => return Err(CanonicalRuntimeError::CatalogueRevisionMismatch),
             }
 
-            let spec = registry
-                .resolve(&tenant_id, &router_id, &service_id)
-                .ok_or(CanonicalRuntimeError::CatalogueIncomplete)?;
             let operations = spec
                 .operations
                 .iter()
@@ -726,11 +732,33 @@ mod tests {
                 .unwrap()
                 .starts_with(root.canonicalize().unwrap().join("db"))
         );
-        let port = SsdbCanonicalAmfPort::open(connection, "amf-lab").unwrap();
+        let port = SsdbCanonicalAmfPort::open(&connection, "amf-lab").unwrap();
         let scope = canonical_scope(17);
         let revoked = canonical_scope(18);
         match std::env::var("AMF_LAB_PHASE").unwrap().as_str() {
             "seed" => {
+                // Isolate the actual native storage prerequisite before
+                // exercising higher-level canonical service registration.
+                // Never print the underlying backend error or descriptor.
+                let probe = SsdbKvStore::open_table(&connection, "amf-lab").unwrap();
+                let key = "lab/native-primitive";
+                let got = probe.get(key);
+                assert!(got.is_ok(), "native table exact select failed");
+                assert!(got.unwrap().is_none());
+                assert!(
+                    probe.scan_prefix("lab/").is_ok(),
+                    "native projection scan failed"
+                );
+                assert!(
+                    probe.compare_put(key, None, b"fixture").is_ok(),
+                    "native compare-insert failed"
+                );
+                assert_eq!(probe.get(key).unwrap(), Some(b"fixture".to_vec()));
+                assert!(
+                    probe.compare_delete(key, b"fixture").is_ok(),
+                    "native compare-delete failed"
+                );
+                assert!(probe.get(key).unwrap().is_none());
                 let spec = ServiceSpec {
                     service_id: id("inventory"),
                     kind: ServiceKind::Mcp,
@@ -787,6 +815,69 @@ mod tests {
             }
             _ => panic!("invalid disposable test phase"),
         }
+    }
+
+    #[test]
+    fn snapshot_rejects_service_replacement_between_scan_and_lookup() {
+        use amf_storage::{Mutation, StoreError};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ReplaceOnLookup {
+            inner: Arc<dyn KvStore>,
+            armed: AtomicBool,
+        }
+        impl KvStore for ReplaceOnLookup {
+            fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+                if key == "services/tenant-a|router-a|inventory"
+                    && self.armed.swap(false, Ordering::SeqCst)
+                {
+                    let registry = DurableServiceRegistry::from_store(Arc::clone(&self.inner));
+                    let mut replacement = registry
+                        .lookup(&id("tenant-a"), &id("router-a"), &id("inventory"))
+                        .unwrap()
+                        .unwrap()
+                        .spec;
+                    replacement.operations = vec!["tools/call:replacement".into()];
+                    replacement.write_operations.clear();
+                    registry.register(&replacement, 8).unwrap();
+                    DurableCatalogue::from_store(Arc::clone(&self.inner))
+                        .publish_metadata(&ServiceRecord {
+                            tenant: id("tenant-a"),
+                            service: id("inventory"),
+                            provider: id("ssdb-grid"),
+                            revision: 8,
+                            metadata_digest: "b".repeat(64),
+                        })
+                        .unwrap();
+                }
+                self.inner.get(key)
+            }
+            fn scan_prefix(&self, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+                self.inner.scan_prefix(prefix)
+            }
+            fn apply(&self, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
+                self.inner.apply(mutations)
+            }
+        }
+        let raw: Arc<dyn KvStore> = Arc::new(MemoryKvStore::default());
+        let _ = fixture_with_store(7, Arc::clone(&raw));
+        let port = SsdbCanonicalAmfPort::from_canonical_store(Arc::new(ReplaceOnLookup {
+            inner: raw,
+            armed: AtomicBool::new(true),
+        }));
+        assert_eq!(
+            port.load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400),
+            Err(CanonicalRuntimeError::CatalogueRevisionMismatch)
+        );
+        // A fresh read can observe the complete replacement normally.
+        let fresh = port
+            .load_catalogue_snapshot("tenant-a", "router-a", 8, 100, 400)
+            .unwrap();
+        assert_eq!(fresh.policy_revision, 8);
+        assert_eq!(
+            fresh.services[0].operations[0].name,
+            "tools/call:replacement"
+        );
     }
 
     #[test]
