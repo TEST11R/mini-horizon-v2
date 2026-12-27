@@ -702,6 +702,93 @@ mod tests {
         );
     }
 
+    /// Only the disposable runner may enable this test. The two phases
+    /// execute in distinct processes across an actual native engine restart.
+    #[test]
+    #[ignore = "requires a newly enrolled disposable native SSDB engine"]
+    fn native_ssdb_disposable_restart() {
+        let root = std::path::PathBuf::from(std::env::var_os("AMF_LAB_ROOT").unwrap());
+        let connection = std::path::PathBuf::from(std::env::var_os("AMF_LAB_CONNECTION").unwrap());
+        assert!(root.is_absolute());
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("mhv2-amf-native.")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("fixture-marker")).unwrap(),
+            "AMF_DISPOSABLE_NATIVE_V1\n"
+        );
+        assert!(
+            connection
+                .canonicalize()
+                .unwrap()
+                .starts_with(root.canonicalize().unwrap().join("db"))
+        );
+        let port = SsdbCanonicalAmfPort::open(connection, "amf-lab").unwrap();
+        let scope = canonical_scope(17);
+        let revoked = canonical_scope(18);
+        match std::env::var("AMF_LAB_PHASE").unwrap().as_str() {
+            "seed" => {
+                let spec = ServiceSpec {
+                    service_id: id("inventory"),
+                    kind: ServiceKind::Mcp,
+                    tenant_id: id("tenant-a"),
+                    app_router_id: id("router-a"),
+                    operations: vec!["tools/call:lookup".into()],
+                    write_operations: vec![],
+                    max_payload_bytes: 4096,
+                    max_result_bytes: 8192,
+                };
+                port.services.register(&spec, 7).unwrap();
+                port.catalogue
+                    .publish_metadata(&ServiceRecord {
+                        tenant: id("tenant-a"),
+                        service: id("inventory"),
+                        provider: id("ssdb-grid"),
+                        revision: 7,
+                        metadata_digest: "a".repeat(64),
+                    })
+                    .unwrap();
+                for item in [&scope, &revoked] {
+                    port.guard
+                        .insert(&mh_amf::grant_for(to_invocation_scope(item).unwrap()))
+                        .unwrap();
+                }
+                assert_eq!(port.authorize(&scope, 100), Ok(()));
+                assert_eq!(port.revoke(&revoked), Ok(true));
+                let pin = port
+                    .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
+                    .unwrap();
+                std::fs::write(root.join("catalogue-digest"), pin.digest()).unwrap();
+            }
+            "check" => {
+                let pin = port
+                    .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
+                    .unwrap();
+                assert_eq!(
+                    std::fs::read(root.join("catalogue-digest")).unwrap(),
+                    pin.digest().as_bytes()
+                );
+                assert_eq!(
+                    port.authorize(&scope, 100),
+                    Err(CanonicalGuardDenial::Replay)
+                );
+                assert_eq!(
+                    port.authorize(&revoked, 100),
+                    Err(CanonicalGuardDenial::Revoked)
+                );
+                assert!(port.authorize(&canonical_scope(19), 100).is_err());
+                assert!(
+                    port.load_catalogue_snapshot("tenant-a", "router-b", 7, 100, 400)
+                        .is_err()
+                );
+            }
+            _ => panic!("invalid disposable test phase"),
+        }
+    }
+
     #[test]
     fn snapshot_reads_canonical_durable_services_and_metadata_catalogue() {
         let port = fixture(7);

@@ -180,3 +180,22 @@ under Rust 1.89, locked offline; strict Clippy for both passed. The core
 legacy projection regression and canonical shared-store reconstruction test
 run without live services or credentials. AI work, NOT RELEASE, not
 independently reviewed by a human specialist.
+
+### Native restart acceptance runner
+
+`canonical-runtime/scripts/test-native-restart.sh` stages a private copy of
+a digest-verified SSDB executable, creates a brand-new disposable database
+and enrolls a dedicated test-only table. It executes the canonical runtime
+in two distinct processes across a native engine stop/start: the first
+seeds synthetic catalogue metadata and grants, consumes one nonce, revokes
+another, and records the catalogue digest; the second requires the same
+digest and refuses replay, revocation, missing grant and a different
+router. No production data directory or descriptor is accepted by the
+runner. The new Rust test is ignored by ordinary test runs.
+
+The script passes shell syntax and incorrect-binary-digest refusal and
+cleanup checks. The canonical runtime builds/tests with nine passing
+ordinary tests, one ignored native test, and strict Clippy passing. This
+does not claim that the two native phases ran. Actual acceptance requires
+an authorized compatible SSDB executable and the pinned canonical AMF
+source/dependency graph on the test host.
