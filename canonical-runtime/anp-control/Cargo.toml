@@ -1,0 +1,15 @@
+[package]
+name = "mini-horizon-anp-control"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace]
+
+[dependencies]
+mini-horizon-v2 = { path = "../.." }
+anp-core = { git = "https://github.com/TEST11R/arcum-protocol-build", rev = "d1d754c1c2b9490b78da8b6db2d8d20629683f0c" }
+
+[lints.rust]
+unsafe_code = "forbid"
