@@ -518,3 +518,162 @@ fn equal_service_names_in_distinct_app_routers_project_independently() {
             .unwrap()
     );
 }
+
+#[test]
+fn scoped_projection_does_not_adopt_legacy_enabled_binding_or_neighbor() {
+    use mini_horizon_v2::{bindings::BindingError, contracts::OperationId};
+    use sha2::{Digest, Sha256};
+
+    let tenant = TenantId::new("tenant-a").unwrap();
+    let old_hash = format!("{:x}", Sha256::digest(b"svc.echo"));
+    let old_capability = CapabilityId::new(&format!("arcum.amf.service.s{old_hash}.r1")).unwrap();
+    let old_provider = ProviderId::new(&format!("arcum.amf.provider.s{old_hash}.r1")).unwrap();
+    let operation = OperationId::new(&format!("amf.op.s{:x}", Sha256::digest(b"echo"))).unwrap();
+    let version = Version {
+        major: std::num::NonZeroU32::MIN,
+        minor: 0,
+        patch: 0,
+    };
+    let mut catalogues = Catalogues::default();
+    let mut bindings = BindingManager::default();
+    // Model previously retained metadata and even a prior enabled provider
+    // within a disposable manager. This is not a persistent archive decoder.
+    catalogues
+        .register_capability(
+            &tenant,
+            CapabilityDescriptor {
+                id: old_capability.clone(),
+                contract_version: version,
+                dependencies: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    catalogues
+        .register_provider(
+            &tenant,
+            ProviderDescriptor {
+                id: old_provider.clone(),
+                capability: old_capability.clone(),
+                implementation_version: version,
+                supports: SupportedVersions::new(version.major, 0, 0).unwrap(),
+            },
+        )
+        .unwrap();
+    bindings
+        .register(
+            &tenant,
+            &old_provider,
+            [operation.clone()].into_iter().collect(),
+        )
+        .unwrap();
+    bindings
+        .observe(&tenant, &old_provider, NonZeroU64::MIN, true, true)
+        .unwrap();
+    let old_enabled = bindings
+        .transition(
+            &tenant,
+            &old_provider,
+            NonZeroU64::MIN,
+            ProviderState::Enabled,
+        )
+        .unwrap();
+
+    let first = snapshot(1, 1);
+    let mut second = first.clone();
+    second.app_router = "router-b".into();
+    let mut adapter = AmfAdapter::without_backend();
+    adapter.publish_catalogue(first.clone(), 20).unwrap();
+    adapter.publish_catalogue(second.clone(), 20).unwrap();
+    let neighbor = adapter
+        .project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-b", 30)
+        .unwrap();
+    let neighbor = &neighbor[0];
+    bindings
+        .observe(&tenant, &neighbor.provider, NonZeroU64::MIN, true, true)
+        .unwrap();
+    let neighbor_enabled = bindings
+        .transition(
+            &tenant,
+            &neighbor.provider,
+            NonZeroU64::MIN,
+            ProviderState::Enabled,
+        )
+        .unwrap();
+
+    // Only explicit trusted reprojection of router-a creates its new IDs.
+    let first_projection = adapter
+        .project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-a", 30)
+        .unwrap();
+    let projected = &first_projection[0];
+    assert_ne!(projected.capability, old_capability);
+    assert_ne!(projected.provider, old_provider);
+    assert_ne!(projected.provider, neighbor.provider);
+    assert_eq!(projected.operation_ids["echo"], operation);
+    assert_eq!(
+        catalogues
+            .providers_for(&tenant, &projected.capability)
+            .map(|p| &p.descriptor.id)
+            .collect::<Vec<_>>(),
+        vec![&projected.provider]
+    );
+    assert_eq!(
+        bindings.transition(
+            &tenant,
+            &projected.provider,
+            NonZeroU64::MIN,
+            ProviderState::Enabled
+        ),
+        Err(BindingError::Unqualified)
+    );
+
+    // A recreated adapter must not silently adopt an existing projection.
+    let mut reopened = AmfAdapter::without_backend();
+    reopened.publish_catalogue(first.clone(), 20).unwrap();
+    reopened.publish_catalogue(second, 20).unwrap();
+    assert_eq!(
+        reopened.project_into_v2(&mut catalogues, &mut bindings, &tenant, "router-a", 30),
+        Err(AmfAdapterError::AlreadyProjected)
+    );
+    // The previous legacy and neighbor states were not mutated or copied.
+    // Explicit retirement of a legacy effective binding is operator work.
+    bindings
+        .transition(&tenant, &old_provider, old_enabled, ProviderState::Disabled)
+        .unwrap();
+    bindings
+        .transition(
+            &tenant,
+            &neighbor.provider,
+            neighbor_enabled,
+            ProviderState::Disabled,
+        )
+        .unwrap();
+
+    // Fresh reconstruction has no inherited qualifications or grants.
+    let mut fresh = AmfAdapter::without_backend();
+    fresh.publish_catalogue(first, 20).unwrap();
+    let mut fresh_catalogues = Catalogues::default();
+    let mut fresh_bindings = BindingManager::default();
+    assert_eq!(
+        fresh
+            .project_into_v2(
+                &mut fresh_catalogues,
+                &mut fresh_bindings,
+                &tenant,
+                "router-a",
+                30
+            )
+            .unwrap(),
+        first_projection
+    );
+    assert!(!fresh_bindings.contains_provider(&tenant, &old_provider));
+    assert!(!fresh_bindings.contains_provider(&tenant, &neighbor.provider));
+    assert_eq!(
+        fresh_bindings.transition(
+            &tenant,
+            &projected.provider,
+            NonZeroU64::MIN,
+            ProviderState::Enabled
+        ),
+        Err(BindingError::Unqualified)
+    );
+}

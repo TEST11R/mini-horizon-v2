@@ -15,7 +15,7 @@ use std::sync::Arc;
 use amf_contracts::{sha256_digest, Identifier, InvocationScope};
 use amf_core::{ServiceCatalogue, ServiceRecord};
 use amf_guard::{Denial, DurableGuard, Grant, StoreError};
-use amf_storage::MemoryKvStore;
+use amf_storage::{KvStore, MemoryKvStore};
 
 pub struct LaboratoryGuard {
     inner: DurableGuard,
@@ -23,8 +23,14 @@ pub struct LaboratoryGuard {
 
 impl LaboratoryGuard {
     pub fn memory() -> Self {
+        Self::from_store(Arc::new(MemoryKvStore::default()))
+    }
+
+    /// Trusted composition of the canonical Guard with an already-opened
+    /// canonical store. Does not insert grants or qualify a provider.
+    pub fn from_store(store: Arc<dyn KvStore>) -> Self {
         Self {
-            inner: DurableGuard::from_store(Arc::new(MemoryKvStore::default())),
+            inner: DurableGuard::from_store(store),
         }
     }
 

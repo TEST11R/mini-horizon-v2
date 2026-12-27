@@ -138,3 +138,45 @@ Required before production integration:
 - V2 target: TEST11R/mini-horizon-v2, branch implementation/continuous-build.
 - V2 implementation files: src/amf_adapter.rs, src/bindings.rs, src/lib.rs, tests/amf_adapter.rs.
 - Original design note: docs/M14-MULTI-MCP.md in TEST11R/mini-horizon.
+
+### Scoped projection upgrades
+
+The v2 projection namespace derives each capability/provider ID from the
+exact tenant, router and service. Existing unscoped IDs from earlier
+builds are not equivalent to these scoped IDs. A previously enabled legacy
+provider is neither migrated nor implicitly retired by projection.
+Before serving an upgraded installation, the trusted deployment lifecycle
+must explicitly retire any effective legacy binding and reconcile existing
+client declarations and grants. A saved Enable preference is not current
+qualification or evidence of an effective binding. Re-project through the
+current canonical catalogue, then independently qualify and grant only the
+new scoped IDs. Never infer the router of an old unscoped record.
+
+The disposable regression seeds legacy enabled metadata and a separate
+enabled router, projects only the intended router, checks that its new
+provider remains unqualified, verifies the neighbor and legacy generation
+are unchanged, and independently reconstructs the new scope with a fresh
+manager. This proves catalogue/binding behavior only; it does not establish
+an actual persistent archive restart or live upgrade qualification.
+
+### Canonical store custody
+
+The canonical runtime now opens the named enrolled table once and passes
+the exact same canonical store handle to the existing Guard, durable service
+registry and durable catalogue. This removes independent descriptor reopen
+windows (which could otherwise bind these readers to different storage
+identities). No grant, decision or storage result is cached, and no new
+table or authority is provisioned. The descriptor must still be supplied
+from a trusted installation location.
+
+The new reconstruction test uses the canonical MemoryKvStore test double:
+a consumed nonce remains consumed when all three components are recreated
+against the same store, the catalogue digest stays unchanged, and a
+missing grant or different router is refused. This is not a running SSDB
+engine or physical restart proof.
+
+Verification: 117 root Rust tests and nine canonical-runtime tests passed
+under Rust 1.89, locked offline; strict Clippy for both passed. The core
+legacy projection regression and canonical shared-store reconstruction test
+run without live services or credentials. AI work, NOT RELEASE, not
+independently reviewed by a human specialist.

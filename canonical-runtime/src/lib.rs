@@ -9,6 +9,7 @@ use amf_core::durable_services::{DurableServiceError, DurableServiceRegistry};
 use amf_core::workflow::{
     ApprovalRequirement, StepEffect, WorkflowDefinition, WorkflowError, WorkflowStep,
 };
+use amf_storage::{KvStore, SsdbKvStore};
 use mh_amf::LaboratoryGuard;
 use mini_horizon_v2::amf_adapter::{
     AmfAdapter, AmfCataloguePin, AmfCatalogueSnapshot, AmfEffect, AmfOperationDescriptor,
@@ -54,17 +55,21 @@ impl SsdbCanonicalAmfPort {
         connection_file: impl AsRef<Path>,
         table_name: &str,
     ) -> Result<Self, CanonicalRuntimeError> {
-        let guard = LaboratoryGuard::open_ssdb(&connection_file, table_name)
+        // Bind the enrolled table exactly once. Opening the descriptor
+        // independently for each reader could mix storage identities across
+        // a descriptor replacement. All three canonical authorities now
+        // share the same opened table without caching authorization results.
+        let store = SsdbKvStore::open_table(connection_file, table_name)
             .map_err(|_| CanonicalRuntimeError::StorageUnavailable)?;
-        let services = DurableServiceRegistry::open_ssdb(&connection_file, table_name)
-            .map_err(|_| CanonicalRuntimeError::StorageUnavailable)?;
-        let catalogue = DurableCatalogue::open_ssdb(&connection_file, table_name)
-            .map_err(|_| CanonicalRuntimeError::StorageUnavailable)?;
-        Ok(Self {
-            guard,
-            services,
-            catalogue,
-        })
+        Ok(Self::from_canonical_store(Arc::new(store)))
+    }
+
+    fn from_canonical_store(store: Arc<dyn KvStore>) -> Self {
+        Self {
+            guard: LaboratoryGuard::from_store(Arc::clone(&store)),
+            services: DurableServiceRegistry::from_store(Arc::clone(&store)),
+            catalogue: DurableCatalogue::from_store(store),
+        }
     }
 
     pub fn from_parts(
@@ -600,9 +605,12 @@ mod tests {
     }
 
     fn fixture(revision: u64) -> SsdbCanonicalAmfPort {
-        let store: Arc<dyn amf_storage::KvStore> = Arc::new(MemoryKvStore::default());
-        let services = DurableServiceRegistry::from_store(Arc::clone(&store));
-        let catalogue = DurableCatalogue::from_store(store);
+        let store: Arc<dyn KvStore> = Arc::new(MemoryKvStore::default());
+        fixture_with_store(revision, store)
+    }
+
+    fn fixture_with_store(revision: u64, store: Arc<dyn KvStore>) -> SsdbCanonicalAmfPort {
+        let port = SsdbCanonicalAmfPort::from_canonical_store(store);
         let spec = ServiceSpec {
             service_id: id("inventory"),
             kind: ServiceKind::Mcp,
@@ -613,8 +621,8 @@ mod tests {
             max_payload_bytes: 4096,
             max_result_bytes: 8192,
         };
-        services.register(&spec, revision).unwrap();
-        catalogue
+        port.services.register(&spec, revision).unwrap();
+        port.catalogue
             .publish_metadata(&ServiceRecord {
                 tenant: id("tenant-a"),
                 service: id("inventory"),
@@ -623,7 +631,7 @@ mod tests {
                 metadata_digest: "a".repeat(64),
             })
             .unwrap();
-        SsdbCanonicalAmfPort::from_parts(LaboratoryGuard::memory(), services, catalogue)
+        port
     }
 
     fn canonical_scope(nonce: u8) -> CanonicalInvocationScope {
@@ -660,6 +668,37 @@ mod tests {
         assert_eq!(
             port.authorize(&revoked, 100),
             Err(CanonicalGuardDenial::Revoked)
+        );
+    }
+
+    #[test]
+    fn reopened_composition_uses_same_canonical_table_without_reissuing_grants() {
+        let store: Arc<dyn KvStore> = Arc::new(MemoryKvStore::default());
+        let first = fixture_with_store(7, Arc::clone(&store));
+        let scope = canonical_scope(15);
+        first
+            .guard
+            .insert(&mh_amf::grant_for(to_invocation_scope(&scope).unwrap()))
+            .unwrap();
+        assert_eq!(first.authorize(&scope, 100), Ok(()));
+        let before = first
+            .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
+            .unwrap();
+        drop(first);
+        let reopened = SsdbCanonicalAmfPort::from_canonical_store(store);
+        let after = reopened
+            .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
+            .unwrap();
+        assert_eq!(before.digest(), after.digest());
+        assert_eq!(
+            reopened.authorize(&scope, 100),
+            Err(CanonicalGuardDenial::Replay)
+        );
+        assert!(reopened.authorize(&canonical_scope(16), 100).is_err());
+        assert!(
+            reopened
+                .load_catalogue_snapshot("tenant-a", "router-b", 7, 100, 400)
+                .is_err()
         );
     }
 
