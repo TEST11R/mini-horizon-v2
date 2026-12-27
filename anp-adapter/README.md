@@ -1,0 +1,24 @@
+# Node AMF routing and ANP hold
+
+AI work, NOT RELEASE, not independently reviewed by a human specialist.
+
+The standalone adapter crate at 7ed30ff0a466b8ef1f992ce3248a7f372b8ca93c wraps mh-anp and mh-profile from TEST11R/mini-horizon 8c6eac00625513edde083085932838b2d23b0104. It uses the same anp-core revision as mh-anp, TEST11R/arcum-protocol-build d1d754c1c2b9490b78da8b6db2d8d20629683f0c. The standalone manifest keeps the upstream AWS-LC dependency out of the V2 core build.
+
+## Host integration
+
+Construct NodeFabric from the operator's pinned local endpoint, configured peer AMFs and optional Arcum Horizon master. NodeFabric::propose returns metadata only. Local has no remote candidates. A peer proposal is direct from local node AMF to peer node AMF. ArcumHorizon resolves the separate master for federation coordination. An unknown or unavailable peer never falls back to the master or to local execution.
+
+The host must still verify identity, catalogue freshness, canonical Guard and destination effects. Neither discovery nor master coordination authorizes forwarding. No transport activation flag is provided. The canonical release gate is false, the identity binding is unfrozen and the production profile returns HybridUnwired. The upstream in-process draft stops at unreviewed proof. No relay, remote worker, peer or master connection was made.
+
+## Verification
+
+Run in this directory with read access to the pinned repositories.
+
+```sh
+cargo build --locked
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+Rust 1.89 passed all three tests and strict Clippy using the pinned source copies via local Cargo source replacement. The tests use documentation-only candidate addresses and never open a socket. Remote delivery still requires qualified upstream transport, a reviewed identity binding, authenticated host wiring and multi-host verification.
