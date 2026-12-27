@@ -294,6 +294,44 @@ impl Catalogues {
         self.capabilities.get(&(tenant.clone(), id.clone()))
     }
 
+    /// Opt-in R2D2 adapter catalogue slot for an authenticated tenant.
+    /// Version 1 describes the V2 adapter contract, not the 0.1.0 core build.
+    /// This registers no process, Guard grant, destination rights or storage access.
+    pub fn register_r2d2_slot(&mut self, tenant: &TenantId) -> Result<(), RegistryError> {
+        use crate::contracts::{SupportedVersions, Version};
+        use std::num::NonZeroU32;
+
+        let version = Version {
+            major: NonZeroU32::MIN,
+            minor: 0,
+            patch: 0,
+        };
+        let capability = CapabilityDescriptor {
+            id: CapabilityId::new("ai.distributed-intelligence").expect("static capability ID"),
+            contract_version: version,
+            dependencies: BTreeMap::new(),
+        };
+        let provider = ProviderDescriptor {
+            id: ProviderId::new("ai.r2d2").expect("static provider ID"),
+            implementation_version: version,
+            capability: capability.id.clone(),
+            supports: SupportedVersions::new(version.major, 0, 0).expect("exact adapter version"),
+        };
+        if let Some(existing) = self.capability(tenant, &capability.id) {
+            if existing.descriptor != capability {
+                return Err(RegistryError::IncompatibleContract);
+            }
+        } else {
+            self.preflight_amf_projection(
+                tenant,
+                std::slice::from_ref(&capability),
+                std::slice::from_ref(&provider),
+            )?;
+            self.register_capability(tenant, capability)?;
+        }
+        self.register_provider(tenant, provider)
+    }
+
     pub fn register_provider(
         &mut self,
         tenant: &TenantId,
@@ -395,4 +433,51 @@ pub(crate) fn prefer_provider(a: &ProviderDescriptor, b: &ProviderDescriptor) ->
     a.implementation_version
         .cmp(&b.implementation_version)
         .then_with(|| b.id.cmp(&a.id))
+}
+
+#[cfg(test)]
+mod intelligence_tests {
+    use super::*;
+
+    #[test]
+    fn r2d2_is_opt_in_and_tenant_scoped() {
+        let mut registry = Catalogues::default();
+        let tenant = TenantId::new("first").unwrap();
+        let other = TenantId::new("second").unwrap();
+        let id = CapabilityId::new("ai.distributed-intelligence").unwrap();
+        assert_eq!(registry.providers_for(&tenant, &id).count(), 0);
+        registry.register_r2d2_slot(&tenant).unwrap();
+        assert_eq!(
+            registry.register_r2d2_slot(&tenant),
+            Err(RegistryError::Duplicate)
+        );
+        assert_eq!(registry.providers_for(&tenant, &id).count(), 1);
+        assert_eq!(registry.providers_for(&other, &id).count(), 0);
+        registry.register_r2d2_slot(&other).unwrap();
+    }
+
+    #[test]
+    fn conflicting_provider_leaves_no_capability() {
+        let tenant = TenantId::new("first").unwrap();
+        let id = CapabilityId::new("ai.distributed-intelligence").unwrap();
+        let mut source = Catalogues::default();
+        source.register_r2d2_slot(&tenant).unwrap();
+        let mut capability = source.capability(&tenant, &id).unwrap().descriptor.clone();
+        let mut provider = source
+            .providers_for(&tenant, &id)
+            .next()
+            .unwrap()
+            .descriptor
+            .clone();
+        capability.id = CapabilityId::new("unrelated").unwrap();
+        provider.capability = capability.id.clone();
+        let mut registry = Catalogues::default();
+        registry.register_capability(&tenant, capability).unwrap();
+        registry.register_provider(&tenant, provider).unwrap();
+        assert_eq!(
+            registry.register_r2d2_slot(&tenant),
+            Err(RegistryError::Duplicate)
+        );
+        assert!(registry.capability(&tenant, &id).is_none());
+    }
 }
