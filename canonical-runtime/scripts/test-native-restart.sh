@@ -31,7 +31,7 @@ printf '%s\n' AMF_DISPOSABLE_NATIVE_V1 > "$dir/fixture-marker"
 cd "$root"
 timeout 180 cargo test --locked --offline --lib --no-run
 timeout 30 "$cli" init "$db" >/dev/null
-connection=$(timeout 30 "$cli" enroll "$db" amflab private wake_maximum=100)
+connection=$(timeout 30 "$cli" enroll "$db" amflab private wake_maximum=100 records=64 first_row=1 last_row=18446744073709551615)
 timeout 30 "$cli" table "$db" amflab create amf-lab "!text" bytes >/dev/null
 case "$(realpath "$connection")" in "$db"/*) ;; *) echo "enrollment escaped disposable DB" >&2; exit 1;; esac
 start() {

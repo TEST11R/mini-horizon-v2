@@ -217,3 +217,28 @@ service registration with a canonical storage error; no restart pass is
 claimed. The runner now checks exact select, projection scan, compare-insert
 and compare-delete separately to localize this failure without printing
 backend diagnostic contents or descriptor secrets.
+
+### Native enrollment compatibility verified on ERA
+
+The failures were reproduced on ARM64 with a real, disposable SSDB instance.
+The canonical page reader requests 64 records, while the default newly
+enrolled descriptor reported records=4. After explicitly enrolling 64,
+select and projection passed but the canonical random nonzero u64 row ID
+collided with the default policy window 1..1000000. The canonical AMF store
+requires a dedicated table whose enrolled row range covers its allocation
+domain. The test runner now explicitly enrolls records=64 and
+first_row=1, last_row=18446744073709551615 for that disposable table only.
+This is not a change to any existing or production enrollment. Incompatible
+real deployments must be requalified by their authority; no client grant or
+existing policy may be silently expanded.
+
+With the verified existing lab ARM64 SSDB executable SHA-256
+ce5cd4d24075b15bf8ed31f5d31f8fbb276b654d89f3cbecfeb65867f7ab5174,
+Rust 1.89 and exact pinned canonical AMF source a71d5aa, both
+native acceptance phases passed on ERA. The separate processes across
+actual engine stop/start verified the retained catalogue digest, one-use
+grant replay rejection, revocation persistence, missing grant and wrong
+router refusal. Exact compare-insert/read/delete prerequisites also passed.
+Recorded result: AMF-DISPOSABLE-NATIVE-RESTART-PASS, seed 2.59 seconds,
+check 1.11 seconds. No live DB, installed panel, production grant, protected
+Zero-native mode or remote ANP was changed or qualified.

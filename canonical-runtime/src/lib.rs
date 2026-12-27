@@ -749,10 +749,29 @@ mod tests {
                     probe.scan_prefix("lab/").is_ok(),
                     "native projection scan failed"
                 );
-                assert!(
-                    probe.compare_put(key, None, b"fixture").is_ok(),
-                    "native compare-insert failed"
-                );
+                if let Err(error) = probe.compare_put(key, None, b"fixture") {
+                    use amf_storage::StoreError;
+                    let class = match error {
+                        StoreError::Conflict => "conflict",
+                        StoreError::Indeterminate => "indeterminate",
+                        StoreError::InvalidKey => "invalid-key",
+                        StoreError::Capacity => "capacity",
+                        StoreError::Corrupt => "corrupt",
+                        StoreError::Backend(ref detail)
+                            if detail == "the request could not be encoded or signed" =>
+                        {
+                            "request-encoding"
+                        }
+                        StoreError::Backend(ref detail)
+                            if detail == "the listener queue is full; no request was sent" =>
+                        {
+                            "busy"
+                        }
+                        StoreError::Backend(_) => "backend",
+                        _ => "other",
+                    };
+                    panic!("native compare-insert failed: {class}");
+                }
                 assert_eq!(probe.get(key).unwrap(), Some(b"fixture".to_vec()));
                 assert!(
                     probe.compare_delete(key, b"fixture").is_ok(),
