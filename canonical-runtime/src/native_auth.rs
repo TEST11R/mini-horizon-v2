@@ -113,31 +113,27 @@ impl NativeAuthIdentity {
         // accepts only ordinary resource-bound access credentials. DPoP/mTLS
         // tokens fail in the canonical Auth core without their actual proof.
         auth.set_presentation(None);
+        auth.set_cert_proof(None);
         auth.set_resource(Some(self.audience.clone()));
         let checked = (|| {
-            // Self-introspection first also authenticates this actual access
-            // credential, including kind, containment and resource checks.
-            let token = binding.access.as_str();
-            let info = auth.introspect(token, token).ok()?;
-            let expires = info.exp?;
-            if !info.active
-                || info.tenant.as_deref() != Some(self.tenant.as_str())
-                || info.principal_id.as_deref() != Some(binding.auth_subject.as_str())
-                || info.act.is_some()
-                || expires <= now
-                || info.aud.as_deref() != Some(std::slice::from_ref(&self.audience))
-                || !info
-                    .scope
-                    .as_deref()?
-                    .split_ascii_whitespace()
-                    .any(|s| s == "openid")
-            {
+            // Canonical current membership combines the former exact
+            // self-introspection and authorization checks. Both logical
+            // admissions are retained in one atomic current principal CAS.
+            // No authority decision is cached in this adapter.
+            let resource = binding.principal.caller().ok()?;
+            let (decision, expires) = auth
+                .authorize_current_membership(
+                    binding.access.as_str(),
+                    &self.tenant,
+                    &binding.auth_subject,
+                    &self.audience,
+                    SESSION_ACTION,
+                    &resource,
+                )
+                .ok()?;
+            if expires <= now {
                 return None;
             }
-            let resource = binding.principal.caller().ok()?;
-            // Current exact membership policy, independently authored by
-            // Auth. Do not cache a decision or use it as a capability grant.
-            let decision = auth.authorize(token, SESSION_ACTION, &resource).ok()?;
             if decision.effect != Effect::Allow
                 || decision.tenant != self.tenant
                 || decision.action != SESSION_ACTION
@@ -152,6 +148,7 @@ impl NativeAuthIdentity {
         // Never leave per-request authentication context in shared authority.
         auth.set_resource(None);
         auth.set_presentation(None);
+        auth.set_cert_proof(None);
         checked
     }
 }
@@ -365,6 +362,7 @@ impl NativeLoginCustody {
             let mut auth = self.authority.lock().ok()?;
             auth.set_resource(None);
             auth.set_presentation(None);
+            auth.set_cert_proof(None);
             let mut pair = auth
                 .redeem_code(
                     &self.config.client_id,
@@ -473,10 +471,12 @@ impl NativeLoginCustody {
             return false;
         };
         auth.set_presentation(None);
+        auth.set_cert_proof(None);
         auth.set_resource(Some(self.config.audience.clone()));
         let revoked = auth.logout(access).is_ok();
         auth.set_resource(None);
         auth.set_presentation(None);
+        auth.set_cert_proof(None);
         revoked
     }
 

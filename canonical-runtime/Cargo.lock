@@ -109,7 +109,7 @@ dependencies = [
 [[package]]
 name = "arcum-core"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-auth?rev=68ef6eb2f9f17e28c5a913546a3258b478f66b95#68ef6eb2f9f17e28c5a913546a3258b478f66b95"
+source = "git+https://github.com/TEST11R/arcum-auth?rev=3e6a50db93b90d0cf4be65fd185073a313152e52#3e6a50db93b90d0cf4be65fd185073a313152e52"
 dependencies = [
  "aes-gcm",
  "arcum-switch",
@@ -139,7 +139,7 @@ dependencies = [
 [[package]]
 name = "arcum-switch"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-auth?rev=68ef6eb2f9f17e28c5a913546a3258b478f66b95#68ef6eb2f9f17e28c5a913546a3258b478f66b95"
+source = "git+https://github.com/TEST11R/arcum-auth?rev=3e6a50db93b90d0cf4be65fd185073a313152e52#3e6a50db93b90d0cf4be65fd185073a313152e52"
 dependencies = [
  "serde",
 ]

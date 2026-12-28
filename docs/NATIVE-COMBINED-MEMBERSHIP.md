@@ -1,0 +1,7 @@
+# Combined native membership adapter
+
+AI work, NOT RELEASE, not independently reviewed by a human specialist.
+
+V2 parent 064b2317838e6445f6387c35c228e6e1c76fc1c2. Canonical private Auth revision 3e6a50db93b90d0cf4be65fd185073a313152e52. The existing NativeAuthIdentity now invokes one canonical combined current membership method. Both fresh access checks, exact ordinary-bearer resource/tenant/subject/openid/direct actor validation, both logical Auth wake charges, independent native principal CAS, policy rule/Cedar/guard/audit, exact resulting decision and current binding checks remain mandatory. No cached authorization, new transport, token issuer or app-side router. Resource, DPoP presentation and certificate proof context are cleared before/after the native checks.
+
+Exact pinned ARM64 Rust 1.95 native feature tests 17 passed (one opt-in ignored), formatting, strict all-target Clippy and optimized release 30.59s passed; Rust 1.89 default 15 tests (one opt-in ignored) and strict all-target Clippy passed. Existing package versions and registry checksum pins unchanged. Actual local explicitly path-patched integrated proof using these source bytes and matching canonical Auth candidate returned a real signed platform response (10.490s), denied replay (7.889s), verified policy removal/renewal and logout, one exact synthetic effect. Exact published pin integrated rerun is next; no actual installed browser/production claim.
