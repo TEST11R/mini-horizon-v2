@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::sync::Arc;
 pub mod connector_custody;
+#[cfg(feature = "native-auth")]
+pub mod native_auth;
 pub mod publisher_trust;
 
 use amf_contracts::{Identifier, InvocationScope};
