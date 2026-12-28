@@ -8,6 +8,8 @@ pub mod auth_session;
 #[cfg(feature = "external-auth")]
 pub mod external_auth;
 #[cfg(feature = "external-auth")]
+pub mod external_destination;
+#[cfg(feature = "external-auth")]
 mod external_oidc;
 #[cfg(any(feature = "native-auth", feature = "external-auth"))]
 pub mod auth_login;

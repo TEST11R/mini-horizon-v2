@@ -5,8 +5,12 @@ use ed25519_dalek::{Signer, SigningKey};
 use mini_horizon_canonical_runtime::{
     auth_login::{LoginConfig, LoginCustody},
     auth_session::{CurrentAuthSessions, SESSION_ACTION},
+    external_destination::{
+        DESTINATION_READ_ACTION, DESTINATION_WRITE_ACTION, destination_policy_resource,
+    },
     gateway::{Identity, Principal},
 };
+use mini_horizon_v2::amf_adapter::{AmfCataloguePin, AmfEffect, CanonicalInvocationScope};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,6 +37,29 @@ fn principal() -> Principal {
         pilot: "pilot-a".into(),
         expires: NOW + 90,
     }
+}
+
+fn destination_scope() -> (AmfCataloguePin, CanonicalInvocationScope) {
+    (
+        AmfCataloguePin {
+            tenant: "root".into(),
+            app_router: "terminal".into(),
+            generation: 7,
+            policy_revision: 7,
+            digest: "a".repeat(64),
+            expires_at_unix: NOW + 60,
+        },
+        CanonicalInvocationScope {
+            tenant: "root".into(),
+            caller: principal().caller().unwrap(),
+            service: "ai.local-inference".into(),
+            operation: "ai.infer".into(),
+            argument_digest: "b".repeat(64),
+            expires_at_unix: NOW + 15,
+            nonce: [9; 16],
+            policy_revision: 7,
+        },
+    )
 }
 
 struct SigningMaterial {
@@ -115,13 +142,29 @@ enum Mode {
     DuplicateKey,
     ShortId,
     LogoutUnknown,
+    EffectAllow,
+    EffectDeny,
+    EffectRead,
     Denied,
 }
 impl Mode {
+    fn effect(self) -> Option<AmfEffect> {
+        match self {
+            Self::EffectAllow | Self::EffectDeny => Some(AmfEffect::Write),
+            Self::EffectRead => Some(AmfEffect::Read),
+            _ => None,
+        }
+    }
     fn success(self) -> bool {
         matches!(
             self,
-            Self::Ed | Self::Es | Self::ShortId | Self::LogoutUnknown
+            Self::Ed
+                | Self::Es
+                | Self::ShortId
+                | Self::LogoutUnknown
+                | Self::EffectAllow
+                | Self::EffectDeny
+                | Self::EffectRead
         )
     }
 }
@@ -238,7 +281,9 @@ fn run(mode: Mode) {
     let start = custody.begin(browser, principal(), NOW).unwrap();
     let nonce = start.nonce.clone();
     let challenge = start.challenge.clone();
-    let expected = if mode.success() {
+    let expected = if mode.effect().is_some() {
+        6
+    } else if mode.success() {
         5
     } else if matches!(mode, Mode::BoundToken | Mode::WrongResource) {
         2
@@ -317,13 +362,50 @@ fn run(mode: Mode) {
                     jwks
                 }
                 "POST /v1/authorize/current-membership HTTP/1.1" => {
-                    assert!(count == 2 || (count == 3 && mode.success()));
                     verify_bearer(&req);
+                    let (action, resource, effect) = if count == 3 && mode.effect().is_some() {
+                        let (catalogue, scope) = destination_scope();
+                        let policy =
+                            destination_policy_resource(&catalogue, &scope, mode.effect().unwrap())
+                                .unwrap();
+                        assert_eq!(
+                            policy.action,
+                            if mode == Mode::EffectRead {
+                                DESTINATION_READ_ACTION
+                            } else {
+                                DESTINATION_WRITE_ACTION
+                            }
+                        );
+                        (
+                            policy.action,
+                            policy.resource,
+                            if mode == Mode::EffectDeny {
+                                "deny"
+                            } else {
+                                "allow"
+                            },
+                        )
+                    } else {
+                        assert!(
+                            count == 2
+                                || (count == 3 && mode.success())
+                                || (count == 4 && mode.effect().is_some())
+                        );
+                        (
+                            SESSION_ACTION,
+                            principal().caller().unwrap(),
+                            if mode == Mode::Denied {
+                                "deny"
+                            } else {
+                                "allow"
+                            },
+                        )
+                    };
                     assert_eq!(
                         req.body,
-                        serde_json::json!({"tenant":"root","subject":SUBJECT,"audience":AUD,"action":SESSION_ACTION,"resource":principal().caller().unwrap()})
+                        serde_json::json!({"tenant":"root","subject":SUBJECT,"audience":AUD,"action":action,"resource":resource})
                     );
-                    serde_json::json!({"decision":{"id":"decision","effect":if mode==Mode::Denied{"deny"}else{"allow"},"reason":"policy","policy_version":"p1","action":SESSION_ACTION,"resource":principal().caller().unwrap(),"tenant":"root","obligations":[],"cache_ms":0},"expires_at_unix":NOW+120})
+                    serde_json::json!({"decision":{"id":"decision","effect":effect,"reason":"policy","policy_version":"p1","action":action,"resource":resource,"tenant":"root","obligations":[],"cache_ms":0},"expires_at_unix":NOW+120})
                 }
                 "POST /v1/oauth/logout HTTP/1.1" => {
                     assert_eq!(count, expected - 1);
@@ -349,6 +431,30 @@ fn run(mode: Mode) {
         let pin = result.expect("signed current external login");
         assert!(custody.current(&pin).is_some());
         let identity = custody.external_identity().unwrap();
+        if let Some(effect) = mode.effect() {
+            let (catalogue, scope) = destination_scope();
+            let mut wrong = scope.clone();
+            wrong.caller = "crossed-caller".into();
+            assert!(
+                custody
+                    .authorize_external_destination(&pin, &catalogue, &wrong, effect, NOW + 3)
+                    .is_none()
+            );
+            let mut wrong = scope.clone();
+            wrong.nonce = [0; 16];
+            assert!(
+                custody
+                    .authorize_external_destination(&pin, &catalogue, &wrong, effect, NOW + 3)
+                    .is_none()
+            );
+            assert_eq!(
+                custody
+                    .authorize_external_destination(&pin, &catalogue, &scope, effect, NOW + 3)
+                    .is_some(),
+                mode != Mode::EffectDeny
+            );
+        }
+
         let mut expected = principal();
         if mode == Mode::ShortId {
             expected.expires = NOW + 30;
@@ -387,6 +493,9 @@ fn signed_external_oidc_one_shot_login_and_fail_closed_recovery() {
         Mode::DuplicateKey,
         Mode::ShortId,
         Mode::LogoutUnknown,
+        Mode::EffectAllow,
+        Mode::EffectDeny,
+        Mode::EffectRead,
         Mode::Denied,
     ] {
         run(mode);

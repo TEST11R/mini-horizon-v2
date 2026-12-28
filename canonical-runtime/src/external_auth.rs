@@ -74,6 +74,7 @@ fn endpoint(issuer: &str) -> Option<String> {
 fn checked_response(
     raw: &[u8],
     tenant: &str,
+    action: &str,
     resource: &str,
     now: u64,
     custody_expiry: u64,
@@ -85,7 +86,7 @@ fn checked_response(
     let decision = response.decision;
     if decision.effect != "allow"
         || decision.tenant != tenant
-        || decision.action != SESSION_ACTION
+        || decision.action != action
         || decision.resource != resource
         || decision.policy_version.is_empty()
         || decision.id.is_empty()
@@ -208,17 +209,36 @@ impl ExternalAuthClient {
         now: u64,
     ) -> Option<(u64, u64)> {
         let resource = binding.principal.caller().ok()?;
+        self.verify_action(binding, tenant, audience, SESSION_ACTION, &resource, now)
+    }
+
+    pub(crate) fn verify_action(
+        &self,
+        binding: &AuthSessionBinding,
+        tenant: &str,
+        audience: &str,
+        action: &str,
+        resource: &str,
+        now: u64,
+    ) -> Option<(u64, u64)> {
         let started = Instant::now();
         let raw = self.post_json(
             PATH,
             &serde_json::json!({
                 "tenant": tenant, "subject": binding.auth_subject,
-                "audience": audience, "action": SESSION_ACTION, "resource": resource,
+                "audience": audience, "action": action, "resource": resource,
             }),
             Some((binding.access.as_str(), audience)),
         )?;
         let after = elapsed_now(started, now)?;
-        let expires = checked_response(&raw, tenant, &resource, after, binding.principal.expires)?;
+        let expires = checked_response(
+            &raw,
+            tenant,
+            action,
+            resource,
+            after,
+            binding.principal.expires,
+        )?;
         Some((expires, after))
     }
 }
@@ -323,6 +343,7 @@ mod tests {
             checked_response(
                 &serde_json::to_vec(v).unwrap(),
                 "root",
+                SESSION_ACTION,
                 "ship/app/pilot",
                 100,
                 110,

@@ -118,6 +118,56 @@ impl LoginCustody {
         }
     }
 
+    /// Separate exact destination grant in canonical Auth under the current
+    /// bound session. This is not AMF Guard and cannot issue an execution
+    /// permit or grant; the caller must still enforce Guard and destination.
+    #[cfg(feature = "external-auth")]
+    pub fn authorize_external_destination(
+        &self,
+        session_pin: &[u8; 32],
+        catalogue: &mini_horizon_v2::amf_adapter::AmfCataloguePin,
+        scope: &mini_horizon_v2::amf_adapter::CanonicalInvocationScope,
+        effect: mini_horizon_v2::amf_adapter::AmfEffect,
+        now: u64,
+    ) -> Option<()> {
+        #[cfg(feature = "native-auth")]
+        let client = match &self.authority {
+            LoginAuthority::External(client) => client,
+            LoginAuthority::Native(_) => return None,
+        };
+        #[cfg(not(feature = "native-auth"))]
+        let LoginAuthority::External(client) = &self.authority;
+        let current = self.current(session_pin)?;
+        if &current.pin != session_pin
+            || current.principal.tenant != self.config.tenant
+            || current.principal.router != self.config.router
+            || current.principal.caller().ok()? != scope.caller
+            || catalogue.tenant != self.config.tenant
+            || catalogue.app_router != self.config.router
+            || scope.expires_at_unix <= now
+            || scope.expires_at_unix > current.principal.expires
+        {
+            return None;
+        }
+        let policy =
+            crate::external_destination::destination_policy_resource(catalogue, scope, effect)?;
+        let (expires, after) = client.verify_action(
+            &current,
+            &self.config.tenant,
+            &self.config.audience,
+            policy.action,
+            &policy.resource,
+            now,
+        )?;
+        if !current.unchanged(&self.current(session_pin)?)
+            || expires < scope.expires_at_unix
+            || after >= scope.expires_at_unix
+        {
+            return None;
+        }
+        Some(())
+    }
+
     fn with_authority(authority: LoginAuthority, config: LoginConfig) -> Option<Arc<Self>> {
         if !exact_https(&config.issuer)
             || !exact_https(&config.redirect)
