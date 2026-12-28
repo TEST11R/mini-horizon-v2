@@ -154,9 +154,20 @@ impl LocalClient<'_, '_, '_> {
                 return Err(ClientAmfError::Invalid);
             }
         }
+        let definition = crate::amf_adapter::AmfWorkflowDefinition {
+            tenant: request.pin.tenant.clone(),
+            app_router: request.pin.app_router.clone(),
+            workflow_id: request.workflow_id.into(),
+            revision: request.revision,
+            trigger_event: request.trigger_event.into(),
+            steps: request.steps.to_vec(),
+        };
         let proposal = port.plan(request)?;
         let plan = proposal.plan();
-        if !same_pin(proposal.catalogue_pin(), request.pin)
+        // A trusted transport can still return the wrong cached proposal.
+        // Require the same digest the canonical per-step Gate consumes.
+        if !proposal.matches_definition(&definition)
+            || !same_pin(proposal.catalogue_pin(), request.pin)
             || plan.tenant != request.pin.tenant
             || plan.app_router != request.pin.app_router
             || plan.workflow_id != request.workflow_id
@@ -164,6 +175,12 @@ impl LocalClient<'_, '_, '_> {
             || plan.trigger_event != request.trigger_event
             || request.pin.expires_at_unix <= now()?
         {
+            return Err(ClientAmfError::Stale);
+        }
+        // Planning may have outlived the app/session or catalogue. A plan
+        // never creates a grant; refuse even advisory stale output.
+        let after = self.discover_amf(port).map_err(|_| ClientAmfError::Stale)?;
+        if !same_pin(&after.pin, request.pin) || request.pin.expires_at_unix <= now()? {
             return Err(ClientAmfError::Stale);
         }
         Ok(proposal)

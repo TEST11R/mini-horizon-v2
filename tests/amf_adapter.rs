@@ -1068,27 +1068,33 @@ mod application_sdk {
         effects: u32,
         change_after: bool,
         revoke_after: bool,
+        substitute_plan: bool,
+        change_plan_after: bool,
     }
     impl ClientAmfPort for Port<'_> {
         fn discover(&mut self) -> Result<ClientAmfCatalogue, ClientAmfError> {
             Ok(self.view.clone())
         }
         fn plan(&mut self, r: &ClientAmfWorkflow<'_>) -> Result<ClientAmfProposal, ClientAmfError> {
-            self.adapter
-                .plan_workflow(
-                    "tenant-a",
-                    "router-a",
-                    &AmfWorkflowDefinition {
-                        tenant: "tenant-a".into(),
-                        app_router: "router-a".into(),
-                        workflow_id: r.workflow_id.into(),
-                        revision: r.revision,
-                        trigger_event: r.trigger_event.into(),
-                        steps: r.steps.to_vec(),
-                    },
-                    unix(),
-                )
-                .map_err(|_| ClientAmfError::Denied)
+            let mut definition = AmfWorkflowDefinition {
+                tenant: "tenant-a".into(),
+                app_router: "router-a".into(),
+                workflow_id: r.workflow_id.into(),
+                revision: r.revision,
+                trigger_event: r.trigger_event.into(),
+                steps: r.steps.to_vec(),
+            };
+            if self.substitute_plan {
+                definition.steps[0].timeout_seconds += 1;
+            }
+            let result = self
+                .adapter
+                .plan_workflow("tenant-a", "router-a", &definition, unix())
+                .map_err(|_| ClientAmfError::Denied);
+            if self.change_plan_after {
+                self.view.application.client = ClientId::new("sdk.two").unwrap();
+            }
+            result
         }
         fn invoke(
             &mut self,
@@ -1181,6 +1187,8 @@ mod application_sdk {
             effects: 0,
             change_after: false,
             revoke_after: false,
+            substitute_plan: false,
+            change_plan_after: false,
         };
         let request = ClientAmfInvocation {
             pin: &pin,
@@ -1207,6 +1215,28 @@ mod application_sdk {
                 )
                 .unwrap();
             assert_eq!(proposal.plan().workflow_id, "workflow.daily");
+            let requested = ClientAmfWorkflow {
+                pin: &pin,
+                workflow_id: &definition.workflow_id,
+                revision: 1,
+                trigger_event: &definition.trigger_event,
+                steps: &definition.steps,
+            };
+            // The substitute has identical public plan fields and step IDs,
+            // but a larger timeout. It must not become the requested plan.
+            port.substitute_plan = true;
+            assert!(matches!(
+                client.plan_amf(&mut port, &requested),
+                Err(ClientAmfError::Stale)
+            ));
+            port.substitute_plan = false;
+            port.change_plan_after = true;
+            assert!(matches!(
+                client.plan_amf(&mut port, &requested),
+                Err(ClientAmfError::Stale)
+            ));
+            port.change_plan_after = false;
+            port.view.application.client = ClientId::new("sdk.one").unwrap();
             assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 0);
             assert_eq!(
                 client.invoke_amf(&mut port, &request),

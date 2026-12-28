@@ -357,6 +357,13 @@ impl AmfWorkflowProposal {
     pub fn plan(&self) -> &CanonicalWorkflowPlan {
         &self.plan
     }
+
+    /// Verify the complete canonical definition, not just its public plan
+    /// coordinates. The proposal remains inert and grants no authority.
+    pub(crate) fn matches_definition(&self, definition: &AmfWorkflowDefinition) -> bool {
+        validate_workflow_definition(definition).is_ok()
+            && self.definition_digest == workflow_digest(definition)
+    }
 }
 
 /// Opaque proof returned only after the canonical Guard and effect boundary
