@@ -47,6 +47,7 @@ pub struct DraftPeerSession<P> {
     _endpoint: DraftPinnedEndpoint<P>,
     control: DraftControl<QuicChannel>,
     observation: Observation,
+    receiver: Option<ReceiverMode>,
 }
 
 pub async fn connect<V, P>(
@@ -89,6 +90,7 @@ where
         _endpoint: endpoint,
         control,
         observation,
+        receiver: None,
     };
     session.current(peers, auth, clock)?;
     Ok(session)
@@ -114,7 +116,13 @@ impl<P: KeyProvider + Send + Sync + 'static> DraftPeerSession<P> {
         clock: &impl Clock,
     ) -> Result<(), DraftPeerError> {
         match peers.observe(self.role(), auth, clock) {
-            Ok(current) if current == self.observation => Ok(()),
+            Ok(current)
+                if current == self.observation
+                    && !(self.receiver == Some(ReceiverMode::ArcumHorizon)
+                        && peers.has_master()) =>
+            {
+                Ok(())
+            }
             Ok(_) => {
                 self.close();
                 Err(DraftPeerError::Scope)
@@ -157,5 +165,126 @@ impl<P: KeyProvider + Send + Sync + 'static> DraftPeerSession<P> {
             .map_err(DraftPeerError::Transport)?;
         self.current(peers, auth, clock)?;
         Ok(result)
+    }
+}
+
+/// Operator setting on the local receiver. Only explicitly enabled diagnostics
+/// accept a single pinned node. Neither setting enables application forwarding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReceiverMode {
+    #[default]
+    Disabled,
+    Node,
+    ArcumHorizon,
+}
+
+pub struct DraftReceiver<P> {
+    endpoint: DraftPinnedEndpoint<P>,
+    observation: Observation,
+    mode: ReceiverMode,
+}
+
+/// A fresh local diagnostic observation. Never a grant or remote service status.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReceiverStatus {
+    pub mode: ReceiverMode,
+    pub local: EndpointId,
+    pub peer: EndpointId,
+    pub sequence: u64,
+    pub bound: SocketAddr,
+}
+
+impl<P: KeyProvider + Send + Sync + 'static> DraftReceiver<P> {
+    /// An inbound master accepts nodes only. A node never substitutes its
+    /// configured master for an inbound peer. Source ports are ephemeral;
+    /// identity comes from the authenticated endpoint pin.
+    pub fn bind<V: ProofVerifier>(
+        mode: ReceiverMode,
+        peers: &PeerControl<V>,
+        node: EndpointId,
+        auth: Authentication<'_>,
+        clock: &impl Clock,
+        identity: Arc<DraftIdentity<P>>,
+        tls: TlsCredentials,
+    ) -> Result<Self, DraftPeerError> {
+        if mode == ReceiverMode::Disabled
+            || (mode == ReceiverMode::ArcumHorizon && peers.has_master())
+        {
+            return Err(DraftPeerError::Scope);
+        }
+        let observation = peers
+            .observe(Destination::Node(node), auth, clock)
+            .map_err(DraftPeerError::Discovery)?;
+        let proposal = &observation.proposal;
+        if proposal.source.as_bytes() != &identity.pin()
+            || proposal.target != node
+            || proposal.candidates.len() != 1
+            || proposal.candidates[0].transport != TransportKind::Quic
+            || !proposal.candidates[0].address.ip().is_loopback()
+            || proposal.candidates[0].address.port() == 0
+        {
+            return Err(DraftPeerError::Scope);
+        }
+        let endpoint = DraftPinnedEndpoint::loopback_server(
+            ([127, 0, 0, 1], 0).into(),
+            tls,
+            identity,
+            *node.as_bytes(),
+        )
+        .map_err(DraftPeerError::Transport)?;
+        Ok(Self {
+            endpoint,
+            observation,
+            mode,
+        })
+    }
+
+    pub fn status<V: ProofVerifier>(
+        &self,
+        peers: &PeerControl<V>,
+        auth: Authentication<'_>,
+        clock: &impl Clock,
+    ) -> Result<ReceiverStatus, DraftPeerError> {
+        let current = peers
+            .observe(self.observation.proposal.destination, auth, clock)
+            .map_err(DraftPeerError::Discovery)?;
+        if current != self.observation
+            || (self.mode == ReceiverMode::ArcumHorizon && peers.has_master())
+        {
+            return Err(DraftPeerError::Scope);
+        }
+        Ok(ReceiverStatus {
+            mode: self.mode,
+            local: current.proposal.source,
+            peer: current.proposal.target,
+            sequence: current.sequence,
+            bound: self
+                .endpoint
+                .local_addr()
+                .map_err(DraftPeerError::Transport)?,
+        })
+    }
+
+    /// Consume this receiver. Use a host deadline around accept and exchanges.
+    pub async fn accept<V: ProofVerifier>(
+        self,
+        peers: &PeerControl<V>,
+        auth: Authentication<'_>,
+        clock: &impl Clock,
+    ) -> Result<DraftPeerSession<P>, DraftPeerError> {
+        self.status(peers, auth, clock)?;
+        let control = self
+            .endpoint
+            .accept()
+            .await
+            .map_err(DraftPeerError::Transport)?;
+        let mut session = DraftPeerSession {
+            _endpoint: self.endpoint,
+            control,
+            observation: self.observation,
+            receiver: Some(self.mode),
+        };
+        session.current(peers, auth, clock)?;
+        Ok(session)
     }
 }
