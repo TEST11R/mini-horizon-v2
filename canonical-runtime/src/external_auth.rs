@@ -4,7 +4,7 @@
 use crate::auth_session::{AuthSessionBinding, CurrentAuthSessions, SESSION_ACTION};
 use crate::gateway::{Identity, Principal};
 use amf_contracts::Identifier;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ureq::http::{HeaderValue, Uri, header};
@@ -15,9 +15,13 @@ const PATH: &str = "/v1/authorize/current-membership";
 const MAX_RESPONSE: u64 = 32 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-pub struct ExternalAuthIdentity {
+pub(crate) struct ExternalAuthClient {
     agent: ureq::Agent,
-    endpoint: String,
+    pub(crate) issuer: String,
+}
+
+pub struct ExternalAuthIdentity {
+    client: Arc<ExternalAuthClient>,
     sessions: Arc<dyn CurrentAuthSessions>,
     tenant: String,
     router: String,
@@ -45,7 +49,7 @@ struct Decision {
     cache_ms: u64,
 }
 
-fn https_uri(value: &str) -> Option<Uri> {
+pub(crate) fn https_uri(value: &str) -> Option<Uri> {
     if !(9..=256).contains(&value.len())
         || !value.is_ascii()
         || value.contains(['#', '@', '\\'])
@@ -98,24 +102,10 @@ fn checked_response(
     (expires > now).then_some(expires)
 }
 
-impl ExternalAuthIdentity {
-    /// The exact issuer and trust anchor must be independently provisioned
-    /// by the platform owner. No ambient proxies, trust roots or redirects.
-    /// The standard TLS stack still checks hostname and validity.
-    pub fn new(
-        issuer: &str,
-        trust_anchor_der: &[u8],
-        sessions: Arc<dyn CurrentAuthSessions>,
-        tenant: String,
-        router: String,
-        audience: String,
-    ) -> Option<Self> {
-        let endpoint = endpoint(issuer)?;
-        https_uri(&audience)?;
-        if Identifier::parse(&tenant).is_err()
-            || Identifier::parse(&router).is_err()
-            || !(64..=32768).contains(&trust_anchor_der.len())
-        {
+impl ExternalAuthClient {
+    pub(crate) fn new(issuer: &str, trust_anchor_der: &[u8]) -> Option<Arc<Self>> {
+        endpoint(issuer)?;
+        if !(64..=32768).contains(&trust_anchor_der.len()) {
             return None;
         }
         let anchor = Certificate::from_der(trust_anchor_der).to_owned();
@@ -135,43 +125,13 @@ impl ExternalAuthIdentity {
             .timeout_global(Some(TIMEOUT))
             .tls_config(tls)
             .build();
-        Some(Self {
+        Some(Arc::new(Self {
             agent: ureq::Agent::new_with_config(config),
-            endpoint,
-            sessions,
-            tenant,
-            router,
-            audience,
-        })
+            issuer: issuer.trim_end_matches('/').into(),
+        }))
     }
 
-    fn verify(&self, binding: &AuthSessionBinding, now: u64) -> Option<(u64, u64)> {
-        let resource = binding.principal.caller().ok()?;
-        if !(16..=512).contains(&binding.access.len()) {
-            return None;
-        }
-        let bearer = Zeroizing::new(format!("Bearer {}", binding.access.as_str()));
-        let mut auth = HeaderValue::from_str(bearer.as_str()).ok()?;
-        auth.set_sensitive(true);
-        let started = Instant::now();
-        // A single exact non-redirecting request. Any ambiguous error is a
-        // denial at this boundary; never retry an admission automatically.
-        let request = serde_json::to_vec(&serde_json::json!({
-            "tenant": self.tenant,
-            "subject": binding.auth_subject,
-            "audience": self.audience,
-            "action": SESSION_ACTION,
-            "resource": resource,
-        }))
-        .ok()?;
-        let mut response = self
-            .agent
-            .post(&self.endpoint)
-            .header(header::AUTHORIZATION, auth)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("resource", &self.audience)
-            .send(request.as_slice())
-            .ok()?;
+    fn response(mut response: ureq::http::Response<ureq::Body>) -> Option<Zeroizing<Vec<u8>>> {
         if response.status() != 200
             || response
                 .headers()
@@ -182,26 +142,134 @@ impl ExternalAuthIdentity {
         {
             return None;
         }
-        let raw = Zeroizing::new(
+        Some(Zeroizing::new(
             response
                 .body_mut()
                 .with_config()
                 .limit(MAX_RESPONSE)
                 .read_to_vec()
                 .ok()?,
-        );
-        let elapsed = started.elapsed();
-        let after = now
-            .checked_add(elapsed.as_secs())?
-            .checked_add(u64::from(elapsed.subsec_nanos() != 0))?;
-        let expires = checked_response(
-            &raw,
-            &self.tenant,
-            &resource,
-            after,
-            binding.principal.expires,
+        ))
+    }
+
+    /// Exactly the canonical existing paths; no caller-provided endpoint,
+    /// redirect, ambient proxy or automatic retry. Secret request bytes are
+    /// held in a zeroizing buffer and errors are never returned to callers.
+    pub(crate) fn post_json<T: Serialize>(
+        &self,
+        path: &'static str,
+        body: &T,
+        auth: Option<(&str, &str)>,
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        if !matches!(
+            (path, auth),
+            ("/v1/oauth/token", None) | (PATH | "/v1/oauth/logout", Some(_))
+        ) {
+            return None;
+        }
+        let mut request = self
+            .agent
+            .post(format!("{}{}", self.issuer, path))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some((access, audience)) = auth {
+            if !(16..=512).contains(&access.len())
+                || access
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            {
+                return None;
+            }
+            https_uri(audience)?;
+            let bearer = Zeroizing::new(format!("Bearer {access}"));
+            let mut value = HeaderValue::from_str(bearer.as_str()).ok()?;
+            value.set_sensitive(true);
+            request = request
+                .header(header::AUTHORIZATION, value)
+                .header("resource", audience);
+        }
+        let raw = Zeroizing::new(serde_json::to_vec(body).ok()?);
+        Self::response(request.send(raw.as_slice()).ok()?)
+    }
+
+    pub(crate) fn jwks(&self) -> Option<Zeroizing<Vec<u8>>> {
+        Self::response(
+            self.agent
+                .get(format!("{}/.well-known/jwks.json", self.issuer))
+                .call()
+                .ok()?,
+        )
+    }
+
+    pub(crate) fn verify_membership(
+        &self,
+        binding: &AuthSessionBinding,
+        tenant: &str,
+        audience: &str,
+        now: u64,
+    ) -> Option<(u64, u64)> {
+        let resource = binding.principal.caller().ok()?;
+        let started = Instant::now();
+        let raw = self.post_json(
+            PATH,
+            &serde_json::json!({
+                "tenant": tenant, "subject": binding.auth_subject,
+                "audience": audience, "action": SESSION_ACTION, "resource": resource,
+            }),
+            Some((binding.access.as_str(), audience)),
         )?;
+        let after = elapsed_now(started, now)?;
+        let expires = checked_response(&raw, tenant, &resource, after, binding.principal.expires)?;
         Some((expires, after))
+    }
+}
+
+pub(crate) fn elapsed_now(started: Instant, now: u64) -> Option<u64> {
+    let elapsed = started.elapsed();
+    now.checked_add(elapsed.as_secs())?
+        .checked_add(u64::from(elapsed.subsec_nanos() != 0))
+}
+
+impl ExternalAuthIdentity {
+    pub fn new(
+        issuer: &str,
+        trust_anchor_der: &[u8],
+        sessions: Arc<dyn CurrentAuthSessions>,
+        tenant: String,
+        router: String,
+        audience: String,
+    ) -> Option<Self> {
+        Self::from_client(
+            ExternalAuthClient::new(issuer, trust_anchor_der)?,
+            sessions,
+            tenant,
+            router,
+            audience,
+        )
+    }
+
+    pub(crate) fn from_client(
+        client: Arc<ExternalAuthClient>,
+        sessions: Arc<dyn CurrentAuthSessions>,
+        tenant: String,
+        router: String,
+        audience: String,
+    ) -> Option<Self> {
+        https_uri(&audience)?;
+        if Identifier::parse(&tenant).is_err() || Identifier::parse(&router).is_err() {
+            return None;
+        }
+        Some(Self {
+            client,
+            sessions,
+            tenant,
+            router,
+            audience,
+        })
+    }
+
+    fn verify(&self, binding: &AuthSessionBinding, now: u64) -> Option<(u64, u64)> {
+        self.client
+            .verify_membership(binding, &self.tenant, &self.audience, now)
     }
 }
 

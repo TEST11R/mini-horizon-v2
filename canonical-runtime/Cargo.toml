@@ -9,9 +9,10 @@ rust-version = "1.88"
 [features]
 native-auth = ["dep:arcum-core", "dep:zeroize", "dep:base64", "dep:getrandom", "dep:sha2", "dep:subtle", "dep:serde_json"]
 
-external-auth = ["dep:zeroize", "dep:serde", "dep:serde_json", "dep:ureq", "dep:rustls"]
+external-auth = ["dep:zeroize", "dep:serde", "dep:serde_json", "dep:ureq", "dep:rustls", "dep:base64", "dep:getrandom", "dep:sha2", "dep:subtle", "dep:p256"]
 
 [dependencies]
+p256 = { version = "=0.13.2", features = ["ecdsa"], optional = true }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 ureq = { version = "=3.1.4", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"], optional = true }

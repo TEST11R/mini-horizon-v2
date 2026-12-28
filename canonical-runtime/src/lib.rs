@@ -7,6 +7,10 @@ pub mod connector_custody;
 pub mod auth_session;
 #[cfg(feature = "external-auth")]
 pub mod external_auth;
+#[cfg(feature = "external-auth")]
+mod external_oidc;
+#[cfg(any(feature = "native-auth", feature = "external-auth"))]
+pub mod auth_login;
 #[cfg(feature = "native-auth")]
 pub mod native_auth;
 pub mod publisher_trust;
