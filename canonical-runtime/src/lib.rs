@@ -3,6 +3,10 @@
 use std::path::Path;
 use std::sync::Arc;
 pub mod connector_custody;
+#[cfg(any(feature = "native-auth", feature = "external-auth"))]
+pub mod auth_session;
+#[cfg(feature = "external-auth")]
+pub mod external_auth;
 #[cfg(feature = "native-auth")]
 pub mod native_auth;
 pub mod publisher_trust;

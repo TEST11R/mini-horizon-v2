@@ -9,7 +9,12 @@ rust-version = "1.88"
 [features]
 native-auth = ["dep:arcum-core", "dep:zeroize", "dep:base64", "dep:getrandom", "dep:sha2", "dep:subtle", "dep:serde_json"]
 
+external-auth = ["dep:zeroize", "dep:serde", "dep:serde_json", "dep:ureq", "dep:rustls"]
+
 [dependencies]
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+ureq = { version = "=3.1.4", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"], optional = true }
 arcum-core = { git = "https://github.com/TEST11R/arcum-auth", rev = "3e6a50db93b90d0cf4be65fd185073a313152e52", optional = true }
 zeroize = { version = "=1.8.2", optional = true }
 base64 = { version = "=0.22.1", optional = true }
@@ -25,6 +30,10 @@ amf-guard = { git = "https://github.com/TEST11R/arcum-amf", rev = "438372e557572
 amf-storage = { git = "https://github.com/TEST11R/arcum-amf", rev = "438372e5575727fbe212f33ef7aef908ac63fab4" }
 
 ed25519-dalek = { version = "=2.2.0", default-features = false }
+
+[dev-dependencies]
+rcgen = "=0.13.2"
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 
 [lints.rust]
 unsafe_code = "forbid"
