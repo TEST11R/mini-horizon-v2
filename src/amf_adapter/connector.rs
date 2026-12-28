@@ -126,7 +126,8 @@ impl ConnectorManifest {
 }
 
 impl AmfAdapter {
-    fn check_connector(
+    /// Verify current signed metadata only. This is not a Guard proof.
+    pub fn verify_connector_metadata(
         &self,
         signed: &SignedConnector,
         trust: &dyn ConnectorPublisherTrust,
@@ -192,7 +193,7 @@ impl AmfAdapter {
             {
                 return Err(ConnectorError::CatalogueMismatch);
             }
-            self.check_connector(connector, trust, now_unix)?;
+            self.verify_connector_metadata(connector, trust, now_unix)?;
         }
         Ok(self.project_into_v2(catalogues, bindings, tenant, app_router, now_unix)?)
     }
@@ -207,7 +208,7 @@ impl AmfAdapter {
         effect_boundary: Option<&dyn AmfEffectBoundary>,
         now_unix: u64,
     ) -> Result<AmfAuthorizationProof, ConnectorError> {
-        self.check_connector(connector, trust, now_unix)?;
+        self.verify_connector_metadata(connector, trust, now_unix)?;
         let m = &connector.manifest;
         if request.tenant != m.tenant.as_str()
             || request.app_router != m.app_router
@@ -231,7 +232,7 @@ impl AmfAdapter {
         effect_boundary: Option<&dyn AmfEffectBoundary>,
         now_unix: u64,
     ) -> Result<(), ConnectorError> {
-        let pin = self.check_connector(connector, trust, now_unix)?;
+        let pin = self.verify_connector_metadata(connector, trust, now_unix)?;
         let m = &connector.manifest;
         if !same_catalogue(&pin, &proof.pin)
             || proof.scope.service != m.service_id

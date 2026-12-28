@@ -382,9 +382,17 @@ fn map_catalogue_storage_error(_: CatalogueError) -> CanonicalRuntimeError {
 /// Only trusted host startup supplies the identity and destination authorities.
 pub mod gateway {
     use super::*;
+    use mini_horizon_v2::amf_adapter::connector::{
+        ConnectorError, ConnectorPublisherTrust, SignedConnector,
+    };
     use mini_horizon_v2::amf_adapter::{
         AmfAdapterError, AmfEffectBoundary, AmfInvocationRequest, AmfServiceSummary,
     };
+
+    /// Trusted platform custody, not a Terminal-supplied manifest or key.
+    pub trait ConnectorCatalogue: ConnectorPublisherTrust + Send + Sync {
+        fn current(&self, tenant: &str, router: &str, service: &str) -> Option<SignedConnector>;
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Principal {
@@ -446,6 +454,7 @@ pub mod gateway {
         Destination,
         Catalogue(CanonicalRuntimeError),
         Adapter(AmfAdapterError),
+        Connector(ConnectorError),
     }
 
     pub struct Observation {
@@ -460,6 +469,7 @@ pub mod gateway {
         router: String,
         identity: Option<Arc<dyn Identity>>,
         destination: Option<Arc<dyn Destination>>,
+        connectors: Option<Arc<dyn ConnectorCatalogue>>,
         clock: fn() -> Option<u64>,
     }
 
@@ -478,6 +488,7 @@ pub mod gateway {
                 router,
                 identity,
                 destination,
+                connectors: None,
                 clock: || {
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -485,6 +496,45 @@ pub mod gateway {
                         .map(|d| d.as_secs())
                 },
             }
+        }
+
+        /// The signed contract mode belongs to the existing canonical node.
+        /// Existing legacy fixtures retain their explicit trusted metadata path.
+        pub fn new_signed(
+            port: Arc<SsdbCanonicalAmfPort>,
+            tenant: String,
+            router: String,
+            identity: Option<Arc<dyn Identity>>,
+            destination: Option<Arc<dyn Destination>>,
+            connectors: Arc<dyn ConnectorCatalogue>,
+        ) -> Self {
+            let mut node = Self::new(port, tenant, router, identity, destination);
+            node.connectors = Some(connectors);
+            node
+        }
+
+        fn current_connector(
+            &self,
+            service: &str,
+            now: u64,
+        ) -> Result<Option<SignedConnector>, Denial> {
+            let Some(source) = &self.connectors else {
+                return Ok(None);
+            };
+            let signed = source
+                .current(&self.tenant, &self.router, service)
+                .ok_or(Denial::Connector(ConnectorError::CatalogueMismatch))?;
+            let m = &signed.manifest;
+            if m.tenant.as_str() != self.tenant
+                || m.app_router != self.router
+                || m.service_id != service
+            {
+                return Err(Denial::Connector(ConnectorError::CatalogueMismatch));
+            }
+            self.adapter
+                .verify_connector_metadata(&signed, source.as_ref(), now)
+                .map_err(Denial::Connector)?;
+            Ok(Some(signed))
         }
 
         pub fn stop(&mut self) {
@@ -538,6 +588,10 @@ pub mod gateway {
                 .adapter
                 .discover(&self.tenant, &self.router, at)
                 .map_err(Denial::Adapter)?;
+            // No signed-mode discovery of an untrusted or missing connector.
+            for service in &services {
+                self.current_connector(&service.service_id, at)?;
+            }
             Ok(Observation { pin, services })
         }
 
@@ -559,38 +613,77 @@ pub mod gateway {
                 return Err(Denial::Stale);
             }
             let destination = self.destination.clone().ok_or(Denial::Destination)?;
-            let proof = self
-                .adapter
-                .authorize(
-                    AmfInvocationRequest {
-                        tenant: &principal.tenant,
-                        app_router: &principal.router,
-                        caller: &principal.caller()?,
-                        service: call.service,
-                        operation: call.operation,
-                        payload: call.payload,
-                        expires_at_unix: call.expires,
-                        nonce: call.nonce,
-                        policy_revision: pin.policy_revision,
-                    },
-                    Some(destination.as_ref()),
-                    now,
-                )
-                .map_err(Denial::Adapter)?;
+            let caller = principal.caller()?;
+            let request = AmfInvocationRequest {
+                tenant: &principal.tenant,
+                app_router: &principal.router,
+                caller: &caller,
+                service: call.service,
+                operation: call.operation,
+                payload: call.payload,
+                expires_at_unix: call.expires,
+                nonce: call.nonce,
+                policy_revision: pin.policy_revision,
+            };
+            let connector = self.current_connector(call.service, now)?;
+            let proof = if let (Some(source), Some(signed)) = (&self.connectors, &connector) {
+                self.adapter
+                    .authorize_connector(
+                        signed,
+                        source.as_ref(),
+                        request,
+                        Some(destination.as_ref()),
+                        now,
+                    )
+                    .map_err(Denial::Connector)?
+            } else {
+                self.adapter
+                    .authorize(request, Some(destination.as_ref()), now)
+                    .map_err(Denial::Adapter)?
+            };
             // A consumed nonce is never retried after a failed final check.
             self.refresh(now)?;
             let (current, at) = self.verify(session)?;
             if principal != current || at < now {
                 return Err(Denial::Identity);
             }
-            self.adapter
-                .revalidate_proof(&proof, Some(destination.as_ref()), at)
-                .map_err(Denial::Adapter)?;
+            let latest = self.current_connector(call.service, at)?;
+            if latest != connector {
+                return Err(Denial::Connector(ConnectorError::CatalogueMismatch));
+            }
+            if let (Some(source), Some(signed)) = (&self.connectors, &latest) {
+                self.adapter
+                    .revalidate_connector_proof(
+                        signed,
+                        source.as_ref(),
+                        &proof,
+                        Some(destination.as_ref()),
+                        at,
+                    )
+                    .map_err(Denial::Connector)?;
+            } else {
+                self.adapter
+                    .revalidate_proof(&proof, Some(destination.as_ref()), at)
+                    .map_err(Denial::Adapter)?;
+            }
             let final_time = (self.clock)().ok_or(Denial::Offline)?;
             if final_time < at || final_time >= call.expires {
                 return Err(Denial::Stale);
             }
-            destination.execute(&current, call)
+            if latest
+                .as_ref()
+                .is_some_and(|signed| final_time >= signed.manifest.expires_at_unix)
+            {
+                return Err(Denial::Stale);
+            }
+            let result = destination.execute(&current, call)?;
+            if latest
+                .as_ref()
+                .is_some_and(|signed| result.len() > signed.manifest.max_result_bytes as usize)
+            {
+                return Err(Denial::Destination);
+            }
+            Ok(result)
         }
     }
 }
@@ -616,6 +709,14 @@ mod tests {
     }
 
     fn fixture_with_store(revision: u64, store: Arc<dyn KvStore>) -> SsdbCanonicalAmfPort {
+        fixture_with_digest(revision, store, "a".repeat(64))
+    }
+
+    pub(super) fn fixture_with_digest(
+        revision: u64,
+        store: Arc<dyn KvStore>,
+        digest: String,
+    ) -> SsdbCanonicalAmfPort {
         let port = SsdbCanonicalAmfPort::from_canonical_store(store);
         let spec = ServiceSpec {
             service_id: id("inventory"),
@@ -634,13 +735,13 @@ mod tests {
                 service: id("inventory"),
                 provider: id("ssdb-grid"),
                 revision,
-                metadata_digest: "a".repeat(64),
+                metadata_digest: digest,
             })
             .unwrap();
         port
     }
 
-    fn canonical_scope(nonce: u8) -> CanonicalInvocationScope {
+    pub(super) fn canonical_scope(nonce: u8) -> CanonicalInvocationScope {
         CanonicalInvocationScope {
             tenant: "tenant-a".into(),
             caller: "terminal-v4".into(),
@@ -783,8 +884,8 @@ mod tests {
                     kind: ServiceKind::Mcp,
                     tenant_id: id("tenant-a"),
                     app_router_id: id("router-a"),
-                    operations: vec!["tools/call:lookup".into()],
-                    write_operations: vec![],
+                    operations: vec!["tools/call:lookup".into(), "tools/call:update".into()],
+                    write_operations: vec!["tools/call:update".into()],
                     max_payload_bytes: 4096,
                     max_result_bytes: 8192,
                 };
@@ -795,7 +896,10 @@ mod tests {
                         service: id("inventory"),
                         provider: id("ssdb-grid"),
                         revision: 7,
-                        metadata_digest: "a".repeat(64),
+                        metadata_digest: super::signed_node_tests::signed_fixture()
+                            .manifest
+                            .metadata_digest()
+                            .unwrap(),
                     })
                     .unwrap();
                 for item in [&scope, &revoked] {
@@ -809,6 +913,7 @@ mod tests {
                     .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
                     .unwrap();
                 std::fs::write(root.join("catalogue-digest"), pin.digest()).unwrap();
+                super::signed_node_tests::native_phase(Arc::new(port), &root, true);
             }
             "check" => {
                 let pin = port
@@ -831,6 +936,7 @@ mod tests {
                     port.load_catalogue_snapshot("tenant-a", "router-b", 7, 100, 400)
                         .is_err()
                 );
+                super::signed_node_tests::native_phase(Arc::new(port), &root, false);
             }
             _ => panic!("invalid disposable test phase"),
         }
@@ -1054,8 +1160,8 @@ mod tests {
     use gateway::{Call, Denial, Destination, Identity, Node, Principal, Session};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    struct Accounts(AtomicUsize);
-    fn principal() -> Principal {
+    pub(super) struct Accounts(pub(super) AtomicUsize);
+    pub(super) fn principal() -> Principal {
         Principal {
             tenant: "tenant-a".into(),
             router: "router-a".into(),
@@ -1075,9 +1181,9 @@ mod tests {
         }
     }
     #[derive(Default)]
-    struct Target {
+    pub(super) struct Target {
         checks: AtomicUsize,
-        executions: AtomicUsize,
+        pub(super) executions: AtomicUsize,
         deny_second: bool,
     }
     impl AmfEffectBoundary for Target {
@@ -1103,7 +1209,7 @@ mod tests {
             Ok(c.payload.to_vec())
         }
     }
-    fn session() -> Session<'static> {
+    pub(super) fn session() -> Session<'static> {
         Session {
             pin: &[1; 32],
             ship: "ship-a",
@@ -1222,6 +1328,212 @@ mod tests {
                 target.executions.load(SeqCst),
                 usize::from(scenario == "success")
             );
+        }
+    }
+}
+
+// Signed mode uses the real canonical Guard and catalogue implementation.
+// This fixture uses an in-memory canonical store and public test key.
+#[cfg(test)]
+mod signed_node_tests {
+    use super::tests::*;
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use gateway::{Call, ConnectorCatalogue, Denial, Node};
+    use mini_horizon_v2::amf_adapter::AmfAdapterError;
+    use mini_horizon_v2::amf_adapter::connector::{
+        ConnectorError, ConnectorFamily, ConnectorManifest, ConnectorPublisherTrust,
+        SignedConnector,
+    };
+    use mini_horizon_v2::contracts::{PublisherId, PublisherKeyId, TenantId};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    struct Current {
+        signed: SignedConnector,
+        remaining_checks: AtomicUsize,
+    }
+    impl ConnectorPublisherTrust for Current {
+        fn public_key(&self, m: &ConnectorManifest) -> Option<[u8; 32]> {
+            (m == &self.signed.manifest
+                && self
+                    .remaining_checks
+                    .fetch_update(SeqCst, SeqCst, |v| v.checked_sub(1))
+                    .is_ok())
+            .then(|| SigningKey::from_bytes(&[91; 32]).verifying_key().to_bytes())
+        }
+    }
+    impl ConnectorCatalogue for Current {
+        fn current(&self, tenant: &str, router: &str, service: &str) -> Option<SignedConnector> {
+            let m = &self.signed.manifest;
+            (tenant == m.tenant.as_str() && router == m.app_router && service == m.service_id)
+                .then(|| self.signed.clone())
+        }
+    }
+    pub(super) fn signed_fixture() -> SignedConnector {
+        let manifest = ConnectorManifest {
+            format: 1,
+            family: ConnectorFamily::Infrastructure,
+            publisher: PublisherId::new("fixture.publisher").unwrap(),
+            key: PublisherKeyId::new("fixture.key").unwrap(),
+            tenant: TenantId::new("tenant-a").unwrap(),
+            app_router: "router-a".into(),
+            service_id: "inventory".into(),
+            provider_id: "ssdb-grid".into(),
+            revision: 7,
+            generation: 7,
+            policy_revision: 7,
+            issued_at_unix: 1,
+            expires_at_unix: 4_000_000_000,
+            max_payload_bytes: 4096,
+            max_result_bytes: 8192,
+            operations: [
+                ("tools/call:lookup".into(), AmfEffect::Read),
+                ("tools/call:update".into(), AmfEffect::Write),
+            ]
+            .into(),
+        };
+        let signature = SigningKey::from_bytes(&[91; 32])
+            .sign(&manifest.signing_bytes().unwrap())
+            .to_bytes();
+        SignedConnector {
+            manifest,
+            signature,
+        }
+    }
+
+    // Actual native SSDB: use the same independently authorized disposable
+    // engine and a real restart, preserving the original exact grant checks.
+    pub(super) fn native_phase(
+        port: Arc<SsdbCanonicalAmfPort>,
+        root: &std::path::Path,
+        seed: bool,
+    ) {
+        let custody = Arc::new(Current {
+            signed: signed_fixture(),
+            remaining_checks: AtomicUsize::new(100),
+        });
+        let target = Arc::new(Target::default());
+        let mut node = Node::new_signed(
+            port.clone(),
+            "tenant-a".into(),
+            "router-a".into(),
+            Some(Arc::new(Accounts(AtomicUsize::new(20)))),
+            Some(target.clone()),
+            custody,
+        );
+        let pin = node.observe(&session()).unwrap().pin;
+        let expiry_path = root.join("signed-call-expiry");
+        let expires = if seed {
+            let expiry = pin.expires_at_unix - 1;
+            std::fs::write(&expiry_path, expiry.to_string()).unwrap();
+            expiry
+        } else {
+            std::fs::read_to_string(&expiry_path)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let call = Call {
+            pin: &pin,
+            service: "inventory",
+            operation: "tools/call:lookup",
+            payload: b"{}",
+            expires,
+            nonce: [45; 16],
+        };
+        let mut grant = canonical_scope(45);
+        grant.expires_at_unix = expires;
+        grant.caller = principal().caller().unwrap();
+        if seed {
+            port.guard
+                .insert(&mh_amf::grant_for(to_invocation_scope(&grant).unwrap()))
+                .unwrap();
+            assert_eq!(node.dispatch(&session(), &call), Ok(b"{}".to_vec()));
+            assert_eq!(target.executions.load(SeqCst), 1);
+        } else {
+            // Exact same unexpired native Guard grant remains consumed across
+            // process and engine restart, regardless of a newly loaded manifest.
+            assert!(matches!(
+                node.dispatch(&session(), &call),
+                Err(Denial::Connector(ConnectorError::Adapter(
+                    AmfAdapterError::GuardDenied
+                )))
+            ));
+            assert_eq!(target.executions.load(SeqCst), 0);
+        }
+    }
+
+    #[test]
+    fn canonical_signed_node_uses_exact_catalogue_and_one_guard_nonce() {
+        for scenario in ["success", "withdrawn", "missing-grant", "wrong-publisher"] {
+            let good = signed_fixture();
+            let port = Arc::new(fixture_with_digest(
+                7,
+                Arc::new(amf_storage::MemoryKvStore::default()),
+                good.manifest.metadata_digest().unwrap(),
+            ));
+            let mut signed = good;
+            if scenario == "wrong-publisher" {
+                signed.signature[0] ^= 1;
+            }
+            let custody = Arc::new(Current {
+                signed,
+                remaining_checks: AtomicUsize::new(if scenario == "withdrawn" { 3 } else { 100 }),
+            });
+            let target = Arc::new(Target::default());
+            let mut n = Node::new_signed(
+                port.clone(),
+                "tenant-a".into(),
+                "router-a".into(),
+                Some(Arc::new(Accounts(AtomicUsize::new(20)))),
+                Some(target.clone()),
+                custody,
+            );
+            if scenario == "wrong-publisher" {
+                assert!(matches!(
+                    n.observe(&session()),
+                    Err(Denial::Connector(ConnectorError::InvalidSignature))
+                ));
+                assert_eq!(target.executions.load(SeqCst), 0);
+                continue;
+            }
+            let pin = n.observe(&session()).unwrap().pin;
+            let call = Call {
+                pin: &pin,
+                service: "inventory",
+                operation: "tools/call:lookup",
+                payload: b"{}",
+                expires: pin.expires_at_unix - 1,
+                nonce: [44; 16],
+            };
+            let mut grant = canonical_scope(44);
+            grant.expires_at_unix = call.expires;
+            grant.caller = principal().caller().unwrap();
+            if scenario != "missing-grant" {
+                port.guard
+                    .insert(&mh_amf::grant_for(to_invocation_scope(&grant).unwrap()))
+                    .unwrap();
+            }
+            let result = n.dispatch(&session(), &call);
+            if scenario == "success" {
+                assert_eq!(result, Ok(b"{}".to_vec()));
+                assert_eq!(target.executions.load(SeqCst), 1);
+                assert!(n.dispatch(&session(), &call).is_err());
+                assert_eq!(target.executions.load(SeqCst), 1);
+            } else {
+                assert!(result.is_err(), "{scenario}");
+                assert_eq!(target.executions.load(SeqCst), 0);
+                if scenario == "withdrawn" {
+                    assert!(matches!(
+                        result,
+                        Err(Denial::Connector(ConnectorError::UntrustedPublisher))
+                    ));
+                    assert_eq!(
+                        port.authorize(&grant, pin.expires_at_unix - 2),
+                        Err(CanonicalGuardDenial::Replay)
+                    );
+                }
+            }
         }
     }
 }

@@ -372,6 +372,7 @@ dependencies = [
  "amf-core",
  "amf-guard",
  "amf-storage",
+ "ed25519-dalek 2.2.0",
  "mh-amf",
  "mini-horizon-v2",
 ]
