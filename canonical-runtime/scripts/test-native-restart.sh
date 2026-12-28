@@ -3,7 +3,7 @@
 # Only synthetic data in a new, private directory. Never supply a live DB.
 set -eu
 # Each scenario receives a distinct disposable enrollment under the same policy.
-case "${AMF_LAB_SCENARIO:-combined}" in combined|signed-only|catalogue-only|publisher-only) ;; *) echo "invalid AMF_LAB_SCENARIO" >&2; exit 2;; esac
+case "${AMF_LAB_SCENARIO:-combined}" in combined|signed-only|catalogue-only|publisher-only|publisher-archive) ;; *) echo "invalid AMF_LAB_SCENARIO" >&2; exit 2;; esac
 [ "$#" -eq 0 ] || { echo "usage: SSDB_BIN=... SSDB_SHA256=... $0" >&2; exit 2; }
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 bin=$(realpath "${SSDB_BIN:?set a qualified SSDB CLI path}")
@@ -59,6 +59,22 @@ phase() {
 start
 phase seed
 stop
+if [ "${AMF_LAB_SCENARIO:-combined}" = publisher-archive ]; then
+    # Genuine archive taken when the publisher was approved. No live data.
+    timeout 30 "$cli" backup "$db" amflab "$dir/approved.ssdb" >/dev/null
+    archive_sha=$(sha256sum < "$dir/approved.ssdb" | cut -d ' ' -f 1)
+    start
+    phase revoke
+    stop
+    # An authentic archive must not reopen the earlier trust state.
+    if timeout 30 "$cli" restore "$db" amflab "$dir/approved.ssdb" latearchive > "$dir/stale-restore.log" 2>&1; then
+        echo "unexpected stale publisher archive acceptance; serving NOT attempted" >&2
+        exit 1
+    fi
+    grep -F 'backup manifest or ciphertext failed verification' "$dir/stale-restore.log" >/dev/null
+    test "$(sha256sum < "$dir/approved.ssdb" | cut -d ' ' -f 1)" = "$archive_sha"
+    echo "AMF-PUBLISHER-LATE-ARCHIVE-REFUSED"
+fi
 start
 phase check
 stop

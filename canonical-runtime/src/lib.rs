@@ -954,6 +954,10 @@ mod tests {
         // unrelated primitive, revocation and catalogue negative cases.
         // Each scenario uses its own disposable enrollment at the same quota.
         let scenario = std::env::var("AMF_LAB_SCENARIO").unwrap_or_else(|_| "combined".into());
+        if scenario == "publisher-archive" {
+            super::publisher_trust::archive_phase(Arc::new(port), &phase);
+            return;
+        }
         if scenario == "publisher-only" {
             match phase.as_str() {
                 "seed" => super::publisher_trust::native_phase(Arc::new(port), true),

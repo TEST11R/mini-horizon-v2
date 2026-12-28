@@ -170,6 +170,58 @@ pub(super) fn native_phase(port: Arc<SsdbCanonicalAmfPort>, seed: bool) {
     }
 }
 
+/// Only the isolated archive rehearsal can invoke these synthetic owner actions.
+#[cfg(test)]
+pub(super) fn archive_phase(port: Arc<SsdbCanonicalAmfPort>, phase: &str) {
+    use ed25519_dalek::{Signer, SigningKey};
+    let original = super::signed_node_tests::signed_fixture().manifest;
+    let mut control = original.clone();
+    control.service_id = "fresh-control".into();
+    let owner = SigningKey::from_bytes(&[76; 32]);
+    let publisher = SigningKey::from_bytes(&[91; 32]).verifying_key().to_bytes();
+    let store = port.connector_store.as_ref().unwrap();
+    let trust = port
+        .publisher_trust(owner.verifying_key().to_bytes())
+        .unwrap();
+    let record = |manifest: &ConnectorManifest| {
+        let auth = PublisherAuthorization::for_manifest(
+            manifest,
+            publisher,
+            manifest.issued_at_unix,
+            manifest.expires_at_unix,
+        )
+        .unwrap();
+        auth.encode(owner.sign(&auth.signing_bytes()).to_bytes())
+    };
+    let key = publisher_record_key(&original).unwrap();
+    let control_key = publisher_record_key(&control).unwrap();
+    assert_ne!(key, control_key);
+    match phase {
+        "seed" => {
+            assert_eq!(trust.public_key(&original), None);
+            assert_eq!(trust.public_key(&control), None);
+            store.compare_put(&key, None, &record(&original)).unwrap();
+            store
+                .compare_put(&control_key, None, &record(&control))
+                .unwrap();
+            assert_eq!(trust.public_key(&original), Some(publisher));
+            assert_eq!(trust.public_key(&control), Some(publisher));
+        }
+        "revoke" => {
+            assert_eq!(trust.public_key(&original), Some(publisher));
+            assert_eq!(trust.public_key(&control), Some(publisher));
+            store.compare_delete(&key, &record(&original)).unwrap();
+            assert_eq!(trust.public_key(&original), None);
+            assert_eq!(trust.public_key(&control), Some(publisher));
+        }
+        "check" => {
+            assert_eq!(trust.public_key(&original), None);
+            assert_eq!(trust.public_key(&control), Some(publisher));
+        }
+        _ => panic!("invalid archive phase"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
