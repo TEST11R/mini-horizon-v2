@@ -677,3 +677,285 @@ fn scoped_projection_does_not_adopt_legacy_enabled_binding_or_neighbor() {
         Err(BindingError::Unqualified)
     );
 }
+
+// All three application-independent families use one signed descriptor.
+// These are public deterministic lab test keys, not real enrollment keys.
+mod signed_connectors {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use mini_horizon_v2::amf_adapter::connector::*;
+    use mini_horizon_v2::contracts::{PublisherId, PublisherKeyId};
+
+    struct Trust {
+        public: [u8; 32],
+        revoked: bool,
+    }
+
+    impl ConnectorPublisherTrust for Trust {
+        fn public_key(&self, m: &ConnectorManifest) -> Option<[u8; 32]> {
+            (!self.revoked
+                && m.tenant.as_str() == "tenant-a"
+                && m.app_router == "router-a"
+                && m.publisher.as_str() == "fixture.publisher"
+                && m.key.as_str() == "fixture.key")
+                .then_some(self.public)
+        }
+    }
+
+    fn sign(m: ConnectorManifest) -> SignedConnector {
+        let key = SigningKey::from_bytes(&[31; 32]);
+        let signature = key.sign(&m.signing_bytes().unwrap()).to_bytes();
+        SignedConnector {
+            manifest: m,
+            signature,
+        }
+    }
+
+    fn setup() -> (
+        AmfAdapter,
+        Arc<FakePort>,
+        Trust,
+        Vec<SignedConnector>,
+        AmfCatalogueSnapshot,
+    ) {
+        let guard = Arc::new(FakePort::allow());
+        let trust = Trust {
+            public: SigningKey::from_bytes(&[31; 32]).verifying_key().to_bytes(),
+            revoked: false,
+        };
+        let connectors = [
+            ConnectorFamily::Infrastructure,
+            ConnectorFamily::AiProvider,
+            ConnectorFamily::Platform,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, family)| {
+            sign(ConnectorManifest {
+                format: 1,
+                family,
+                publisher: PublisherId::new("fixture.publisher").unwrap(),
+                key: PublisherKeyId::new("fixture.key").unwrap(),
+                tenant: TenantId::new("tenant-a").unwrap(),
+                app_router: "router-a".into(),
+                service_id: format!("svc.{i}"),
+                provider_id: format!("provider.{i}"),
+                revision: 1,
+                generation: 1,
+                policy_revision: 1,
+                issued_at_unix: 10,
+                expires_at_unix: 500,
+                max_payload_bytes: 4096,
+                max_result_bytes: 4096,
+                operations: BTreeMap::from([
+                    ("echo".into(), AmfEffect::Read),
+                    ("store".into(), AmfEffect::Write),
+                ]),
+            })
+        })
+        .collect::<Vec<_>>();
+        let mut snap = snapshot(1, 1);
+        snap.services = connectors
+            .iter()
+            .map(|c| {
+                let m = &c.manifest;
+                AmfServiceDescriptor {
+                    service_id: m.service_id.clone(),
+                    provider_id: m.provider_id.clone(),
+                    metadata_digest: m.metadata_digest().unwrap(),
+                    max_payload_bytes: m.max_payload_bytes as usize,
+                    max_result_bytes: m.max_result_bytes as usize,
+                    operations: m
+                        .operations
+                        .iter()
+                        .map(|(name, effect)| AmfOperationDescriptor {
+                            name: name.clone(),
+                            effect: *effect,
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let mut adapter = AmfAdapter::with_canonical_port(guard.clone(), 300);
+        adapter.publish_catalogue(snap.clone(), 20).unwrap();
+        (adapter, guard, trust, connectors, snap)
+    }
+
+    fn req<'a>(c: &'a SignedConnector, action: &'a str) -> AmfInvocationRequest<'a> {
+        let mut r = request(action);
+        r.service = &c.manifest.service_id;
+        r.expires_at_unix = 400;
+        r
+    }
+
+    #[test]
+    fn three_families_project_registered_only_and_share_guard() {
+        let (mut a, guard, trust, connectors, _) = setup();
+        let mut catalogues = Catalogues::default();
+        let mut bindings = BindingManager::default();
+        let tenant = TenantId::new("tenant-a").unwrap();
+        let projected = a
+            .project_signed_connectors(
+                &mut catalogues,
+                &mut bindings,
+                (&tenant, "router-a"),
+                &connectors,
+                &trust,
+                20,
+            )
+            .unwrap();
+        assert_eq!(projected.len(), 3);
+        assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 0);
+        for c in &connectors {
+            assert!(matches!(
+                a.authorize_connector(c, &trust, req(c, "echo"), None, 20),
+                Err(ConnectorError::Adapter(
+                    AmfAdapterError::EffectBoundaryUnavailable
+                ))
+            ));
+            assert!(matches!(
+                a.authorize_connector(
+                    c,
+                    &trust,
+                    req(c, "store"),
+                    Some(&EffectBoundary::deny()),
+                    20
+                ),
+                Err(ConnectorError::Adapter(AmfAdapterError::EffectDenied))
+            ));
+        }
+        assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 0);
+        for c in &connectors {
+            let ok = a
+                .authorize_connector(
+                    c,
+                    &trust,
+                    req(c, "echo"),
+                    Some(&EffectBoundary::allow()),
+                    20,
+                )
+                .unwrap();
+            assert_eq!(ok.operation(), "echo");
+        }
+        assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn bad_batch_does_not_mutate_existing_registry() {
+        let (mut a, _, trust, connectors, _) = setup();
+        let mut catalogues = Catalogues::default();
+        let mut bindings = BindingManager::default();
+        let tenant = TenantId::new("tenant-a").unwrap();
+        let mut bad = connectors.clone();
+        bad[2].signature[0] ^= 1;
+        assert!(matches!(
+            a.project_signed_connectors(
+                &mut catalogues,
+                &mut bindings,
+                (&tenant, "router-a"),
+                &bad,
+                &trust,
+                20
+            ),
+            Err(ConnectorError::InvalidSignature)
+        ));
+        bad[2] = bad[0].clone();
+        assert!(matches!(
+            a.project_signed_connectors(
+                &mut catalogues,
+                &mut bindings,
+                (&tenant, "router-a"),
+                &bad,
+                &trust,
+                20
+            ),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        assert_eq!(
+            a.project_signed_connectors(
+                &mut catalogues,
+                &mut bindings,
+                (&tenant, "router-a"),
+                &connectors,
+                &trust,
+                20
+            )
+            .unwrap()
+            .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn substitutions_and_expiry_fail_without_consuming_guard() {
+        let (a, guard, mut trust, connectors, _) = setup();
+        let c = &connectors[0];
+        let effect = EffectBoundary::allow();
+        let mut forged = c.clone();
+        forged.manifest.family = ConnectorFamily::AiProvider;
+        assert!(matches!(
+            a.authorize_connector(&forged, &trust, req(c, "echo"), Some(&effect), 20),
+            Err(ConnectorError::InvalidSignature)
+        ));
+        let re_signed = sign(forged.manifest);
+        assert!(matches!(
+            a.authorize_connector(&re_signed, &trust, req(c, "echo"), Some(&effect), 20),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        let mut wrong = req(c, "echo");
+        wrong.tenant = "tenant-b";
+        assert!(matches!(
+            a.authorize_connector(c, &trust, wrong, Some(&effect), 20),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        assert!(matches!(
+            a.authorize_connector(c, &trust, req(&connectors[1], "echo"), Some(&effect), 20),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        let mut late = req(c, "echo");
+        late.expires_at_unix = 501;
+        assert!(matches!(
+            a.authorize_connector(c, &trust, late, Some(&effect), 20),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        trust.revoked = true;
+        assert!(matches!(
+            a.authorize_connector(c, &trust, req(c, "echo"), Some(&effect), 20),
+            Err(ConnectorError::UntrustedPublisher)
+        ));
+        assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn dispatch_rechecks_current_trust_and_catalogue_without_second_guard() {
+        let (mut a, guard, mut trust, connectors, mut snap) = setup();
+        let c = &connectors[0];
+        let effect = EffectBoundary::allow();
+        let proof = a
+            .authorize_connector(c, &trust, req(c, "echo"), Some(&effect), 20)
+            .unwrap();
+        assert!(
+            a.revalidate_connector_proof(c, &trust, &proof, Some(&effect), 21)
+                .is_ok()
+        );
+        assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 1);
+        trust.revoked = true;
+        assert!(matches!(
+            a.revalidate_connector_proof(c, &trust, &proof, Some(&effect), 21),
+            Err(ConnectorError::UntrustedPublisher)
+        ));
+        trust.revoked = false;
+        assert!(matches!(
+            a.revalidate_connector_proof(&connectors[1], &trust, &proof, Some(&effect), 21),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        snap.generation = 2;
+        snap.policy_revision = 2;
+        a.publish_catalogue(snap, 21).unwrap();
+        assert!(matches!(
+            a.revalidate_connector_proof(c, &trust, &proof, Some(&effect), 21),
+            Err(ConnectorError::CatalogueMismatch)
+        ));
+        assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 1);
+    }
+}

@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+pub mod connector;
+
 pub const MAX_AMF_SERVICES: usize = 128;
 pub const MAX_AMF_OPERATIONS_PER_SERVICE: usize = 64;
 pub const DEFAULT_MAX_CATALOGUE_AGE_SECONDS: u64 = 300;
