@@ -2,6 +2,8 @@
 //! No QUIC adapter, socket, credential issuer or forwarding path is linked here.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "draft-quic")]
+pub mod draft_quic;
 pub mod peer_control;
 
 pub use anp_core::local::{

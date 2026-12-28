@@ -7,8 +7,12 @@ publish = false
 
 [workspace]
 
+[features]
+draft-quic = ["dep:anp-transport-quic"]
+
 [dependencies]
-anp-core = { git = "https://github.com/TEST11R/arcum-protocol-build", rev = "d1d754c1c2b9490b78da8b6db2d8d20629683f0c" }
+anp-transport-quic={git="https://github.com/TEST11R/arcum-protocol-build",rev="55ee28ca5fd86043597c435e3f8d1b4ceb2bfdf7",features=["diagnostics"],optional=true}
+anp-core = { git = "https://github.com/TEST11R/arcum-protocol-build", rev = "55ee28ca5fd86043597c435e3f8d1b4ceb2bfdf7" }
 mh-anp = { git = "https://github.com/TEST11R/mini-horizon", rev = "8c6eac00625513edde083085932838b2d23b0104" }
 mh-profile = { git = "https://github.com/TEST11R/mini-horizon", rev = "8c6eac00625513edde083085932838b2d23b0104" }
 
@@ -16,4 +20,7 @@ mh-profile = { git = "https://github.com/TEST11R/mini-horizon", rev = "8c6eac006
 unsafe_code = "forbid"
 
 [dev-dependencies]
-anp-keys-aws-lc = { git = "https://github.com/TEST11R/arcum-protocol-build", rev = "d1d754c1c2b9490b78da8b6db2d8d20629683f0c" }
+rcgen={version="0.14",default-features=false,features=["aws_lc_rs"]}
+rustls={version="0.23",default-features=false,features=["aws_lc_rs","std"]}
+tokio={version="1",default-features=false,features=["macros","rt-multi-thread","time","sync"]}
+anp-keys-aws-lc = { git = "https://github.com/TEST11R/arcum-protocol-build", rev = "55ee28ca5fd86043597c435e3f8d1b4ceb2bfdf7" }
