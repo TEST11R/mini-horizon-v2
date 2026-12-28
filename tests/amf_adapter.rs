@@ -958,4 +958,55 @@ mod signed_connectors {
         ));
         assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn bounded_canonical_connector_record_roundtrips_every_family() {
+        let (_, _, _, connectors, _) = setup();
+        for connector in connectors {
+            let bytes = connector.encode().unwrap();
+            assert_eq!(SignedConnector::decode(&bytes), Ok(connector));
+            for n in 0..bytes.len() {
+                assert!(SignedConnector::decode(&bytes[..n]).is_err());
+            }
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert!(SignedConnector::decode(&trailing).is_err());
+            let mut too_large = bytes.clone();
+            too_large.resize(MAX_SIGNED_CONNECTOR_BYTES + 1, 0);
+            assert!(SignedConnector::decode(&too_large).is_err());
+        }
+    }
+
+    #[test]
+    fn canonical_record_rejects_unknown_tags_duplicate_unsorted_and_oversized_lengths() {
+        let (_, _, _, connectors, _) = setup();
+        let mut manifest = connectors[0].manifest.clone();
+        manifest.operations = BTreeMap::from([
+            ("aaaa".into(), AmfEffect::Read),
+            ("bbbb".into(), AmfEffect::Write),
+        ]);
+        let bytes = sign(manifest).encode().unwrap();
+        let domain_len = b"arcum.amf.connector.v1\0".len();
+        let mut unknown = bytes.clone();
+        unknown[domain_len + 2] = 99;
+        assert!(SignedConnector::decode(&unknown).is_err());
+        let mut version = bytes.clone();
+        version[domain_len + 1] = 2;
+        assert!(SignedConnector::decode(&version).is_err());
+        let mut huge = bytes.clone();
+        huge[domain_len + 3..domain_len + 7].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(SignedConnector::decode(&huge).is_err());
+        let a = bytes.windows(4).position(|v| v == b"aaaa").unwrap();
+        let b = bytes.windows(4).position(|v| v == b"bbbb").unwrap();
+        let mut duplicate = bytes.clone();
+        duplicate[b..b + 4].copy_from_slice(b"aaaa");
+        assert!(SignedConnector::decode(&duplicate).is_err());
+        let mut unsorted = bytes.clone();
+        unsorted[a..a + 4].copy_from_slice(b"bbbb");
+        unsorted[b..b + 4].copy_from_slice(b"aaaa");
+        assert!(SignedConnector::decode(&unsorted).is_err());
+        let mut effect = bytes;
+        effect[a + 4] = 99;
+        assert!(SignedConnector::decode(&effect).is_err());
+    }
 }

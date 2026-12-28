@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+pub mod connector_custody;
 
 use amf_contracts::{Identifier, InvocationScope};
 use amf_core::durable::{CatalogueError, DurableCatalogue};
@@ -48,6 +49,7 @@ pub struct SsdbCanonicalAmfPort {
     guard: LaboratoryGuard,
     services: DurableServiceRegistry,
     catalogue: DurableCatalogue,
+    connector_store: Option<Arc<dyn KvStore>>,
 }
 
 impl SsdbCanonicalAmfPort {
@@ -68,7 +70,8 @@ impl SsdbCanonicalAmfPort {
         Self {
             guard: LaboratoryGuard::from_store(Arc::clone(&store)),
             services: DurableServiceRegistry::from_store(Arc::clone(&store)),
-            catalogue: DurableCatalogue::from_store(store),
+            catalogue: DurableCatalogue::from_store(Arc::clone(&store)),
+            connector_store: Some(store),
         }
     }
 
@@ -81,7 +84,26 @@ impl SsdbCanonicalAmfPort {
             guard,
             services,
             catalogue,
+            connector_store: None,
         }
+    }
+
+    /// Use the very same opened canonical store for signed connector
+    /// custody. Manually assembled ports have no proven shared store.
+    pub fn connector_catalogue(
+        &self,
+        trust: Arc<
+            dyn mini_horizon_v2::amf_adapter::connector::ConnectorPublisherTrust + Send + Sync,
+        >,
+    ) -> Result<Arc<connector_custody::DurableConnectorCatalogue>, CanonicalRuntimeError> {
+        let store = self
+            .connector_store
+            .as_ref()
+            .ok_or(CanonicalRuntimeError::StorageUnavailable)?;
+        Ok(Arc::new(connector_custody::DurableConnectorCatalogue::new(
+            store.clone(),
+            trust,
+        )))
     }
 
     pub fn build_adapter(self: &Arc<Self>, max_catalogue_age_seconds: u64) -> AmfAdapter {
@@ -1408,10 +1430,33 @@ mod signed_node_tests {
         root: &std::path::Path,
         seed: bool,
     ) {
-        let custody = Arc::new(Current {
-            signed: signed_fixture(),
+        let signed = signed_fixture();
+        let row =
+            connector_custody::connector_record_key("tenant-a", "router-a", "inventory").unwrap();
+        let bytes = signed.encode().unwrap();
+        // Test-only issuer writes exactly one disposable row. The production
+        // reader cannot create, replace or delete a record.
+        if seed {
+            port.connector_store
+                .as_ref()
+                .unwrap()
+                .compare_put(&row, None, &bytes)
+                .unwrap();
+        }
+        let trust = Arc::new(Current {
+            signed: signed.clone(),
             remaining_checks: AtomicUsize::new(100),
         });
+        let custody = port.connector_catalogue(trust).unwrap();
+        assert_eq!(
+            custody.current("tenant-a", "router-a", "inventory"),
+            Some(signed)
+        );
+        assert!(
+            custody
+                .current("tenant-a", "router-b", "inventory")
+                .is_none()
+        );
         let target = Arc::new(Target::default());
         let mut node = Node::new_signed(
             port.clone(),
@@ -1461,6 +1506,61 @@ mod signed_node_tests {
             ));
             assert_eq!(target.executions.load(SeqCst), 0);
         }
+    }
+
+    #[test]
+    fn durable_reader_checks_exact_row_and_never_uses_embedded_trust() {
+        let signed = signed_fixture();
+        let store: Arc<dyn KvStore> = Arc::new(amf_storage::MemoryKvStore::default());
+        let port = Arc::new(fixture_with_digest(
+            7,
+            store.clone(),
+            signed.manifest.metadata_digest().unwrap(),
+        ));
+        let trust = Arc::new(Current {
+            signed: signed.clone(),
+            remaining_checks: AtomicUsize::new(100),
+        });
+        let reader = port.connector_catalogue(trust).unwrap();
+        let key =
+            connector_custody::connector_record_key("tenant-a", "router-a", "inventory").unwrap();
+        let alternate =
+            connector_custody::connector_record_key("tenant-a", "router-b", "inventory").unwrap();
+        assert_ne!(key, alternate);
+        assert!(
+            reader
+                .current("tenant-a", "router-a", "inventory")
+                .is_none()
+        );
+        let bytes = signed.encode().unwrap();
+        store.compare_put(&alternate, None, &bytes).unwrap();
+        assert!(
+            reader
+                .current("tenant-a", "router-b", "inventory")
+                .is_none()
+        );
+        store.compare_put(&key, None, &bytes).unwrap();
+        assert_eq!(
+            reader.current("tenant-a", "router-a", "inventory"),
+            Some(signed.clone())
+        );
+        let mut bad = signed;
+        bad.signature[0] ^= 1;
+        store
+            .compare_put(&key, Some(&bytes), &bad.encode().unwrap())
+            .unwrap();
+        let mut node = Node::new_signed(
+            port,
+            "tenant-a".into(),
+            "router-a".into(),
+            Some(Arc::new(Accounts(AtomicUsize::new(20)))),
+            Some(Arc::new(Target::default())),
+            reader,
+        );
+        assert!(matches!(
+            node.observe(&session()),
+            Err(Denial::Connector(ConnectorError::InvalidSignature))
+        ));
     }
 
     #[test]

@@ -244,3 +244,134 @@ impl AmfAdapter {
         Ok(self.revalidate_proof(proof, effect_boundary, now_unix)?)
     }
 }
+
+/// Native SSDB values are capped at 16 KiB; the schema's worst case fits
+/// below 12 KiB including the fixed detached signature.
+pub const MAX_SIGNED_CONNECTOR_BYTES: usize = 12 * 1024;
+
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], ConnectorError> {
+        let (head, tail) = self
+            .0
+            .split_at_checked(n)
+            .ok_or(ConnectorError::InvalidManifest)?;
+        self.0 = tail;
+        Ok(head)
+    }
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], ConnectorError> {
+        self.take(N)?
+            .try_into()
+            .map_err(|_| ConnectorError::InvalidManifest)
+    }
+    fn u32(&mut self) -> Result<u32, ConnectorError> {
+        Ok(u32::from_be_bytes(self.fixed()?))
+    }
+    fn u64(&mut self) -> Result<u64, ConnectorError> {
+        Ok(u64::from_be_bytes(self.fixed()?))
+    }
+    fn string(&mut self, max: usize) -> Result<&'a str, ConnectorError> {
+        let n = self.u32()? as usize;
+        if n == 0 || n > max {
+            return Err(ConnectorError::InvalidManifest);
+        }
+        std::str::from_utf8(self.take(n)?).map_err(|_| ConnectorError::InvalidManifest)
+    }
+}
+
+impl SignedConnector {
+    /// Exact bounded record: canonical signing bytes followed by a 64-byte
+    /// detached signature. This is inert serialization, not verification.
+    pub fn encode(&self) -> Result<Vec<u8>, ConnectorError> {
+        let mut bytes = self.manifest.signing_bytes()?;
+        bytes.extend_from_slice(&self.signature);
+        if bytes.len() > MAX_SIGNED_CONNECTOR_BYTES {
+            return Err(ConnectorError::InvalidManifest);
+        }
+        Ok(bytes)
+    }
+
+    /// No normalization, ignored extension, alternative order, or trailing
+    /// bytes. An untrusted decoded descriptor must still be verified.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ConnectorError> {
+        if bytes.len() > MAX_SIGNED_CONNECTOR_BYTES {
+            return Err(ConnectorError::InvalidManifest);
+        }
+        let mut r = Reader(
+            bytes
+                .strip_prefix(DOMAIN)
+                .ok_or(ConnectorError::InvalidManifest)?,
+        );
+        let format = u16::from_be_bytes(r.fixed()?);
+        if format != 1 {
+            return Err(ConnectorError::InvalidManifest);
+        }
+        let family = match r.fixed::<1>()?[0] {
+            1 => ConnectorFamily::Infrastructure,
+            2 => ConnectorFamily::AiProvider,
+            3 => ConnectorFamily::Platform,
+            _ => return Err(ConnectorError::InvalidManifest),
+        };
+        let publisher =
+            PublisherId::new(r.string(128)?).map_err(|_| ConnectorError::InvalidManifest)?;
+        let key =
+            PublisherKeyId::new(r.string(128)?).map_err(|_| ConnectorError::InvalidManifest)?;
+        let tenant = TenantId::new(r.string(128)?).map_err(|_| ConnectorError::InvalidManifest)?;
+        let app_router = r.string(128)?.to_owned();
+        let service_id = r.string(128)?.to_owned();
+        let provider_id = r.string(128)?.to_owned();
+        let revision = r.u64()?;
+        let generation = r.u64()?;
+        let policy_revision = r.u64()?;
+        let issued_at_unix = r.u64()?;
+        let expires_at_unix = r.u64()?;
+        let max_payload_bytes = r.u32()?;
+        let max_result_bytes = r.u32()?;
+        let count = r.u32()? as usize;
+        if count == 0 || count > MAX_AMF_OPERATIONS_PER_SERVICE {
+            return Err(ConnectorError::InvalidManifest);
+        }
+        let mut operations = BTreeMap::new();
+        for _ in 0..count {
+            let name = r.string(160)?.to_owned();
+            let effect = match r.fixed::<1>()?[0] {
+                0 => AmfEffect::Read,
+                1 => AmfEffect::Write,
+                _ => return Err(ConnectorError::InvalidManifest),
+            };
+            if operations
+                .last_key_value()
+                .is_some_and(|(prior, _)| prior >= &name)
+            {
+                return Err(ConnectorError::InvalidManifest);
+            }
+            operations.insert(name, effect);
+        }
+        let signature = r.fixed()?;
+        let signed = Self {
+            manifest: ConnectorManifest {
+                format,
+                family,
+                publisher,
+                key,
+                tenant,
+                app_router,
+                service_id,
+                provider_id,
+                revision,
+                generation,
+                policy_revision,
+                issued_at_unix,
+                expires_at_unix,
+                max_payload_bytes,
+                max_result_bytes,
+                operations,
+            },
+            signature,
+        };
+        if !r.0.is_empty() || signed.encode()? != bytes {
+            return Err(ConnectorError::InvalidManifest);
+        }
+        Ok(signed)
+    }
+}
