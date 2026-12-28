@@ -40,6 +40,11 @@ fn matches(proposal: &Proposal, advert: &[AdvertCandidate]) -> bool {
 }
 
 impl<V: ProofVerifier> PeerControl<V> {
+    #[cfg(feature = "draft-quic")]
+    pub(crate) fn has_master(&self) -> bool {
+        self.topology.master.is_some()
+    }
+
     pub fn new(
         topology: NodeFabric,
         signers: SignerSet,
