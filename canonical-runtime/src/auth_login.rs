@@ -349,7 +349,12 @@ impl LoginCustody {
             self.revoke(&binding);
             return None;
         };
-        custody.last_now = after;
+        // last_now tracks observed caller wall time (recorded before the
+        // network exchange), not conservative rounded elapsed-time bounds.
+        // Advancing it to after can put it seconds ahead of the actual
+        // clock and refuse a legitimate immediate second login. Keep
+        // after in the admission/expiry checks above, and preserve the
+        // monotonic wall-time floor established by begin/finish.
         custody.revision = revision;
         binding.revision = custody.revision;
         custody.active.insert(pin, (browser, binding));

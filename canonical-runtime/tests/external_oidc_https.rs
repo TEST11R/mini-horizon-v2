@@ -429,6 +429,11 @@ fn run(mode: Mode) {
     let result = custody.finish(browser, &start.state, CODE, NOW);
     if mode.success() {
         let pin = result.expect("signed current external login");
+        // Network admission rounds elapsed time up for expiry checks, not
+        // for the observed wall clock floor. A new browser may begin in
+        // the same wall second; a real rollback is still refused.
+        assert!(custody.begin([25; 32], principal(), NOW).is_some());
+        assert!(custody.begin([26; 32], principal(), NOW - 1).is_none());
         assert!(custody.current(&pin).is_some());
         let identity = custody.external_identity().unwrap();
         if let Some(effect) = mode.effect() {
