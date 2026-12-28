@@ -309,3 +309,155 @@ fn canonical_auth_member_pkce_current_membership_and_revocation() {
     *bindings.0.lock().unwrap() = None;
     assert!(identity.resolve(&PIN, NOW).is_none());
 }
+
+#[test]
+fn platform_login_custody_uses_real_pkce_one_shot_membership_and_logout() {
+    use mini_horizon_canonical_runtime::native_auth::{LoginConfig, NativeLoginCustody};
+    let mut auth =
+        Authority::new(Box::new(FileRack::memory()), [37; 32], "auth-lab.invalid").unwrap();
+    auth.freeze_at(NOW * 1000);
+    let owner = auth
+        .bootstrap("owner-lab", "Synthetic-owner-password-74")
+        .unwrap();
+    let member = auth
+        .create_principal(
+            &owner.access_token,
+            CreatePrincipal {
+                class: Class::Human,
+                name: "member-lab".into(),
+                role: Role::Member,
+                password: Some("Synthetic-member-password-74".into()),
+                parent_id: None,
+                tools: vec![],
+            },
+        )
+        .unwrap();
+    let login = auth
+        .login("root", "member-lab", "Synthetic-member-password-74")
+        .unwrap();
+    let client = auth
+        .register_client(
+            &owner.access_token,
+            "terminal-lab",
+            &[REDIRECT.into()],
+            true,
+        )
+        .unwrap();
+    let principal = Principal {
+        tenant: "root".into(),
+        router: "terminal-router".into(),
+        ship: "ship-test".into(),
+        pilot: "pilot-test".into(),
+        expires: NOW + 150,
+    };
+    let resource = principal.caller().unwrap();
+    let selector = format!("id:{}", member.principal.id);
+    let _policy = auth
+        .add_policy(
+            &owner.access_token,
+            Effect::Allow,
+            &selector,
+            SESSION_ACTION,
+            &resource,
+        )
+        .unwrap();
+    let authority = Arc::new(Mutex::new(auth));
+    let config = LoginConfig {
+        issuer: "https://auth-lab.invalid".into(),
+        client_id: client.client_id.clone(),
+        redirect: REDIRECT.into(),
+        audience: AUD.into(),
+        tenant: "root".into(),
+        router: "terminal-router".into(),
+    };
+    let custody = NativeLoginCustody::new(authority.clone(), config.clone()).unwrap();
+    let identity = NativeAuthIdentity::new(
+        authority.clone(),
+        custody.clone(),
+        "root".into(),
+        "terminal-router".into(),
+        AUD.into(),
+    )
+    .unwrap();
+    let browser = [81; 32];
+    let begin = custody.begin(browser, principal.clone(), NOW).unwrap();
+    assert_eq!(begin.state.len(), 43);
+    assert_eq!(begin.nonce.len(), 43);
+    assert_eq!(begin.challenge.len(), 43);
+    assert_ne!(begin.state, begin.nonce);
+    assert!(custody.begin(browser, principal.clone(), NOW).is_none());
+    let get_code = |start: &mini_horizon_canonical_runtime::native_auth::LoginStart,
+                    nonce: &str,
+                    scope: &str,
+                    audience: &str| {
+        authority
+            .lock()
+            .unwrap()
+            .authorize_code(
+                &login.access_token,
+                &client.client_id,
+                REDIRECT,
+                &start.challenge,
+                &[scope.into()],
+                true,
+                nonce,
+                &[audience.into()],
+                &[],
+            )
+            .unwrap()
+            .code
+    };
+    let code = get_code(&begin, &begin.nonce, "openid", AUD);
+    assert!(custody.finish([82; 32], &begin.state, &code, NOW).is_none());
+    assert!(
+        custody
+            .finish(browser, &"A".repeat(43), &code, NOW)
+            .is_none()
+    );
+    let pin = custody.finish(browser, &begin.state, &code, NOW).unwrap();
+    assert_ne!(pin, browser);
+    let mut effective = principal.clone();
+    effective.expires = NOW + 120; // canonical Auth access lifetime, not requested UI lifetime
+    assert_eq!(identity.resolve(&pin, NOW), Some(effective));
+    assert!(identity.resolve(&pin, NOW + 120).is_none());
+    assert!(custody.finish(browser, &begin.state, &code, NOW).is_none());
+    assert!(!custody.logout([82; 32], &pin));
+    assert!(identity.resolve(&pin, NOW).is_some());
+    let fresh = NativeLoginCustody::new(authority.clone(), config).unwrap();
+    assert!(fresh.current(&pin).is_none());
+    assert!(custody.logout(browser, &pin));
+    assert!(identity.resolve(&pin, NOW).is_none());
+    assert!(!custody.logout(browser, &pin));
+
+    for (nonce_ok, scope, audience) in [
+        (false, "openid", AUD),
+        (true, "profile", AUD),
+        (true, "openid", "https://other-lab.invalid"),
+    ] {
+        let start = custody.begin(browser, principal.clone(), NOW).unwrap();
+        let nonce = if nonce_ok {
+            &start.nonce
+        } else {
+            "wrong-nonce"
+        };
+        let code = get_code(&start, nonce, scope, audience);
+        assert!(custody.finish(browser, &start.state, &code, NOW).is_none());
+        assert!(custody.finish(browser, &start.state, &code, NOW).is_none());
+    }
+    let mut wrong_ship = principal.clone();
+    wrong_ship.ship = "ungranted-ship".into();
+    let start = custody.begin(browser, wrong_ship, NOW).unwrap();
+    let code = get_code(&start, &start.nonce, "openid", AUD);
+    assert!(custody.finish(browser, &start.state, &code, NOW).is_none());
+    let start = custody.begin(browser, principal.clone(), NOW).unwrap();
+    let code = get_code(&start, &start.nonce, "openid", AUD);
+    assert!(
+        custody
+            .finish(browser, &start.state, &code, principal.expires)
+            .is_none()
+    );
+    assert!(custody.begin(browser, principal.clone(), NOW).is_none()); // clock rollback
+    let mut wrong = principal;
+    wrong.tenant = "other".into();
+    assert!(custody.begin(browser, wrong, NOW).is_none());
+}

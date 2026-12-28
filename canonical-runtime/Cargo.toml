@@ -7,11 +7,16 @@ publish = false
 rust-version = "1.88"
 
 [features]
-native-auth = ["dep:arcum-core", "dep:zeroize"]
+native-auth = ["dep:arcum-core", "dep:zeroize", "dep:base64", "dep:getrandom", "dep:sha2", "dep:subtle", "dep:serde_json"]
 
 [dependencies]
-arcum-core = { git = "https://github.com/TEST11R/arcum-auth", rev = "53c4c02fe4728c4f08ee721618b5a9ddc42cd5bb", optional = true }
+arcum-core = { git = "https://github.com/TEST11R/arcum-auth", rev = "68ef6eb2f9f17e28c5a913546a3258b478f66b95", optional = true }
 zeroize = { version = "=1.8.2", optional = true }
+base64 = { version = "=0.22.1", optional = true }
+getrandom = { version = "=0.2.17", optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+subtle = { version = "=2.6.1", optional = true }
+serde_json = { version = "=1.0.154", optional = true }
 mini-horizon-v2 = { path = ".." }
 mh-amf = { path = "vendor/mh-amf" }
 amf-contracts = { git = "https://github.com/TEST11R/arcum-amf", rev = "438372e5575727fbe212f33ef7aef908ac63fab4" }
