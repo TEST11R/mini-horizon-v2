@@ -646,6 +646,54 @@ pub mod gateway {
             Ok(Observation { pin, services })
         }
 
+        /// Current result-release observation for the exact completed
+        /// operation. The two current identity checks and whole catalogue
+        /// refresh are identical to authenticated discovery. Only the invoked
+        /// service's signed current publisher authority is relevant to releasing
+        /// this result; do not rediscover unrelated publishers (no catalogue
+        /// listing, grant, or execution is returned). Normal observe() retains
+        /// every connector discovery check.
+        pub fn revalidate_effect_result(
+            &mut self,
+            session: &Session<'_>,
+            used_pin: &AmfCataloguePin,
+            service: &str,
+            expires: u64,
+        ) -> Result<AmfCataloguePin, Denial> {
+            let (principal, now) = self.verify(session)?;
+            if expires <= now || expires > principal.expires || expires > used_pin.expires_at_unix {
+                return Err(Denial::Stale);
+            }
+            let pin = self.refresh(now)?;
+            let (current, at) = self.verify(session)?;
+            if current != principal || at < now || at >= expires {
+                return Err(Denial::Identity);
+            }
+            if pin.tenant != used_pin.tenant
+                || pin.app_router != used_pin.app_router
+                || pin.digest != used_pin.digest
+                || pin.policy_revision != used_pin.policy_revision
+                || pin.generation != used_pin.generation
+            {
+                return Err(Denial::Stale);
+            }
+            // Confirm the exact invoked service remains present and its
+            // current signature/owner trust/contract are still valid.
+            let services = self
+                .adapter
+                .discover(&self.tenant, &self.router, at)
+                .map_err(Denial::Adapter)?;
+            if !services.iter().any(|entry| entry.service_id == service) {
+                return Err(Denial::Stale);
+            }
+            self.current_connector(service, at)?;
+            let final_time = (self.clock)().ok_or(Denial::Offline)?;
+            if final_time < at || final_time >= expires {
+                return Err(Denial::Stale);
+            }
+            Ok(pin)
+        }
+
         pub fn dispatch(
             &mut self,
             session: &Session<'_>,
@@ -1860,6 +1908,125 @@ mod signed_node_tests {
             node.observe(&session()),
             Err(Denial::Connector(ConnectorError::InvalidSignature))
         ));
+    }
+
+    #[test]
+    fn result_release_checks_current_exact_scope_without_unrelated_discovery() {
+        use amf_core::services::{ServiceKind, ServiceSpec};
+        use std::sync::atomic::AtomicBool;
+        struct Two {
+            inventory: SignedConnector,
+            extra: SignedConnector,
+            inventory_revoked: AtomicBool,
+            extra_revoked: AtomicBool,
+        }
+        impl ConnectorPublisherTrust for Two {
+            fn public_key(&self, m: &ConnectorManifest) -> Option<[u8; 32]> {
+                ((m == &self.inventory.manifest && !self.inventory_revoked.load(SeqCst))
+                    || (m == &self.extra.manifest && !self.extra_revoked.load(SeqCst)))
+                .then(|| SigningKey::from_bytes(&[91; 32]).verifying_key().to_bytes())
+            }
+        }
+        impl ConnectorCatalogue for Two {
+            fn current(
+                &self,
+                tenant: &str,
+                router: &str,
+                service: &str,
+            ) -> Option<SignedConnector> {
+                [&self.inventory, &self.extra]
+                    .into_iter()
+                    .find(|signed| {
+                        signed.manifest.tenant.as_str() == tenant
+                            && signed.manifest.app_router == router
+                            && signed.manifest.service_id == service
+                    })
+                    .cloned()
+            }
+        }
+        let inventory = signed_fixture();
+        let mut extra = inventory.clone();
+        extra.manifest.service_id = "extra".into();
+        extra.signature = SigningKey::from_bytes(&[91; 32])
+            .sign(&extra.manifest.signing_bytes().unwrap())
+            .to_bytes();
+        let store: Arc<dyn KvStore> = Arc::new(amf_storage::MemoryKvStore::default());
+        let port = Arc::new(fixture_with_digest(
+            7,
+            store.clone(),
+            inventory.manifest.metadata_digest().unwrap(),
+        ));
+        let id = |s: &str| Identifier::parse(s).unwrap();
+        DurableServiceRegistry::from_store(store.clone())
+            .register(
+                &ServiceSpec {
+                    service_id: id("extra"),
+                    kind: ServiceKind::Mcp,
+                    tenant_id: id("tenant-a"),
+                    app_router_id: id("router-a"),
+                    operations: vec!["tools/call:lookup".into(), "tools/call:update".into()],
+                    write_operations: vec!["tools/call:update".into()],
+                    max_payload_bytes: 4096,
+                    max_result_bytes: 8192,
+                },
+                7,
+            )
+            .unwrap();
+        DurableCatalogue::from_store(store)
+            .publish_metadata(&amf_core::ServiceRecord {
+                tenant: id("tenant-a"),
+                service: id("extra"),
+                provider: id("ssdb-grid"),
+                revision: 7,
+                metadata_digest: extra.manifest.metadata_digest().unwrap(),
+            })
+            .unwrap();
+        let trust = Arc::new(Two {
+            inventory,
+            extra,
+            inventory_revoked: AtomicBool::new(false),
+            extra_revoked: AtomicBool::new(false),
+        });
+        let accounts = Arc::new(Accounts(AtomicUsize::new(100)));
+        let mut node = Node::new_signed(
+            port,
+            "tenant-a".into(),
+            "router-a".into(),
+            Some(accounts.clone()),
+            None,
+            trust.clone(),
+        );
+        let prior = node.observe(&session()).unwrap().pin;
+        let expires = prior.expires_at_unix - 1;
+        trust.extra_revoked.store(true, SeqCst);
+        assert!(node.observe(&session()).is_err());
+        // Result release is not a discovery of another service. It still
+        // refreshes the whole catalogue and verifies both current identities.
+        let current = node
+            .revalidate_effect_result(&session(), &prior, "inventory", expires)
+            .unwrap();
+        assert_eq!(current.digest, prior.digest);
+        assert!(
+            node.revalidate_effect_result(&session(), &prior, "extra", expires)
+                .is_err()
+        );
+        let mut wrong = prior.clone();
+        wrong.digest = "f".repeat(64);
+        assert!(
+            node.revalidate_effect_result(&session(), &wrong, "inventory", expires)
+                .is_err()
+        );
+        trust.inventory_revoked.store(true, SeqCst);
+        assert!(
+            node.revalidate_effect_result(&session(), &prior, "inventory", expires)
+                .is_err()
+        );
+        trust.inventory_revoked.store(false, SeqCst);
+        accounts.0.store(1, SeqCst);
+        assert_eq!(
+            node.revalidate_effect_result(&session(), &prior, "inventory", expires),
+            Err(Denial::Identity)
+        );
     }
 
     #[test]
