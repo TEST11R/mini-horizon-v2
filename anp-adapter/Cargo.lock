@@ -479,6 +479,7 @@ dependencies = [
  "anp-core 0.1.0 (git+https://github.com/TEST11R/arcum-protocol-build?rev=55ee28ca5fd86043597c435e3f8d1b4ceb2bfdf7)",
  "anp-keys-aws-lc",
  "anp-transport-quic",
+ "aws-lc-rs",
  "mh-anp",
  "mh-profile",
  "rcgen",
