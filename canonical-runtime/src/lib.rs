@@ -184,11 +184,26 @@ impl SsdbCanonicalAmfPort {
         let mut services = Vec::with_capacity(manifests.len());
         for manifest in manifests {
             let service_id = manifest.service_id.clone();
-            let versioned = self
-                .services
-                .lookup(&tenant_id, &router_id, &service_id)
-                .map_err(map_service_storage_error)?
-                .ok_or(CanonicalRuntimeError::CatalogueIncomplete)?;
+            // These two exact, read-only observations are independent.
+            // Keep both native reads and compare the same revision/spec
+            // below; bounded concurrency overlaps transport without a
+            // cached authority decision or retry of rejected storage.
+            let (versioned, metadata) = std::thread::scope(|scope| {
+                let service = scope.spawn(|| {
+                    self.services
+                        .lookup(&tenant_id, &router_id, &service_id)
+                        .map_err(map_service_storage_error)
+                });
+                let metadata = self
+                    .catalogue
+                    .lookup(&tenant_id, &service_id)
+                    .map_err(map_catalogue_storage_error);
+                let service = service
+                    .join()
+                    .map_err(|_| CanonicalRuntimeError::StorageUnavailable)?;
+                Ok::<_, CanonicalRuntimeError>((service?, metadata?))
+            })?;
+            let versioned = versioned.ok_or(CanonicalRuntimeError::CatalogueIncomplete)?;
             if !versioned.active {
                 return Err(CanonicalRuntimeError::CatalogueIncomplete);
             }
@@ -202,11 +217,7 @@ impl SsdbCanonicalAmfPort {
                 return Err(CanonicalRuntimeError::CatalogueRevisionMismatch);
             }
 
-            let metadata = self
-                .catalogue
-                .lookup(&tenant_id, &service_id)
-                .map_err(map_catalogue_storage_error)?
-                .ok_or(CanonicalRuntimeError::CatalogueIncomplete)?;
+            let metadata = metadata.ok_or(CanonicalRuntimeError::CatalogueIncomplete)?;
             if metadata.tenant != tenant_id
                 || metadata.service != service_id
                 || metadata.revision != versioned.revision
@@ -588,6 +599,30 @@ pub mod gateway {
             Ok(Some(signed))
         }
 
+        fn verify_connectors(
+            &self,
+            services: &[AmfServiceSummary],
+            now: u64,
+        ) -> Result<(), Denial> {
+            // All current manifest and publisher signature checks remain
+            // mandatory. Two independent read-only services can overlap.
+            // A failed read or worker panic denies the entire observation.
+            for batch in services.chunks(2) {
+                if let [first, second] = batch {
+                    std::thread::scope(|scope| {
+                        let a = scope.spawn(|| self.current_connector(&first.service_id, now));
+                        let b = self.current_connector(&second.service_id, now);
+                        a.join().map_err(|_| Denial::Offline)??;
+                        b?;
+                        Ok::<_, Denial>(())
+                    })?;
+                } else if let [only] = batch {
+                    self.current_connector(&only.service_id, now)?;
+                }
+            }
+            Ok(())
+        }
+
         pub fn stop(&mut self) {
             self.identity = None;
             self.destination = None;
@@ -640,9 +675,7 @@ pub mod gateway {
                 .discover(&self.tenant, &self.router, at)
                 .map_err(Denial::Adapter)?;
             // No signed-mode discovery of an untrusted or missing connector.
-            for service in &services {
-                self.current_connector(&service.service_id, at)?;
-            }
+            self.verify_connectors(&services, at)?;
             Ok(Observation { pin, services })
         }
 
@@ -745,9 +778,7 @@ pub mod gateway {
                 .map_err(Denial::Adapter)?;
             // Preserve the exact prior signed discovery checks. This reads
             // current manifest custody but does not repeat catalogue loading.
-            for service in &services {
-                self.current_connector(&service.service_id, observed_at)?;
-            }
+            self.verify_connectors(&services, observed_at)?;
             let checked = preflight(&Observation {
                 pin: pin.clone(),
                 services,
@@ -904,6 +935,67 @@ mod tests {
             })
             .unwrap();
         port
+    }
+
+    #[test]
+    fn independent_catalogue_exact_reads_overlap_and_fail_closed() {
+        use amf_storage::{Mutation, StoreError};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        struct Tracked {
+            inner: MemoryKvStore,
+            enabled: AtomicBool,
+            entered: AtomicUsize,
+            refuse_metadata: AtomicBool,
+        }
+        impl KvStore for Tracked {
+            fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+                if self.enabled.load(SeqCst)
+                    && (key.starts_with("services/") || key.starts_with("catalogue/"))
+                {
+                    self.entered.fetch_add(1, SeqCst);
+                    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                    while self.entered.load(SeqCst) < 2 {
+                        if std::time::Instant::now() >= until {
+                            return Err(StoreError::Backend(
+                                "independent read did not overlap".into(),
+                            ));
+                        }
+                        std::thread::yield_now();
+                    }
+                    if key.starts_with("catalogue/") && self.refuse_metadata.load(SeqCst) {
+                        return Err(StoreError::Conflict);
+                    }
+                }
+                self.inner.get(key)
+            }
+            fn scan_prefix(&self, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+                self.inner.scan_prefix(prefix)
+            }
+            fn apply(&self, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
+                self.inner.apply(mutations)
+            }
+        }
+        let store = Arc::new(Tracked {
+            inner: MemoryKvStore::default(),
+            enabled: AtomicBool::new(false),
+            entered: AtomicUsize::new(0),
+            refuse_metadata: AtomicBool::new(false),
+        });
+        let port = fixture_with_store(7, store.clone());
+        store.enabled.store(true, SeqCst);
+        let snapshot = port
+            .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 160)
+            .unwrap();
+        assert_eq!(snapshot.policy_revision, 7);
+        assert_eq!(snapshot.services.len(), 1);
+        assert_eq!(store.entered.load(SeqCst), 2);
+        store.entered.store(0, SeqCst);
+        store.refuse_metadata.store(true, SeqCst);
+        assert!(
+            port.load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 160)
+                .is_err()
+        );
+        assert_eq!(store.entered.load(SeqCst), 2);
     }
 
     pub(super) fn canonical_scope(nonce: u8) -> CanonicalInvocationScope {
