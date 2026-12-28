@@ -414,6 +414,55 @@ pub struct AmfProviderProjection {
     pub catalogue_generation: u64,
 }
 
+/// One derivation shared by the trusted registry projection and the thin
+/// application SDK. It is only deterministic naming, never authorization.
+pub(crate) fn projection_for(
+    pin: &AmfCataloguePin,
+    service: &str,
+    metadata: &str,
+    operations: &[AmfOperationDescriptor],
+) -> Result<AmfProviderProjection, AmfAdapterError> {
+    let mut scope = b"arcum.amf.projection.v2".to_vec();
+    put_string(&mut scope, &pin.tenant);
+    put_string(&mut scope, &pin.app_router);
+    put_string(&mut scope, service);
+    let service_hash = digest_hex(&scope);
+    let capability = CapabilityId::new(&format!(
+        "arcum.amf.service.v2.s{service_hash}.r{}",
+        pin.generation
+    ))
+    .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
+    let provider = ProviderId::new(&format!(
+        "arcum.amf.provider.v2.s{service_hash}.r{}",
+        pin.generation
+    ))
+    .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
+    let mut operation_ids = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for op in operations {
+        let operation_id = OperationId::new(&format!("amf.op.s{}", digest_hex(op.name.as_bytes())))
+            .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
+        if !seen.insert(operation_id.clone())
+            || operation_ids
+                .insert(op.name.clone(), operation_id)
+                .is_some()
+        {
+            return Err(AmfAdapterError::DuplicateOperation);
+        }
+    }
+    Ok(AmfProviderProjection {
+        tenant: pin.tenant.clone(),
+        app_router: pin.app_router.clone(),
+        service_id: service.into(),
+        metadata_digest: metadata.to_ascii_lowercase(),
+        catalogue_digest: pin.digest.clone(),
+        capability,
+        provider,
+        operation_ids,
+        catalogue_generation: pin.generation,
+    })
+}
+
 fn validate_workflow_definition(definition: &AmfWorkflowDefinition) -> Result<(), AmfAdapterError> {
     if !valid_amf_identifier(&definition.tenant)
         || !valid_amf_identifier(&definition.app_router)
@@ -951,7 +1000,7 @@ impl AmfAdapter {
         app_router: &str,
         now_unix: u64,
     ) -> Result<Vec<AmfProviderProjection>, AmfAdapterError> {
-        let (snapshot, _) = self.snapshot(tenant.as_str(), app_router, now_unix)?;
+        let (snapshot, pin) = self.snapshot(tenant.as_str(), app_router, now_unix)?;
         let projection_key = (tenant.clone(), app_router.to_owned(), snapshot.generation);
         if self.projected.contains(&projection_key) {
             return Err(AmfAdapterError::AlreadyProjected);
@@ -969,45 +1018,26 @@ impl AmfAdapter {
 
         let mut pending = Vec::new();
         for service in &snapshot.services {
-            // The canonical catalogue is tenant/router scoped. A service name
-            // alone can collide with another app's projection. Version the
-            // derived IDs so old unscoped records are never adopted as new
-            // authority; existing bindings require explicit requalification.
-            let mut scope = b"arcum.amf.projection.v2".to_vec();
-            put_string(&mut scope, &snapshot.tenant);
-            put_string(&mut scope, &snapshot.app_router);
-            put_string(&mut scope, &service.service_id);
-            let service_hash = digest_hex(&scope);
-            let capability = CapabilityId::new(&format!(
-                "arcum.amf.service.v2.s{service_hash}.r{}",
-                snapshot.generation
-            ))
-            .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
-            let provider = ProviderId::new(&format!(
-                "arcum.amf.provider.v2.s{service_hash}.r{}",
-                snapshot.generation
-            ))
-            .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
-
+            // Use the same exact scope derivation exposed to the application SDK.
+            let projection = projection_for(
+                &pin,
+                &service.service_id,
+                &service.metadata_digest,
+                &service.operations,
+            )?;
+            let capability = projection.capability.clone();
+            let provider = projection.provider.clone();
             if catalogues.capability(tenant, &capability).is_some()
                 || catalogues.contains_provider(tenant, &provider)
                 || bindings.contains_provider(tenant, &provider)
             {
                 return Err(AmfAdapterError::AlreadyProjected);
             }
-
-            let mut operation_ids = BTreeMap::new();
-            let mut operations = BTreeSet::new();
-            for operation in &service.operations {
-                let operation_hash = digest_hex(operation.name.as_bytes());
-                let operation_id = OperationId::new(&format!("amf.op.s{operation_hash}"))
-                    .map_err(|_| AmfAdapterError::InvalidIdentifier)?;
-                if !operations.insert(operation_id.clone()) {
-                    return Err(AmfAdapterError::DuplicateOperation);
-                }
-                operation_ids.insert(operation.name.clone(), operation_id);
-            }
-
+            let operations = projection
+                .operation_ids
+                .values()
+                .cloned()
+                .collect::<BTreeSet<_>>();
             pending.push((
                 CapabilityDescriptor {
                     id: capability.clone(),
@@ -1020,17 +1050,7 @@ impl AmfAdapter {
                     capability: capability.clone(),
                     supports: supported,
                 },
-                AmfProviderProjection {
-                    tenant: snapshot.tenant.clone(),
-                    app_router: snapshot.app_router.clone(),
-                    service_id: service.service_id.clone(),
-                    metadata_digest: service.metadata_digest.to_ascii_lowercase(),
-                    catalogue_digest: snapshot.digest(),
-                    capability,
-                    provider,
-                    operation_ids,
-                    catalogue_generation: snapshot.generation,
-                },
+                projection,
                 operations,
             ));
         }

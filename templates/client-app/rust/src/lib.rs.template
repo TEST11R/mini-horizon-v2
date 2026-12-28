@@ -9,7 +9,8 @@ pub mod product;
 use mini_horizon_v2::{
     bindings::{BindRequest, Binding, BindingError},
     bootstrap::{BootstrapError, Plan},
-    contracts::{CapabilityId, OperationId},
+    contracts::{CapabilityId, OperationId, ClientAmfCatalogue, ClientAmfError,
+        ClientAmfInvocation, ClientAmfPort, ClientAmfProposal, ClientAmfWorkflow},
     local_runtime::LocalClient,
 };
 
@@ -18,6 +19,25 @@ use mini_horizon_v2::{
 pub struct ClientApp;
 
 impl ClientApp {
+    /// Current AMF catalogue for this authenticated app; metadata is not a grant.
+    pub fn discover_amf(client: &LocalClient<'_, '_, '_>, port: &mut dyn ClientAmfPort)
+        -> Result<ClientAmfCatalogue, ClientAmfError> {
+        client.discover_amf(port)
+    }
+
+    /// Proposal only. The existing runtime/Guard owns all execution authority.
+    pub fn plan_amf(client: &LocalClient<'_, '_, '_>, port: &mut dyn ClientAmfPort,
+        request: &ClientAmfWorkflow<'_>) -> Result<ClientAmfProposal, ClientAmfError> {
+        client.plan_amf(port, request)
+    }
+
+    /// The trusted embedding supplies the authenticated scoped port. A stale
+    /// or ambiguous outcome is withheld; never automatically retry it.
+    pub fn invoke_amf(client: &LocalClient<'_, '_, '_>, port: &mut dyn ClientAmfPort,
+        request: &ClientAmfInvocation<'_>) -> Result<Vec<u8>, ClientAmfError> {
+        client.invoke_amf(port, request)
+    }
+
     /// Inspect compatible candidates and unresolved requirements.
     ///
     /// A plan is not proof of provider readiness and does not grant access.

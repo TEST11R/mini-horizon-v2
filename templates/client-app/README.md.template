@@ -45,3 +45,18 @@ Use --runtime rust for the Rust starter. The generator pins Rust apps to an exac
 ## Preserve product boundaries
 
 Product-specific routes, UI, database schema, modules and domain workflows belong in the generated app. Shared V2 capability resolution, reusable provider lifecycle, grants and execution do not. Do not rebuild an existing app by deleting these product features; migrate it in tested slices while preserving identities, data and external contracts.
+
+
+### AMF capability consumption (Rust)
+
+The V2-owned Rust shell exposes `ClientApp::discover_amf`, `plan_amf` and
+`invoke_amf` over an authenticated `ClientAmfPort` supplied by the trusted
+platform embedding. Import the V2 contracts rather than `mh-amf`. Use the
+returned exact tenant/router-scoped projection capability and operation IDs
+in the signed application manifest. A catalogue or workflow proposal does
+not grant execution. Invocation uses a current scoped V2 binding and the
+existing platform's canonical AMF Guard and independent destination
+authority; never retry an ambiguous or withheld effect. The template does
+not construct a router, provider, grant, identity issuer or execution host.
+A standalone external client still needs a qualified authenticated transport
+and a real current app identity binding; the Rust trait alone is not one.

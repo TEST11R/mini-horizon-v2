@@ -53,6 +53,13 @@ class ClientAppTemplateTests(unittest.TestCase):
             self.assertIn('publisher = "example.publisher"', manifest)
             self.assertIn('runtime = "rust"', config)
             self.assertNotIn("client_secret =", config)
+            shell = (output / "src/lib.rs").read_text(encoding="utf-8")
+            for method in ("discover_amf", "plan_amf", "invoke_amf"):
+                self.assertIn(f"pub fn {method}(", shell)
+                self.assertIn(f"client.{method}(", shell)
+            self.assertIn("ClientAmfPort", shell)
+            self.assertIn("arcum.amf.service.v2.s", manifest)
+
             lock = subprocess.run(
                 ["cargo", "generate-lockfile", "--offline", "--manifest-path", str(output / "Cargo.toml")],
                 cwd=ROOT, text=True, capture_output=True, check=False, timeout=180,

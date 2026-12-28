@@ -1010,3 +1010,285 @@ mod signed_connectors {
         assert!(SignedConnector::decode(&effect).is_err());
     }
 }
+
+mod application_sdk {
+    use super::*;
+    use mini_horizon_v2::{
+        bindings::{Binding, BindingError, OperationAuthority, Scope},
+        bootstrap::{AppVerifier, BootstrapError, Manifest, Requirement, VerifiedApp},
+        contracts::{
+            ClientAmfCatalogue, ClientAmfError, ClientAmfInvocation, ClientAmfPort,
+            ClientAmfProposal, ClientAmfWorkflow, ClientDescriptor, ClientId, PublisherId,
+        },
+        local_runtime::LocalRuntime,
+    };
+    use std::{
+        cell::Cell,
+        num::{NonZeroU32, NonZeroUsize},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct Authority {
+        enabled: Cell<bool>,
+    }
+    impl AppVerifier for Authority {
+        fn verify(&self, evidence: &[u8], _: &Manifest) -> Result<VerifiedApp, BootstrapError> {
+            let client = match evidence {
+                b"one" => "sdk.one",
+                b"two" => "sdk.two",
+                _ => return Err(BootstrapError::Denied),
+            };
+            Ok(VerifiedApp {
+                tenant: TenantId::new("tenant-a").unwrap(),
+                client: ClientId::new(client).unwrap(),
+                publisher: PublisherId::new("sdk.publisher").unwrap(),
+            })
+        }
+    }
+    impl OperationAuthority for Authority {
+        fn grant_revision(&self, scope: &Scope) -> Result<NonZeroU64, BindingError> {
+            if self.enabled.get() && scope.client.as_str() == "sdk.one" {
+                Ok(NonZeroU64::MIN)
+            } else {
+                Err(BindingError::Denied)
+            }
+        }
+    }
+    fn unix() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+    struct Port<'a> {
+        adapter: &'a AmfAdapter,
+        effect: EffectBoundary,
+        view: ClientAmfCatalogue,
+        authority: &'a Authority,
+        effects: u32,
+        change_after: bool,
+        revoke_after: bool,
+    }
+    impl ClientAmfPort for Port<'_> {
+        fn discover(&mut self) -> Result<ClientAmfCatalogue, ClientAmfError> {
+            Ok(self.view.clone())
+        }
+        fn plan(&mut self, r: &ClientAmfWorkflow<'_>) -> Result<ClientAmfProposal, ClientAmfError> {
+            self.adapter
+                .plan_workflow(
+                    "tenant-a",
+                    "router-a",
+                    &AmfWorkflowDefinition {
+                        tenant: "tenant-a".into(),
+                        app_router: "router-a".into(),
+                        workflow_id: r.workflow_id.into(),
+                        revision: r.revision,
+                        trigger_event: r.trigger_event.into(),
+                        steps: r.steps.to_vec(),
+                    },
+                    unix(),
+                )
+                .map_err(|_| ClientAmfError::Denied)
+        }
+        fn invoke(
+            &mut self,
+            _binding: &Binding,
+            r: &ClientAmfInvocation<'_>,
+        ) -> Result<Vec<u8>, ClientAmfError> {
+            let proof = self
+                .adapter
+                .authorize(
+                    AmfInvocationRequest {
+                        tenant: "tenant-a",
+                        app_router: "router-a",
+                        caller: "sdk.one",
+                        service: r.service,
+                        operation: r.operation,
+                        payload: r.payload,
+                        expires_at_unix: r.expires_at_unix,
+                        nonce: r.nonce,
+                        policy_revision: r.pin.policy_revision,
+                    },
+                    Some(&self.effect),
+                    unix(),
+                )
+                .map_err(|_| ClientAmfError::Denied)?;
+            self.adapter
+                .revalidate_proof(&proof, Some(&self.effect), unix())
+                .map_err(|_| ClientAmfError::Denied)?;
+            self.effects += 1;
+            if self.change_after {
+                self.view.pin.generation += 1;
+            }
+            if self.revoke_after {
+                self.authority.enabled.set(false);
+            }
+            Ok(r.payload.to_vec())
+        }
+    }
+    #[test]
+    fn verified_app_sdk_projection_plan_invocation_and_withholding() {
+        let authority = Authority {
+            enabled: Cell::new(true),
+        };
+        let guard = Arc::new(FakePort::allow());
+        let mut adapter = AmfAdapter::with_canonical_port(guard.clone(), 300);
+        let at = unix();
+        let mut snap = snapshot(1, 1);
+        snap.observed_at_unix = at;
+        snap.expires_at_unix = at + 120;
+        let pin = adapter.publish_catalogue(snap, at).unwrap();
+        let tenant = TenantId::new("tenant-a").unwrap();
+        let mut runtime = LocalRuntime::new(
+            &authority,
+            &authority,
+            NonZeroUsize::MIN,
+            NonZeroUsize::new(8).unwrap(),
+        );
+        let projections = runtime
+            .project_amf(&mut adapter, &tenant, "router-a", at)
+            .unwrap();
+        let projection = &projections[0];
+        let manifest = Manifest {
+            client: ClientDescriptor {
+                id: ClientId::new("sdk.one").unwrap(),
+                publisher: PublisherId::new("sdk.publisher").unwrap(),
+                manifest_version: Version {
+                    major: NonZeroU32::MIN,
+                    minor: 0,
+                    patch: 0,
+                },
+            },
+            requirements: vec![Requirement {
+                capability: projection.capability.clone(),
+                versions: SupportedVersions::new(NonZeroU32::MIN, 0, 0).unwrap(),
+                required: true,
+                operations: [projection.operation_ids["echo"].clone()].into(),
+            }],
+        };
+        runtime.register_client(b"one", manifest.clone()).unwrap();
+        let mut port = Port {
+            adapter: &adapter,
+            effect: EffectBoundary::allow(),
+            view: ClientAmfCatalogue {
+                application: authority.verify(b"one", &manifest).unwrap(),
+                deployment_revision: NonZeroU64::MIN,
+                pin: pin.clone(),
+                services: adapter.discover("tenant-a", "router-a", at).unwrap(),
+                projections: projections.clone(),
+            },
+            authority: &authority,
+            effects: 0,
+            change_after: false,
+            revoke_after: false,
+        };
+        let request = ClientAmfInvocation {
+            pin: &pin,
+            service: "svc.echo",
+            operation: "echo",
+            payload: b"hello",
+            expires_at_unix: at + 90,
+            nonce: [1; 16],
+        };
+        {
+            let client = runtime.client(&manifest, b"one").unwrap();
+            assert_eq!(client.discover_amf(&mut port).unwrap().pin, pin);
+            let definition = workflow();
+            let proposal = client
+                .plan_amf(
+                    &mut port,
+                    &ClientAmfWorkflow {
+                        pin: &pin,
+                        workflow_id: &definition.workflow_id,
+                        revision: 1,
+                        trigger_event: &definition.trigger_event,
+                        steps: &definition.steps,
+                    },
+                )
+                .unwrap();
+            assert_eq!(proposal.plan().workflow_id, "workflow.daily");
+            assert_eq!(guard.authorize_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                client.invoke_amf(&mut port, &request),
+                Err(ClientAmfError::Binding)
+            );
+            assert_eq!(port.effects, 0);
+        }
+        {
+            let (_, bindings) = runtime.configure();
+            bindings
+                .observe(&tenant, &projection.provider, NonZeroU64::MIN, true, true)
+                .unwrap();
+            bindings
+                .transition(
+                    &tenant,
+                    &projection.provider,
+                    NonZeroU64::MIN,
+                    ProviderState::Enabled,
+                )
+                .unwrap();
+        }
+        let client = runtime.client(&manifest, b"one").unwrap();
+        assert_eq!(client.invoke_amf(&mut port, &request).unwrap(), b"hello");
+        assert_eq!(port.effects, 1);
+        *guard.authorize_result.lock().unwrap() = Err(CanonicalGuardDenial::Revoked);
+        assert_eq!(
+            client.invoke_amf(&mut port, &request),
+            Err(ClientAmfError::Denied)
+        );
+        assert_eq!(port.effects, 1);
+        *guard.authorize_result.lock().unwrap() = Ok(());
+        let mut stale = pin.clone();
+        stale.generation += 1;
+        assert_eq!(
+            client.invoke_amf(
+                &mut port,
+                &ClientAmfInvocation {
+                    pin: &stale,
+                    ..request
+                }
+            ),
+            Err(ClientAmfError::Stale)
+        );
+        assert_eq!(port.effects, 1);
+        port.view.application.client = ClientId::new("sdk.two").unwrap();
+        assert!(matches!(
+            client.discover_amf(&mut port),
+            Err(ClientAmfError::Identity)
+        ));
+        port.view.application.client = ClientId::new("sdk.one").unwrap();
+        let authentic = port.view.projections[0].clone();
+        port.view.projections[0].capability = CapabilityId::new("unrelated.capability").unwrap();
+        assert!(matches!(
+            client.discover_amf(&mut port),
+            Err(ClientAmfError::Stale)
+        ));
+        port.view.projections[0] = authentic;
+        port.revoke_after = true;
+        assert_eq!(
+            client.invoke_amf(
+                &mut port,
+                &ClientAmfInvocation {
+                    nonce: [2; 16],
+                    ..request
+                }
+            ),
+            Err(ClientAmfError::OutcomeWithheld)
+        );
+        assert_eq!(port.effects, 2);
+        authority.enabled.set(true);
+        port.revoke_after = false;
+        port.change_after = true;
+        assert_eq!(
+            client.invoke_amf(
+                &mut port,
+                &ClientAmfInvocation {
+                    nonce: [3; 16],
+                    ..request
+                }
+            ),
+            Err(ClientAmfError::OutcomeWithheld)
+        );
+        assert_eq!(port.effects, 3);
+    }
+}

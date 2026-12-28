@@ -160,6 +160,25 @@ pub struct LocalClient<'run, 'trust, 'app> {
 }
 
 impl<'trust> LocalRuntime<'trust> {
+    /// Trusted host registration only; projections remain unqualified until
+    /// the existing provider lifecycle and operation authority approve them.
+    pub fn project_amf(
+        &mut self,
+        adapter: &mut crate::amf_adapter::AmfAdapter,
+        tenant: &TenantId,
+        router: &str,
+        now: u64,
+    ) -> Result<Vec<crate::amf_adapter::AmfProviderProjection>, crate::amf_adapter::AmfAdapterError>
+    {
+        adapter.project_into_v2(
+            &mut self.catalogues,
+            &mut self.bindings,
+            tenant,
+            router,
+            now,
+        )
+    }
+
     /// Native host resources are discovered locally, never registered as a
     /// worker instance. A trusted embedding supplies both authority interfaces.
     pub fn new(
@@ -679,6 +698,18 @@ impl<'trust> LocalRuntime<'trust> {
 }
 
 impl LocalClient<'_, '_, '_> {
+    /// Read-only current binding check from the verified application context.
+    /// It does not issue authority, run an operation, or refresh an expired grant.
+    pub(crate) fn revalidate_amf_binding(&self, binding: &Binding) -> Result<(), BindingError> {
+        self.runtime.bindings.revalidate(
+            &self.runtime.clients,
+            &self.runtime.catalogues,
+            self.context(),
+            binding,
+            Some(self.runtime.authority),
+        )
+    }
+
     fn context(&self) -> AppContext<'_> {
         AppContext {
             manifest: self.manifest,

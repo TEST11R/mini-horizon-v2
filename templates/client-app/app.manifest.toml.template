@@ -26,7 +26,7 @@ optional = []
 # This declaration requests an interface only; it grants no AMF Guard authority.
 #
 # [[capabilities.optional]]
-# id = "arcum.amf.service.s<catalogue-service-digest>.r<catalogue-generation>"
+# id = "arcum.amf.service.v2.s<tenant-router-service-scope-digest>.r<catalogue-generation>"
 # contract = ">=1.0.0,<2.0.0"
 # operations = ["amf.op.s<sha256-of-canonical-operation-name>"]
 #

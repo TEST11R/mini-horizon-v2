@@ -114,3 +114,74 @@ pub struct ProviderDescriptor {
     pub capability: CapabilityId,
     pub supports: SupportedVersions,
 }
+
+/// Application-facing AMF interface. Its types expose the V2 projection,
+/// never canonical mh-amf internals or a caller-controlled principal.
+pub use crate::amf_adapter::{
+    AmfCataloguePin as ClientAmfPin, AmfEffect as ClientAmfEffect,
+    AmfProviderProjection as ClientAmfProjection, AmfServiceSummary as ClientAmfService,
+    AmfWorkflowProposal as ClientAmfProposal, AmfWorkflowStep as ClientAmfStep,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientAmfCatalogue {
+    /// Existing authenticated V2 app identity and deployment revision,
+    /// reported by the trusted transport, not supplied by the app.
+    pub application: crate::bootstrap::VerifiedApp,
+    pub deployment_revision: std::num::NonZeroU64,
+    pub pin: ClientAmfPin,
+    pub services: Vec<ClientAmfService>,
+    pub projections: Vec<ClientAmfProjection>,
+}
+
+/// A proposal-only request. The trusted embedding resolves application
+/// identity and workflow scope from current catalogue custody.
+pub struct ClientAmfWorkflow<'a> {
+    pub pin: &'a ClientAmfPin,
+    pub workflow_id: &'a str,
+    pub revision: u64,
+    pub trigger_event: &'a str,
+    pub steps: &'a [ClientAmfStep],
+}
+
+/// Inert invocation coordinates, not authority. No tenant, caller, secret,
+/// remote host or executor selection is accepted from the application.
+pub struct ClientAmfInvocation<'a> {
+    pub pin: &'a ClientAmfPin,
+    pub service: &'a str,
+    pub operation: &'a str,
+    pub payload: &'a [u8],
+    pub expires_at_unix: u64,
+    pub nonce: [u8; 16],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClientAmfError {
+    Identity,
+    Invalid,
+    Stale,
+    Missing,
+    Binding,
+    Denied,
+    Unavailable,
+    /// An effect might already have occurred; never retry automatically.
+    OutcomeWithheld,
+}
+
+/// Supplied by the trusted platform embedding, not an application-created
+/// authority. The implementation MUST independently authenticate the current
+/// app/session, revalidate the exact binding and current signed catalogue,
+/// canonical AMF Guard (including nonce), and independent destination effect
+/// authority. A plan or binding alone never invokes anything.
+pub trait ClientAmfPort {
+    fn discover(&mut self) -> Result<ClientAmfCatalogue, ClientAmfError>;
+    fn plan(
+        &mut self,
+        request: &ClientAmfWorkflow<'_>,
+    ) -> Result<ClientAmfProposal, ClientAmfError>;
+    fn invoke(
+        &mut self,
+        binding: &crate::bindings::Binding,
+        request: &ClientAmfInvocation<'_>,
+    ) -> Result<Vec<u8>, ClientAmfError>;
+}
