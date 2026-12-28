@@ -4,7 +4,7 @@ use anp_core::{
     control::{
         AdvertCandidate, LoopbackPeers, SuiteAllowList, discovery_destination, verify_discovery,
     },
-    envelope::{EnvelopeError, SignerSet},
+    envelope::{EnvelopeError, SignerEnrollment, SignerSet},
     local::{
         Clock, LocalError, ObjectId,
         authorization::{AccessRequest, Authentication, LocalPolicy},
@@ -16,6 +16,7 @@ use anp_core::{
 /// discovery capability. No address, authorization or verifier comes from
 /// an application payload.
 pub struct PeerControl<V> {
+    installed: Option<Vec<(ObjectId, u64)>>,
     topology: NodeFabric,
     signers: SignerSet,
     verifier: V,
@@ -65,6 +66,8 @@ impl<V: ProofVerifier> PeerControl<V> {
                 _ => return Err(EnvelopeError::AdmissionDenied),
             };
             if request.audience != endpoint
+                || request.scope.service() != "discovery"
+                || request.scope.operation() != "inspect"
                 || request.scope.destination() != discovery_destination(endpoint)
                 || topology.configured.lookup(endpoint).is_err()
                 || !ids.insert(request.capability_id)
@@ -74,6 +77,7 @@ impl<V: ProofVerifier> PeerControl<V> {
             }
         }
         Ok(Self {
+            installed: None,
             topology,
             signers,
             verifier,
@@ -122,6 +126,15 @@ impl<V: ProofVerifier> PeerControl<V> {
         if proof.publisher() != route.target || !matches(&route, proof.candidates()) {
             return Err(EnvelopeError::PinMismatch);
         }
+        if let Some(pins) = &self.installed {
+            let (signer, floor) = pins[i];
+            if proof.signer() != signer {
+                return Err(EnvelopeError::PinMismatch);
+            }
+            if proof.sequence() <= floor {
+                return Err(EnvelopeError::Replay);
+            }
+        }
         self.admitted.admit(
             &self.signers,
             proof,
@@ -161,5 +174,63 @@ impl<V: ProofVerifier> PeerControl<V> {
     }
     pub fn revoke_capability(&mut self, id: ObjectId) -> Result<(), LocalError> {
         self.policy.revoke_grant(id)
+    }
+}
+
+/// Trusted installer input. Load from independently authenticated operator
+/// custody, never from the advertisement. Use zero only at first enrollment.
+/// The host must retain the last accepted sequence and revocations across
+/// restart. This adapter does not provide a persistent store.
+pub struct InstalledPeer {
+    pub role: Destination,
+    pub request: AccessRequest,
+    pub enrollment: SignerEnrollment,
+    pub last_sequence: u64,
+}
+
+/// Strict single-identity profile for hosts using the canonical exporter pin
+/// for both discovery and transport. Delegated signers require separate review.
+/// No network access, enrollment, capability issuance or readiness transition.
+pub struct PeerInstallation {
+    pub topology: NodeFabric,
+    pub peers: Vec<InstalledPeer>,
+}
+
+impl PeerInstallation {
+    pub fn install<V: ProofVerifier>(
+        self,
+        mut signers: SignerSet,
+        verifier: V,
+        policy: LocalPolicy,
+        suites: SuiteAllowList,
+        clock: &impl Clock,
+    ) -> Result<PeerControl<V>, EnvelopeError> {
+        use anp_core::identity::construction2_endpoint_pin;
+        if self.peers.is_empty() {
+            return Err(EnvelopeError::AdmissionDenied);
+        }
+        let now = clock.now();
+        let mut bindings = Vec::new();
+        let mut pins = Vec::new();
+        for peer in self.peers {
+            let e = peer.enrollment;
+            if peer.last_sequence == u64::MAX
+                || peer.request.audience != e.endpoint
+                || e.endpoint.as_bytes()
+                    != &construction2_endpoint_pin(&e.classical, &e.post_quantum)?
+            {
+                return Err(EnvelopeError::PinMismatch);
+            }
+            // Require an existing, live record first. Canonical re-enrollment
+            // is idempotent only for identical keys, endpoint and validity.
+            signers.require_current(e.id, e.endpoint, now)?;
+            pins.push((e.id, peer.last_sequence));
+            signers.enroll(e)?;
+            bindings.push((peer.role, peer.request));
+        }
+        let mut control =
+            PeerControl::new(self.topology, signers, verifier, policy, suites, bindings)?;
+        control.installed = Some(pins);
+        Ok(control)
     }
 }
