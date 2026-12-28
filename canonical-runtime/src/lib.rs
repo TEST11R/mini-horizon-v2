@@ -462,6 +462,18 @@ pub mod gateway {
         pub nonce: [u8; 16],
     }
 
+    /// A client supplies only the observed catalogue revision/digest and
+    /// operation. The node supplies current tenant/router/generation.
+    pub struct ClientCall<'a> {
+        pub revision: u64,
+        pub digest: &'a str,
+        pub service: &'a str,
+        pub operation: &'a str,
+        pub payload: &'a [u8],
+        pub expires: u64,
+        pub nonce: [u8; 16],
+    }
+
     pub trait Destination: AmfEffectBoundary {
         /// Perform the exact authorized operation, enforcing local destination
         /// policy at the point of effect. Never return transferable authority.
@@ -634,6 +646,72 @@ pub mod gateway {
             {
                 return Err(Denial::Stale);
             }
+            self.dispatch_prepared(session, call, principal, now, &pin)
+        }
+
+        /// Use exactly the dispatch's own fresh initial snapshot for typed
+        /// client preflight. This avoids an immediate redundant native
+        /// catalogue refresh; the independent final refresh, identity and
+        /// effect checks are unchanged. The callback is trusted composition,
+        /// never an application-supplied handler or authorization decision.
+        pub fn dispatch_checked<T>(
+            &mut self,
+            session: &Session<'_>,
+            request: &ClientCall<'_>,
+            preflight: impl FnOnce(&Observation) -> Result<T, Denial>,
+        ) -> Result<(Vec<u8>, T, AmfCataloguePin), Denial> {
+            let (principal, now) = self.verify(session)?;
+            let pin = self.refresh(now)?;
+            if request.revision != pin.policy_revision
+                || request.digest != pin.digest
+                || request.expires <= now
+                || request.expires > pin.expires_at_unix
+                || request.expires > principal.expires
+            {
+                return Err(Denial::Stale);
+            }
+            let (before, observed_at) = self.verify(session)?;
+            if principal != before || observed_at < now {
+                return Err(Denial::Identity);
+            }
+            let services = self
+                .adapter
+                .discover(&self.tenant, &self.router, observed_at)
+                .map_err(Denial::Adapter)?;
+            // Preserve the exact prior signed discovery checks. This reads
+            // current manifest custody but does not repeat catalogue loading.
+            for service in &services {
+                self.current_connector(&service.service_id, observed_at)?;
+            }
+            let checked = preflight(&Observation {
+                pin: pin.clone(),
+                services,
+            })?;
+            // No callback can turn stale app identity or expiry into authority.
+            let (current, dispatch_at) = self.verify(session)?;
+            if current != principal || dispatch_at < observed_at || dispatch_at >= request.expires {
+                return Err(Denial::Identity);
+            }
+            let call = Call {
+                pin: &pin,
+                service: request.service,
+                operation: request.operation,
+                payload: request.payload,
+                expires: request.expires,
+                nonce: request.nonce,
+            };
+            let value = self.dispatch_prepared(session, &call, current, dispatch_at, &pin)?;
+            Ok((value, checked, pin))
+        }
+
+        fn dispatch_prepared(
+            &mut self,
+            session: &Session<'_>,
+            call: &Call<'_>,
+            principal: Principal,
+            now: u64,
+            pin: &AmfCataloguePin,
+        ) -> Result<Vec<u8>, Denial> {
             let destination = self.destination.clone().ok_or(Denial::Destination)?;
             let caller = principal.caller()?;
             let request = AmfInvocationRequest {
@@ -1179,7 +1257,7 @@ mod tests {
         ));
     }
 
-    use gateway::{Call, Denial, Destination, Identity, Node, Principal, Session};
+    use gateway::{Call, ClientCall, Denial, Destination, Identity, Node, Principal, Session};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     pub(super) struct Accounts(pub(super) AtomicUsize);
@@ -1284,6 +1362,144 @@ mod tests {
         assert_eq!(status.services[0].service_id, "inventory");
         n.stop();
         assert!(matches!(n.observe(&session()), Err(Denial::Offline)));
+    }
+
+    #[test]
+    fn checked_dispatch_uses_current_snapshot_and_never_consumes_on_bad_preflight() {
+        let port = Arc::new(fixture(7));
+        let accounts = Arc::new(Accounts(AtomicUsize::new(100)));
+        let target = Arc::new(Target::default());
+        let mut n = node(port.clone(), accounts.clone(), target.clone());
+        let pin = n.observe(&session()).unwrap().pin;
+        let mut grant = canonical_scope(50);
+        grant.expires_at_unix = pin.expires_at_unix - 1;
+        grant.caller = principal().caller().unwrap();
+        port.guard
+            .insert(&mh_amf::grant_for(to_invocation_scope(&grant).unwrap()))
+            .unwrap();
+        let make = |digest| ClientCall {
+            revision: pin.policy_revision,
+            digest,
+            service: "inventory",
+            operation: "tools/call:lookup",
+            payload: b"{}",
+            expires: grant.expires_at_unix,
+            nonce: [50; 16],
+        };
+        assert!(matches!(
+            n.dispatch_checked(&session(), &make("wrong"), |_| -> Result<(), Denial> {
+                panic!("stale preflight ran")
+            }),
+            Err(Denial::Stale)
+        ));
+        assert!(matches!(
+            n.dispatch_checked(&session(), &make(&pin.digest), |o| {
+                assert_eq!(o.pin.digest, pin.digest);
+                assert_eq!(o.services[0].service_id, "inventory");
+                Err::<(), _>(Denial::Destination)
+            }),
+            Err(Denial::Destination)
+        ));
+        assert_eq!(target.checks.load(SeqCst), 0);
+        assert!(matches!(
+            n.dispatch_checked(&session(), &make(&pin.digest), |_| {
+                accounts.0.store(0, SeqCst);
+                Ok(())
+            }),
+            Err(Denial::Identity)
+        ));
+        assert_eq!(target.checks.load(SeqCst), 0);
+        accounts.0.store(100, SeqCst);
+        let (result, metadata, used) = n
+            .dispatch_checked(&session(), &make(&pin.digest), |o| {
+                Ok(o.services[0].metadata_digest.clone())
+            })
+            .unwrap();
+        assert_eq!(result, b"{}".to_vec());
+        assert_eq!(metadata, "a".repeat(64));
+        assert_eq!(used.digest, pin.digest);
+        assert_eq!(target.executions.load(SeqCst), 1);
+        assert!(
+            n.dispatch_checked(&session(), &make(&pin.digest), |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(target.executions.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn checked_dispatch_removes_only_redundant_catalogue_scan() {
+        use amf_storage::{Mutation, StoreError};
+        struct Counted {
+            inner: Arc<dyn KvStore>,
+            service_scans: AtomicUsize,
+        }
+        impl KvStore for Counted {
+            fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+                self.inner.get(key)
+            }
+            fn scan_prefix(&self, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+                if prefix == "services/" {
+                    self.service_scans.fetch_add(1, SeqCst);
+                }
+                self.inner.scan_prefix(prefix)
+            }
+            fn apply(&self, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
+                self.inner.apply(mutations)
+            }
+        }
+        for checked in [false, true] {
+            let storage = Arc::new(Counted {
+                inner: Arc::new(MemoryKvStore::default()),
+                service_scans: AtomicUsize::new(0),
+            });
+            let port = Arc::new(fixture_with_store(7, storage.clone()));
+            let target = Arc::new(Target::default());
+            let mut n = node(
+                port.clone(),
+                Arc::new(Accounts(AtomicUsize::new(100))),
+                target.clone(),
+            );
+            let pin = n.observe(&session()).unwrap().pin;
+            let mut grant = canonical_scope(53);
+            grant.expires_at_unix = pin.expires_at_unix - 1;
+            grant.caller = principal().caller().unwrap();
+            port.guard
+                .insert(&mh_amf::grant_for(to_invocation_scope(&grant).unwrap()))
+                .unwrap();
+            storage.service_scans.store(0, SeqCst);
+            if checked {
+                let request = ClientCall {
+                    revision: pin.policy_revision,
+                    digest: &pin.digest,
+                    service: "inventory",
+                    operation: "tools/call:lookup",
+                    payload: b"{}",
+                    expires: grant.expires_at_unix,
+                    nonce: [53; 16],
+                };
+                let (result, _, _) = n
+                    .dispatch_checked(&session(), &request, |_| Ok(()))
+                    .unwrap();
+                assert_eq!(result, b"{}".to_vec());
+            } else {
+                let observed = n.observe(&session()).unwrap();
+                let call = Call {
+                    pin: &observed.pin,
+                    service: "inventory",
+                    operation: "tools/call:lookup",
+                    payload: b"{}",
+                    expires: grant.expires_at_unix,
+                    nonce: [53; 16],
+                };
+                assert_eq!(n.dispatch(&session(), &call), Ok(b"{}".to_vec()));
+            }
+            assert_eq!(
+                storage.service_scans.load(SeqCst),
+                if checked { 2 } else { 3 }
+            );
+            assert_eq!(target.checks.load(SeqCst), 2);
+            assert_eq!(target.executions.load(SeqCst), 1);
+        }
     }
 
     #[test]
@@ -1478,8 +1694,9 @@ mod signed_node_tests {
                 .parse::<u64>()
                 .unwrap()
         };
-        let call = Call {
-            pin: &pin,
+        let call = gateway::ClientCall {
+            revision: pin.policy_revision,
+            digest: &pin.digest,
             service: "inventory",
             operation: "tools/call:lookup",
             payload: b"{}",
@@ -1493,13 +1710,23 @@ mod signed_node_tests {
             port.guard
                 .insert(&mh_amf::grant_for(to_invocation_scope(&grant).unwrap()))
                 .unwrap();
-            assert_eq!(node.dispatch(&session(), &call), Ok(b"{}".to_vec()));
+            let (result, metadata, used) = node
+                .dispatch_checked(&session(), &call, |o| {
+                    Ok(o.services[0].metadata_digest.clone())
+                })
+                .unwrap();
+            assert_eq!(result, b"{}".to_vec());
+            assert_eq!(
+                metadata,
+                signed_fixture().manifest.metadata_digest().unwrap()
+            );
+            assert_eq!(used.digest, pin.digest);
             assert_eq!(target.executions.load(SeqCst), 1);
         } else {
             // Exact same unexpired native Guard grant remains consumed across
             // process and engine restart, regardless of a newly loaded manifest.
             assert!(matches!(
-                node.dispatch(&session(), &call),
+                node.dispatch_checked(&session(), &call, |_| Ok(())),
                 Err(Denial::Connector(ConnectorError::Adapter(
                     AmfAdapterError::GuardDenied
                 )))
