@@ -51,3 +51,28 @@ The test dependency requires zeroize 1.9.1 in this standalone adapter lock.
 The AMF/SSDB pin is unchanged. Combining those graphs, reviewed ANP
 identity binding, a qualified application stream and cross-host operation
 remain unverified. Canonical ANP_READY remains false.
+
+## Independent signed-control qualification on ERA ARM64
+
+Source 66e3fd3958d3c3b66c58399c1db1127a35366a7e, tree
+8e474b8bd6a002a4c0e5689ef46ab3945749dfab, was freshly fetched
+and tested with the exact original Mini Horizon checkout
+8c6eac00625513edde083085932838b2d23b0104 (tree
+9fdbc999709691d15a666399bd7a547f1b278b25). All sixteen files in the
+pinned canonical anp-keys-aws-lc package were recovered through the
+authorized private repository connector and their Git blob identities
+verified. The independent canonical anp-core pin stayed
+d1d754c1c2b9490b78da8b6db2d8d20629683f0c. Only local directory-source
+manifest normalization (workspace inheritance) was used. The standalone
+lock's exact public zeroize 1.9.1 archive was checksum verified against
+e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879.
+No source or lock pin was changed and no private dependency was published.
+
+Rust 1.89, locked offline, ARM64: all three ordinary control tests and
+the canonical signed discovery integration test passed. Native signed
+Ed25519/ML-DSA peer/master validation used the pinned provider;
+strict all-target Clippy passed. No remote socket, delivery or
+application-stream test was performed. No production signer, durable
+replay reconciliation or combined AMF/ANP dependency qualification is
+claimed. Canonical ANP_READY remains false.
+AI work, NOT RELEASE, not independently reviewed by a human specialist.
