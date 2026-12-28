@@ -934,9 +934,48 @@ mod tests {
                 .starts_with(root.canonicalize().unwrap().join("db"))
         );
         let port = SsdbCanonicalAmfPort::open(&connection, "amf-lab").unwrap();
+        let phase = std::env::var("AMF_LAB_PHASE").unwrap();
+        // Isolate the signed custody/dispatch/restart contract from the
+        // unrelated primitive, revocation and catalogue negative cases.
+        // Each scenario uses its own disposable enrollment at the same quota.
+        let scenario = std::env::var("AMF_LAB_SCENARIO").unwrap_or_else(|_| "combined".into());
+        if scenario == "signed-only" {
+            match phase.as_str() {
+                "seed" => {
+                    let spec = ServiceSpec {
+                        service_id: id("inventory"),
+                        kind: ServiceKind::Mcp,
+                        tenant_id: id("tenant-a"),
+                        app_router_id: id("router-a"),
+                        operations: vec!["tools/call:lookup".into(), "tools/call:update".into()],
+                        write_operations: vec!["tools/call:update".into()],
+                        max_payload_bytes: 4096,
+                        max_result_bytes: 8192,
+                    };
+                    port.services.register(&spec, 7).unwrap();
+                    port.catalogue
+                        .publish_metadata(&ServiceRecord {
+                            tenant: id("tenant-a"),
+                            service: id("inventory"),
+                            provider: id("ssdb-grid"),
+                            revision: 7,
+                            metadata_digest: super::signed_node_tests::signed_fixture()
+                                .manifest
+                                .metadata_digest()
+                                .unwrap(),
+                        })
+                        .unwrap();
+                    super::signed_node_tests::native_phase(Arc::new(port), &root, true);
+                }
+                "check" => super::signed_node_tests::native_phase(Arc::new(port), &root, false),
+                _ => panic!("invalid native phase"),
+            }
+            return;
+        }
+        assert!(matches!(scenario.as_str(), "combined" | "catalogue-only"));
         let scope = canonical_scope(17);
         let revoked = canonical_scope(18);
-        match std::env::var("AMF_LAB_PHASE").unwrap().as_str() {
+        match phase.as_str() {
             "seed" => {
                 // Isolate the actual native storage prerequisite before
                 // exercising higher-level canonical service registration.
@@ -1013,7 +1052,9 @@ mod tests {
                     .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
                     .unwrap();
                 std::fs::write(root.join("catalogue-digest"), pin.digest()).unwrap();
-                super::signed_node_tests::native_phase(Arc::new(port), &root, true);
+                if scenario == "combined" {
+                    super::signed_node_tests::native_phase(Arc::new(port), &root, true);
+                }
             }
             "check" => {
                 let pin = port
@@ -1036,7 +1077,9 @@ mod tests {
                     port.load_catalogue_snapshot("tenant-a", "router-b", 7, 100, 400)
                         .is_err()
                 );
-                super::signed_node_tests::native_phase(Arc::new(port), &root, false);
+                if scenario == "combined" {
+                    super::signed_node_tests::native_phase(Arc::new(port), &root, false);
+                }
             }
             _ => panic!("invalid disposable test phase"),
         }
