@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "amf-contracts"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-amf?rev=5223344372bc49a2845615b3c590deb4b20a86d8#5223344372bc49a2845615b3c590deb4b20a86d8"
+source = "git+https://github.com/TEST11R/arcum-amf?rev=438372e5575727fbe212f33ef7aef908ac63fab4#438372e5575727fbe212f33ef7aef908ac63fab4"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -13,7 +13,7 @@ dependencies = [
 [[package]]
 name = "amf-core"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-amf?rev=5223344372bc49a2845615b3c590deb4b20a86d8#5223344372bc49a2845615b3c590deb4b20a86d8"
+source = "git+https://github.com/TEST11R/arcum-amf?rev=438372e5575727fbe212f33ef7aef908ac63fab4#438372e5575727fbe212f33ef7aef908ac63fab4"
 dependencies = [
  "amf-contracts",
  "amf-guard",
@@ -29,7 +29,7 @@ dependencies = [
 [[package]]
 name = "amf-guard"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-amf?rev=5223344372bc49a2845615b3c590deb4b20a86d8#5223344372bc49a2845615b3c590deb4b20a86d8"
+source = "git+https://github.com/TEST11R/arcum-amf?rev=438372e5575727fbe212f33ef7aef908ac63fab4#438372e5575727fbe212f33ef7aef908ac63fab4"
 dependencies = [
  "amf-contracts",
  "amf-storage",
@@ -38,7 +38,7 @@ dependencies = [
 [[package]]
 name = "amf-storage"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-amf?rev=5223344372bc49a2845615b3c590deb4b20a86d8#5223344372bc49a2845615b3c590deb4b20a86d8"
+source = "git+https://github.com/TEST11R/arcum-amf?rev=438372e5575727fbe212f33ef7aef908ac63fab4#438372e5575727fbe212f33ef7aef908ac63fab4"
 dependencies = [
  "getrandom 0.2.17",
  "libssdb",
@@ -333,7 +333,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libssdb"
 version = "0.1.0"
-source = "git+https://github.com/TEST11R/arcum-amf?rev=5223344372bc49a2845615b3c590deb4b20a86d8#5223344372bc49a2845615b3c590deb4b20a86d8"
+source = "git+https://github.com/TEST11R/arcum-amf?rev=438372e5575727fbe212f33ef7aef908ac63fab4#438372e5575727fbe212f33ef7aef908ac63fab4"
 dependencies = [
  "ed25519-dalek 3.0.0",
  "getrandom 0.3.4",
