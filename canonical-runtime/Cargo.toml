@@ -14,7 +14,6 @@ amf-core = { git = "https://github.com/TEST11R/arcum-amf", rev = "438372e5575727
 amf-guard = { git = "https://github.com/TEST11R/arcum-amf", rev = "438372e5575727fbe212f33ef7aef908ac63fab4" }
 amf-storage = { git = "https://github.com/TEST11R/arcum-amf", rev = "438372e5575727fbe212f33ef7aef908ac63fab4" }
 
-[dev-dependencies]
 ed25519-dalek = { version = "=2.2.0", default-features = false }
 
 [lints.rust]

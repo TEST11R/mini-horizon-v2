@@ -3,7 +3,7 @@
 # Only synthetic data in a new, private directory. Never supply a live DB.
 set -eu
 # Each scenario receives a distinct disposable enrollment under the same policy.
-case "${AMF_LAB_SCENARIO:-combined}" in combined|signed-only|catalogue-only) ;; *) echo "invalid AMF_LAB_SCENARIO" >&2; exit 2;; esac
+case "${AMF_LAB_SCENARIO:-combined}" in combined|signed-only|catalogue-only|publisher-only) ;; *) echo "invalid AMF_LAB_SCENARIO" >&2; exit 2;; esac
 [ "$#" -eq 0 ] || { echo "usage: SSDB_BIN=... SSDB_SHA256=... $0" >&2; exit 2; }
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 bin=$(realpath "${SSDB_BIN:?set a qualified SSDB CLI path}")

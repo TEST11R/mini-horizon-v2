@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 pub mod connector_custody;
+pub mod publisher_trust;
 
 use amf_contracts::{Identifier, InvocationScope};
 use amf_core::durable::{CatalogueError, DurableCatalogue};
@@ -104,6 +105,20 @@ impl SsdbCanonicalAmfPort {
             store.clone(),
             trust,
         )))
+    }
+
+    /// Bind current connector publisher trust to the same enrolled native
+    /// store, using an independently provisioned owner verification key.
+    /// The resulting reader cannot issue or modify an authority record.
+    pub fn publisher_trust(
+        &self,
+        owner_public_key: [u8; 32],
+    ) -> Result<Arc<publisher_trust::DurablePublisherTrust>, CanonicalRuntimeError> {
+        let store = self
+            .connector_store
+            .as_ref()
+            .ok_or(CanonicalRuntimeError::StorageUnavailable)?;
+        publisher_trust::DurablePublisherTrust::new(store.clone(), owner_public_key).map(Arc::new)
     }
 
     pub fn build_adapter(self: &Arc<Self>, max_catalogue_age_seconds: u64) -> AmfAdapter {
@@ -939,6 +954,14 @@ mod tests {
         // unrelated primitive, revocation and catalogue negative cases.
         // Each scenario uses its own disposable enrollment at the same quota.
         let scenario = std::env::var("AMF_LAB_SCENARIO").unwrap_or_else(|_| "combined".into());
+        if scenario == "publisher-only" {
+            match phase.as_str() {
+                "seed" => super::publisher_trust::native_phase(Arc::new(port), true),
+                "check" => super::publisher_trust::native_phase(Arc::new(port), false),
+                _ => panic!("invalid native phase"),
+            }
+            return;
+        }
         if scenario == "signed-only" {
             match phase.as_str() {
                 "seed" => {
