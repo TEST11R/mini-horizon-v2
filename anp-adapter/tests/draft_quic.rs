@@ -15,7 +15,7 @@ use anp_core::{
     },
 };
 use anp_keys_aws_lc::{AwsLcProofVerifier, VolatileKeyProvider};
-use anp_transport_quic::{DraftIdentity, DraftPinnedEndpoint, TlsCredentials};
+use anp_transport_quic::{DraftIdentity, TlsCredentials};
 use mini_horizon_anp_adapter::{
     draft_quic::{self, DraftProvisioning},
     peer_control::PeerControl,
@@ -93,16 +93,16 @@ fn open(id: u32) -> Frame {
     payload.push(1);
     Frame::new(FrameType::Open, id, &payload).unwrap()
 }
-async fn exercise(local: &Identity, remote: &Identity, master: bool) {
-    let (server_tls, client_tls) = tls();
-    let server = DraftPinnedEndpoint::loopback_server(
-        bind(),
-        server_tls,
-        remote.draft.clone(),
-        local.draft.pin(),
-    )
-    .unwrap();
-    let address = server.local_addr().unwrap();
+fn directory(
+    local: &Identity,
+    remote: &Identity,
+    master: bool,
+    address: SocketAddr,
+) -> (
+    PeerControl<AwsLcProofVerifier>,
+    Destination,
+    LocalAuthentication,
+) {
     let role = if master {
         Destination::ArcumHorizon
     } else {
@@ -206,17 +206,86 @@ async fn exercise(local: &Identity, remote: &Identity, master: bool) {
                 .is_err()
         );
     }
+    (peers, role, auth)
+}
+async fn exercise(local: &Identity, remote: &Identity, master: bool) {
+    use draft_quic::{DraftReceiver, ReceiverMode};
+    let (server_tls, client_tls) = tls();
+    // Independent synthetic discovery advert for the caller, never dialed.
+    let (mut inbound, _, operator) =
+        directory(remote, local, false, ([127, 0, 0, 1], 32101).into());
+    let auth = Authentication::LocalOperator(&operator);
+    let mode = if master {
+        ReceiverMode::ArcumHorizon
+    } else {
+        ReceiverMode::Node
+    };
+    assert!(
+        DraftReceiver::bind(
+            ReceiverMode::default(),
+            &inbound,
+            local.id(),
+            auth,
+            &At(100),
+            remote.draft.clone(),
+            tls().0
+        )
+        .is_err()
+    );
+    assert!(
+        DraftReceiver::bind(
+            mode,
+            &inbound,
+            local.id(),
+            auth,
+            &At(100),
+            local.draft.clone(),
+            tls().0
+        )
+        .is_err()
+    );
+    let server = DraftReceiver::bind(
+        mode,
+        &inbound,
+        local.id(),
+        auth,
+        &At(100),
+        remote.draft.clone(),
+        server_tls,
+    )
+    .unwrap();
+    assert!(server.status(&inbound, auth, &At(151)).is_err());
+    let status = server.status(&inbound, auth, &At(100)).unwrap();
+    assert_eq!(
+        (status.mode, status.local, status.peer, status.sequence),
+        (mode, remote.id(), local.id(), 1)
+    );
+    assert!(status.bound.ip().is_loopback());
+    let (mut peers, role, client) = directory(local, remote, master, status.bound);
+    let op = Authentication::LocalOperator(&client);
+    let (done, ready) = tokio::sync::oneshot::channel();
     let responder = async {
-        let mut channel = server.accept().await.unwrap();
+        let mut channel = server.accept(&inbound, auth, &At(100)).await.unwrap();
         assert_eq!(
-            channel.receive().await.unwrap().1,
+            channel.receive(&inbound, auth, &At(100)).await.unwrap().1,
             Event::OpenRecorded { request_id: 1 }
         );
         channel
-            .send(&Frame::new(FrameType::Decision, 1, &[0, 0, 0, 1]).unwrap())
+            .send(
+                &inbound,
+                auth,
+                &At(100),
+                &Frame::new(FrameType::Decision, 1, &[0, 0, 0, 1]).unwrap(),
+            )
             .await
             .unwrap();
-        assert!(channel.receive().await.is_err());
+        ready.await.unwrap();
+        inbound.revoke_capability(oid(12)).unwrap();
+        assert!(matches!(
+            channel.receive(&inbound, auth, &At(100)).await,
+            Err(draft_quic::DraftPeerError::Discovery(_))
+        ));
+        assert!(channel.is_closed());
     };
     let initiator = async {
         let mut channel = draft_quic::connect(
@@ -247,6 +316,7 @@ async fn exercise(local: &Identity, remote: &Identity, master: bool) {
                 reason: 1
             }
         );
+        done.send(()).unwrap();
         peers.revoke_signer(oid(2)).unwrap();
         assert!(channel.send(&peers, op, &At(100), &open(2)).await.is_err());
         assert!(channel.is_closed());
