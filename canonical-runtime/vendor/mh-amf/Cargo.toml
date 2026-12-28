@@ -7,10 +7,10 @@ publish = false
 rust-version = "1.88"
 
 [dependencies]
-amf-contracts = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
-amf-core = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
-amf-guard = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
-amf-storage = { git = "https://github.com/TEST11R/arcum-amf", rev = "a71d5aa57d01c752aba6074050e9cb1c13415643" }
+amf-contracts = { git = "https://github.com/TEST11R/arcum-amf", rev = "5223344372bc49a2845615b3c590deb4b20a86d8" }
+amf-core = { git = "https://github.com/TEST11R/arcum-amf", rev = "5223344372bc49a2845615b3c590deb4b20a86d8" }
+amf-guard = { git = "https://github.com/TEST11R/arcum-amf", rev = "5223344372bc49a2845615b3c590deb4b20a86d8" }
+amf-storage = { git = "https://github.com/TEST11R/arcum-amf", rev = "5223344372bc49a2845615b3c590deb4b20a86d8" }
 
 [lints.rust]
 unsafe_code = "forbid"
