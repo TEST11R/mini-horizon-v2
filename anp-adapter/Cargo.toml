@@ -14,3 +14,6 @@ mh-profile = { git = "https://github.com/TEST11R/mini-horizon", rev = "8c6eac006
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+anp-keys-aws-lc = { git = "https://github.com/TEST11R/arcum-protocol-build", rev = "d1d754c1c2b9490b78da8b6db2d8d20629683f0c" }

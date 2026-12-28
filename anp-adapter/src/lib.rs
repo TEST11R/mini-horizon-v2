@@ -2,6 +2,8 @@
 //! No QUIC adapter, socket, credential issuer or forwarding path is linked here.
 #![forbid(unsafe_code)]
 
+pub mod peer_control;
+
 pub use anp_core::local::{
     ClockReading, EndpointId, LocalError,
     discovery::{Candidate, PeerDefinition, TransportKind},

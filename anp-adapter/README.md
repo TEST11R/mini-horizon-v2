@@ -22,3 +22,32 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Rust 1.89 passed all three tests and strict Clippy using the pinned source copies via local Cargo source replacement. The tests use documentation-only candidate addresses and never open a socket. Remote delivery still requires qualified upstream transport, a reviewed identity binding, authenticated host wiring and multi-host verification.
+
+## Signed peer control in memory
+
+AI work, NOT RELEASE, not independently reviewed by a human specialist.
+
+PeerControl consumes NodeFabric and the canonical SignerSet, verifier,
+LocalPolicy, SuiteAllowList and operator-selected discovery requests.
+Use only the trusted canonical verifier and dedicated discovery capabilities.
+The local operator must explicitly enroll each peer and the separate
+Arcum Horizon master and bind each role to its own endpoint and capability.
+A received record cannot supply these bindings. The adapter checks the
+publisher and full ordered candidate list, then uses canonical LoopbackPeers
+for authorization and sequence handling. Observation checks the live
+capability, signer and time again. A proposal or observation is metadata
+only. Neither grants AMF effects or starts a connection. Admission and
+replay state are scoped to this instance. No restart durability is claimed.
+
+The signed test uses the pinned anp-keys-aws-lc volatile provider for
+disposable Ed25519 and ML-DSA-65 keys and canonical signing and verification.
+It exercises separate master and direct node roles, failed proof, validity,
+candidate substitution, pending authentication, stale sequence, signer and
+capability revocation. Four tests and strict all-target Clippy passed on
+x86-64 Linux. No socket was opened. The original mh-anp HOLD and V2
+canonical-runtime/anp-control wrapper remain unchanged.
+
+The test dependency requires zeroize 1.9.1 in this standalone adapter lock.
+The AMF/SSDB pin is unchanged. Combining those graphs, reviewed ANP
+identity binding, a qualified application stream and cross-host operation
+remain unverified. Canonical ANP_READY remains false.
