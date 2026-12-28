@@ -48,6 +48,13 @@ impl AuthSessionBinding {
         })
     }
 
+    /// Non-authoritative local custody metadata for the trusted platform
+    /// owner after login. Never use this to admit an operation; every
+    /// operation must resolve current canonical Auth independently.
+    pub fn bound_principal(&self) -> &Principal {
+        &self.principal
+    }
+
     pub(crate) fn unchanged(&self, other: &Self) -> bool {
         self.pin == other.pin
             && self.revision == other.revision

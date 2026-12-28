@@ -11,3 +11,5 @@ ERA disposable ARM64 evidence:
 - Earlier compile/format issues and one leftover native unused import corrected, all final checks passed.
 
 This is real HTTPS client and signed synthetic authority fixture qualification, not actual installed Auth service or browser login. The canonical HTTP handler and active signer readback are independently built/tested; a trusted deployed HTTPS issuer and exact Zero startup/browser Ship/Pilot custody composition remain open. No production service, owner keys, or port changed.
+
+Follow-on local owner custody readback: returns only the bound Principal, never access material or admission. All sixteen external login cases rechecked the exact clamped principal; external strict Clippy passed (job_aa190861d3cf).

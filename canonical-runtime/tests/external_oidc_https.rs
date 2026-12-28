@@ -353,6 +353,7 @@ fn run(mode: Mode) {
         if mode == Mode::ShortId {
             expected.expires = NOW + 30;
         }
+        assert_eq!(custody.current(&pin).unwrap().bound_principal(), &expected);
         assert_eq!(identity.resolve(&pin, NOW + 3), Some(expected));
         assert!(!custody.logout([24; 32], &pin));
         assert_eq!(custody.logout(browser, &pin), mode != Mode::LogoutUnknown);
