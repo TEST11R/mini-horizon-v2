@@ -32,6 +32,16 @@ pub fn connector_record_key(
     ))
 }
 
+/// Bounded, non-sensitive lookup failure for recovery and operational checks.
+/// A refused storage read is never interpreted as an absent connector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorReadError {
+    InvalidScope,
+    StorageUnavailable,
+    MalformedRecord,
+    ScopeMismatch,
+}
+
 pub struct DurableConnectorCatalogue {
     store: Arc<dyn KvStore>,
     trust: Arc<dyn ConnectorPublisherTrust + Send + Sync>,
@@ -44,6 +54,33 @@ impl DurableConnectorCatalogue {
     ) -> Self {
         Self { store, trust }
     }
+
+    /// Read exactly one current connector record. This is metadata custody,
+    /// not an authorization decision. Storage rejection remains distinguishable
+    /// from a genuinely absent row, with no raw backend detail or retry.
+    pub fn read_current(
+        &self,
+        tenant: &str,
+        router: &str,
+        service: &str,
+    ) -> Result<Option<SignedConnector>, ConnectorReadError> {
+        let key = connector_record_key(tenant, router, service)
+            .map_err(|_| ConnectorReadError::InvalidScope)?;
+        let Some(data) = self
+            .store
+            .get(&key)
+            .map_err(|_| ConnectorReadError::StorageUnavailable)?
+        else {
+            return Ok(None);
+        };
+        let signed =
+            SignedConnector::decode(&data).map_err(|_| ConnectorReadError::MalformedRecord)?;
+        let m = &signed.manifest;
+        if m.tenant.as_str() != tenant || m.app_router != router || m.service_id != service {
+            return Err(ConnectorReadError::ScopeMismatch);
+        }
+        Ok(Some(signed))
+    }
 }
 
 impl ConnectorPublisherTrust for DurableConnectorCatalogue {
@@ -54,12 +91,6 @@ impl ConnectorPublisherTrust for DurableConnectorCatalogue {
 
 impl ConnectorCatalogue for DurableConnectorCatalogue {
     fn current(&self, tenant: &str, router: &str, service: &str) -> Option<SignedConnector> {
-        let key = connector_record_key(tenant, router, service).ok()?;
-        let data = self.store.get(&key).ok()??;
-        let signed = SignedConnector::decode(&data).ok()?;
-        let m = &signed.manifest;
-        // A valid signature on the wrong row is not a valid observation.
-        (m.tenant.as_str() == tenant && m.app_router == router && m.service_id == service)
-            .then_some(signed)
+        self.read_current(tenant, router, service).ok().flatten()
     }
 }

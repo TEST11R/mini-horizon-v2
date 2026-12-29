@@ -2,17 +2,17 @@
 
 use std::path::Path;
 use std::sync::Arc;
-pub mod connector_custody;
+#[cfg(any(feature = "native-auth", feature = "external-auth"))]
+pub mod auth_login;
 #[cfg(any(feature = "native-auth", feature = "external-auth"))]
 pub mod auth_session;
+pub mod connector_custody;
 #[cfg(feature = "external-auth")]
 pub mod external_auth;
 #[cfg(feature = "external-auth")]
 pub mod external_destination;
 #[cfg(feature = "external-auth")]
 mod external_oidc;
-#[cfg(any(feature = "native-auth", feature = "external-auth"))]
-pub mod auth_login;
 #[cfg(feature = "native-auth")]
 pub mod native_auth;
 pub mod publisher_trust;
@@ -1151,7 +1151,14 @@ mod tests {
             }
             return;
         }
-        assert!(matches!(scenario.as_str(), "combined" | "catalogue-only"));
+        if scenario == "combined-windowed" && phase == "quota-boundary" {
+            super::signed_node_tests::check_persisted_wake_limit(Arc::new(port));
+            return;
+        }
+        assert!(matches!(
+            scenario.as_str(),
+            "combined" | "combined-windowed" | "catalogue-only"
+        ));
         let scope = canonical_scope(17);
         let revoked = canonical_scope(18);
         match phase.as_str() {
@@ -1231,7 +1238,7 @@ mod tests {
                     .load_catalogue_snapshot("tenant-a", "router-a", 7, 100, 400)
                     .unwrap();
                 std::fs::write(root.join("catalogue-digest"), pin.digest()).unwrap();
-                if scenario == "combined" {
+                if matches!(scenario.as_str(), "combined" | "combined-windowed") {
                     super::signed_node_tests::native_phase(Arc::new(port), &root, true);
                 }
             }
@@ -1256,7 +1263,7 @@ mod tests {
                     port.load_catalogue_snapshot("tenant-a", "router-b", 7, 100, 400)
                         .is_err()
                 );
-                if scenario == "combined" {
+                if matches!(scenario.as_str(), "combined" | "combined-windowed") {
                     super::signed_node_tests::native_phase(Arc::new(port), &root, false);
                 }
             }
@@ -1861,6 +1868,38 @@ mod signed_node_tests {
         }
     }
 
+    // Disposable, read-only proof that a restart cannot reset the
+    // enrolled 100-wake window. Do not use this probe in production.
+    pub(super) fn check_persisted_wake_limit(port: Arc<SsdbCanonicalAmfPort>) {
+        use crate::connector_custody::ConnectorReadError;
+        let signed = signed_fixture();
+        let trust = Arc::new(Current {
+            signed: signed.clone(),
+            remaining_checks: AtomicUsize::new(100),
+        });
+        let custody = port.connector_catalogue(trust).unwrap();
+        let mut denied = false;
+        // At least one wake was spent by seed before the real engine restart.
+        // Therefore strictly fewer than 100 further successful reads are allowed.
+        for _ in 0..100 {
+            match custody.read_current("tenant-a", "router-a", "inventory") {
+                Ok(Some(actual)) => assert_eq!(actual, signed),
+                Err(ConnectorReadError::StorageUnavailable) => {
+                    denied = true;
+                    break;
+                }
+                other => panic!("unexpected recovery read outcome: {:?}", other.err()),
+            }
+        }
+        assert!(denied, "restart reset the pinned wake limit");
+        assert!(
+            custody
+                .current("tenant-a", "router-a", "inventory")
+                .is_none()
+        );
+        eprintln!("AMF-RESTART-WAKE-LIMIT-PRESERVED");
+    }
+
     // Actual native SSDB: use the same independently authorized disposable
     // engine and a real restart, preserving the original exact grant checks.
     pub(super) fn native_phase(
@@ -1947,12 +1986,25 @@ mod signed_node_tests {
         } else {
             // Exact same unexpired native Guard grant remains consumed across
             // process and engine restart, regardless of a newly loaded manifest.
-            assert!(matches!(
-                node.dispatch_checked(&session(), &call, |_| Ok(())),
-                Err(Denial::Connector(ConnectorError::Adapter(
-                    AmfAdapterError::GuardDenied
-                )))
-            ));
+            let outcome = node.dispatch_checked(&session(), &call, |_| Ok(()));
+            if std::env::var("AMF_LAB_SCENARIO").as_deref() == Ok("combined-windowed") {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                assert!(
+                    now >= call.expires,
+                    "the original call must really have expired"
+                );
+                assert!(matches!(outcome, Err(Denial::Stale)));
+            } else {
+                assert!(matches!(
+                    outcome,
+                    Err(Denial::Connector(ConnectorError::Adapter(
+                        AmfAdapterError::GuardDenied
+                    )))
+                ));
+            }
             assert_eq!(target.executions.load(SeqCst), 0);
         }
     }
